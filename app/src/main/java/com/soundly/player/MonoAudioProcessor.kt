@@ -14,17 +14,28 @@ import java.nio.ByteBuffer
 @UnstableApi
 class MonoAudioProcessor : BaseAudioProcessor() {
 
+    @Volatile
     private var isMonoEnabled = false
+
+    @Volatile
+    private var externalFloatBypass = false
 
     fun setEnabled(enabled: Boolean) {
         isMonoEnabled = enabled
     }
 
+    fun isEnabled(): Boolean = isMonoEnabled
+
+    internal fun setExternalFloatBypass(bypass: Boolean) {
+        externalFloatBypass = bypass
+    }
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        val encoding = inputAudioFormat.encoding
+        if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
-        // We keep the same format (Stereo) but we will modify the samples
+        // Keep the same format (channels and encoding); sample mixing only runs for stereo PCM.
         return inputAudioFormat
     }
 
@@ -33,24 +44,38 @@ class MonoAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val outputBuffer = replaceOutputBuffer(remaining)
+        val channels = inputAudioFormat.channelCount
+        val encoding = inputAudioFormat.encoding
 
-        if (!isMonoEnabled) {
-            // Just copy the buffer (Pass-through)
+        if (!isMonoEnabled || externalFloatBypass || channels != 2) {
+            // Passthrough for disabled mono, external float sink mode, mono (1ch), or multichannel (>2ch)
             outputBuffer.put(inputBuffer)
+            outputBuffer.flip()
+            return
+        }
+
+        if (encoding == C.ENCODING_PCM_FLOAT) {
+            val frameBytes = Float.SIZE_BYTES * 2
+            while (inputBuffer.remaining() >= frameBytes) {
+                val left = inputBuffer.float
+                val right = inputBuffer.float
+                val mixed = ((left + right) * 0.5f).coerceIn(-1f, 1f)
+                outputBuffer.putFloat(mixed)
+                outputBuffer.putFloat(mixed)
+            }
         } else {
-            // Stereo to Mono mixing
-            while (inputBuffer.hasRemaining()) {
+            val frameBytes = Short.SIZE_BYTES * 2
+            while (inputBuffer.remaining() >= frameBytes) {
                 val left = inputBuffer.short
-                val right = if (inputBuffer.hasRemaining()) inputBuffer.short else left
-                
-                // Mix: (L + R) / 2
-                // We use Int to avoid overflow before dividing
+                val right = inputBuffer.short
+                // Mix: (L + R) / 2 using Int to avoid overflow before dividing
                 val mixed = ((left.toInt() + right.toInt()) / 2).toShort()
-                
-                // Output as Stereo (both channels identical)
                 outputBuffer.putShort(mixed)
                 outputBuffer.putShort(mixed)
             }
+        }
+        if (inputBuffer.hasRemaining()) {
+            outputBuffer.put(inputBuffer)
         }
         outputBuffer.flip()
     }

@@ -1,9 +1,12 @@
 package com.soundly.ui.componentes
 
+import android.os.Build
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -25,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.luminance
@@ -32,11 +36,18 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.request.ImageRequest
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
@@ -58,6 +69,25 @@ import com.soundly.data.repository.MiniProgressBarType
 import com.soundly.data.repository.MiniProgressBarThickness
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import com.soundly.ui.theme.LocalVisualEffects
+import com.soundly.ui.theme.SoundlyMochiSurface
+import com.soundly.ui.theme.soundlySoftShadow
+import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiProgressRing
+import ui.feice.mochi.basic.MochiTabBar
+import ui.feice.mochi.basic.MochiTabBarDefaults
+import ui.feice.mochi.basic.MochiTabBarScrollBehavior
+import ui.feice.mochi.basic.MochiTabBarSearch
+import ui.feice.mochi.basic.MochiTabItem
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiGlassDefaults
+import ui.feice.mochi.theme.MochiGlassStyle
+import ui.feice.mochi.theme.MochiTheme
 
 private val SpringSnappy = spring<Float>(dampingRatio = 0.90f, stiffness = 550f)
 private val SpringBouncy = spring<Float>(dampingRatio = 0.58f, stiffness = 370f)
@@ -127,17 +157,23 @@ fun SoundlyNavStack(
     onPrevious: () -> Unit = {},
     onDismiss: () -> Unit = {},
     showHomePage: Boolean = true,
+    appMode: com.soundly.data.repository.AppMode = com.soundly.data.repository.AppMode.ONLINE,
+    placeholderOnly: Boolean = false,
+    mochiBackdrop: MochiBackdrop? = null,
+    onNavigate: () -> Unit = {},
 ) {
     var navWidthPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
-    val currentNavItems = remember(showHomePage) {
-        if (showHomePage) {
-            defaultNavItems
-        } else {
-            defaultNavItems.filter { it.labelRes != R.string.nav_home }
-                .mapIndexed { index, item -> item.copy(index = index) }
+    val currentNavItems = remember(showHomePage, appMode) {
+        var items = defaultNavItems
+        if (!showHomePage) {
+            items = items.filter { it.labelRes != R.string.nav_home }
         }
+        if (appMode == com.soundly.data.repository.AppMode.ONLINE) {
+            items = items.filter { it.labelRes != R.string.nav_music }
+        }
+        items.mapIndexed { index, item -> item.copy(index = index) }
     }
 
     Column(
@@ -147,36 +183,44 @@ fun SoundlyNavStack(
     ) {
         if (showMini) {
             val miniWidthDp = with(density) { navWidthPx.toDp() }
-            MiniPlayer(
-                metadata = miniPlayerMetadata,
-                progress = miniPlayerProgress,
-                onPlayPauseClick = onPlayPause,
-                onNextClick = onNext,
-                onPreviousClick = onPrevious,
-                onClick = onMiniPlayerClick,
-                accentColor = accentColor,
-                miniPlayerStyle = miniPlayerStyle,
-                artworkShape = artworkShape,
-                miniProgressBarType = miniProgressBarType,
-                miniProgressBarThickness = miniProgressBarThickness,
-                showPrevious = showMiniPrevious,
-                swipeToDismiss = swipeToDismiss,
-                vividColors = vividColors,
-                onDismiss = onDismiss,
-                modifier = miniPlayerModifier.then(
-                    if (navWidthPx > 0) Modifier.width(miniWidthDp) else Modifier.fillMaxWidth()
+            val widthMod = if (navWidthPx > 0) Modifier.width(miniWidthDp) else Modifier.fillMaxWidth()
+            if (placeholderOnly) {
+                CollapsedMiniPlaceholder(
+                    modifier = miniPlayerModifier.then(widthMod)
                 )
-            )
+            } else {
+                MiniPlayer(
+                    metadata = miniPlayerMetadata,
+                    progress = miniPlayerProgress,
+                    onPlayPauseClick = onPlayPause,
+                    onNextClick = onNext,
+                    onPreviousClick = onPrevious,
+                    onClick = onMiniPlayerClick,
+                    accentColor = accentColor,
+                    miniPlayerStyle = miniPlayerStyle,
+                    mochiBackdrop = mochiBackdrop,
+                    artworkShape = artworkShape,
+                    miniProgressBarType = miniProgressBarType,
+                    miniProgressBarThickness = miniProgressBarThickness,
+                    showPrevious = showMiniPrevious,
+                    swipeToDismiss = swipeToDismiss,
+                    vividColors = vividColors,
+                    onDismiss = onDismiss,
+                    modifier = miniPlayerModifier.then(widthMod)
+                )
+            }
         } else {
             Spacer(Modifier.height(0.dp))
         }
 
         SoundlyBottomNav(
+            onNavigate = onNavigate,
             pagerState = pagerState,
             accentColor = accentColor,
             onSearchToggle = onSearchToggle,
             searchViewModel = searchViewModel,
             miniPlayerStyle = miniPlayerStyle,
+            mochiBackdrop = mochiBackdrop,
             vividColors = vividColors,
             navItems = currentNavItems,
             modifier = Modifier
@@ -198,18 +242,21 @@ fun SoundlyBottomNav(
     miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.SOLID,
     vividColors: Boolean = false,
     navItems: List<NavItem> = defaultNavItems,
+    mochiBackdrop: MochiBackdrop? = null,
+    onNavigate: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val navLastIndex = navItems.size - 1
     val searchPageIndex = navItems.size
-    
+
     // Check if we are in the Search tab to expand the bar
     val isSearchExpanded by remember(pagerState, searchPageIndex) { derivedStateOf { pagerState.currentPage == searchPageIndex } }
     val lastContentPage by remember(pagerState, navLastIndex) { derivedStateOf { pagerState.currentPage.coerceAtMost(navLastIndex) } }
 
-    val navigateTo: (Int) -> Unit = remember(scope, pagerState) {
-        { page -> scope.launch { pagerState.animateScrollToPage(page = page, animationSpec = PagerSpring) } }
+    val navigateTo: (Int) -> Unit = remember(scope, pagerState, onNavigate) {
+        { page -> onNavigate(); scope.launch { pagerState.animateScrollToPage(page = page, animationSpec = PagerSpring) } }
     }
+    val activeBackdrop = mochiBackdrop.takeIf { miniPlayerStyle == MiniPlayerStyle.BLUR }
     val baseSurface = MaterialTheme.colorScheme.surface
     val isDark = baseSurface.luminance() < 0.5f
     val accentInstant = adaptDominantInstant(
@@ -226,7 +273,7 @@ fun SoundlyBottomNav(
     val onNavMuted: Color
 
     if (!isDark && vividColors) {
-        navBg = if (miniPlayerStyle == MiniPlayerStyle.BLUR) Color.Transparent else blendOnSurface(accentInstant, baseSurface, 0.12f)
+        navBg = if (miniPlayerStyle == MiniPlayerStyle.BLUR) baseSurface else blendOnSurface(accentInstant, baseSurface, 0.12f)
         navPill = accentInstant.copy(alpha = 0.18f)
         onNavBase = accentInstant
         accentVibrant = accentInstant
@@ -235,10 +282,17 @@ fun SoundlyBottomNav(
         navBg = when(miniPlayerStyle) {
             MiniPlayerStyle.SOLID -> baseSurface
             MiniPlayerStyle.TINTED -> blendOnSurface(accentInstant, baseSurface, if (vividColors) 0.65f else 0.25f)
-            MiniPlayerStyle.BLUR -> Color.Transparent
+            MiniPlayerStyle.BLUR -> baseSurface
         }
-        navPill = blendOnSurface(accentInstant, MaterialTheme.colorScheme.surfaceVariant, if (vividColors) 0.65f else 0.40f)
         onNavBase = if (navBg.luminance() < 0.52f) Color.White else Color.Black
+        navPill = resolveSoundlyTintPillColor(
+            adaptedAccent = accentInstant,
+            surfaceVariant = MaterialTheme.colorScheme.surfaceVariant,
+            onBase = onNavBase,
+            isDark = isDark,
+            vividColors = vividColors,
+            isBlur = miniPlayerStyle == MiniPlayerStyle.BLUR,
+        )
         val vividFactor = if (vividColors) 0.25f else 0.70f
         accentVibrant = blendOnSurface(accentInstant, onNavBase, vividFactor)
         val mutedFactor = if (vividColors) 0.45f else 0.25f
@@ -263,7 +317,7 @@ fun SoundlyBottomNav(
                     pillColor = navPill,
                     textColor = accentVibrant,
                     mutedColor = onNavMuted,
-                    miniPlayerStyle = miniPlayerStyle,
+                    mochiBackdrop = activeBackdrop,
                     navItems = navItems,
                 )
             } else {
@@ -272,7 +326,7 @@ fun SoundlyBottomNav(
                     onClick = onSearchToggle,
                     bg = navBg,
                     contentColor = accentVibrant,
-                    miniPlayerStyle = miniPlayerStyle,
+                    mochiBackdrop = activeBackdrop,
                     navItems = navItems,
                 )
             }
@@ -288,8 +342,18 @@ fun SoundlyBottomNav(
             },
             label = "searchToggle",
         ) { expanded ->
-            if (!expanded) SearchCircle(onClick = onSearchToggle, bg = navBg, contentColor = onNavMuted, miniPlayerStyle = miniPlayerStyle)
-            else SearchBar(onClose = onSearchToggle, bg = navBg, contentColor = accentVibrant, onColor = onNavBase, viewModel = searchViewModel, miniPlayerStyle = miniPlayerStyle)
+            if (!expanded) {
+                SearchCircle(onClick = onSearchToggle, bg = navBg, contentColor = onNavMuted, mochiBackdrop = activeBackdrop)
+            } else {
+                SearchBar(
+                    onClose = onSearchToggle,
+                    bg = navBg,
+                    contentColor = accentVibrant,
+                    onColor = onNavBase,
+                    viewModel = searchViewModel,
+                    mochiBackdrop = activeBackdrop,
+                )
+            }
         }
     }
 }
@@ -300,7 +364,7 @@ private fun CollapsedNavDot(
     onClick: () -> Unit,
     bg: Color,
     contentColor: Color,
-    miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.SOLID,
+    mochiBackdrop: MochiBackdrop?,
     navItems: List<NavItem> = defaultNavItems
 ) {
     val currentItem = remember(currentPage, navItems) { navItems.getOrElse(currentPage) { navItems.firstOrNull() ?: defaultNavItems[0] } }
@@ -313,7 +377,7 @@ private fun CollapsedNavDot(
         label = "dotScale",
     )
 
-    Surface(
+    SoundlyNavigationSurface(
         modifier = Modifier
             .size(NavDimens.TOTAL_HEIGHT_DP.dp)
             .graphicsLayer { val s = scale; scaleX = s; scaleY = s }
@@ -328,8 +392,7 @@ private fun CollapsedNavDot(
             ),
         shape = CircleShape,
         color = bg,
-        tonalElevation = if (miniPlayerStyle == MiniPlayerStyle.BLUR) 0.dp else 3.dp,
-        shadowElevation = 0.dp,
+        mochiBackdrop = mochiBackdrop,
     ) {
         Box(
             modifier = Modifier.padding(NavDimens.NAV_PADDING_DP.dp),
@@ -354,14 +417,21 @@ private fun CollapsedNavDot(
 }
 
 @Composable
-private fun SearchBar(onClose: () -> Unit, bg: Color, contentColor: Color, onColor: Color, viewModel: SearchViewModel? = null, miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.SOLID) {
+private fun SearchBar(
+    onClose: () -> Unit,
+    bg: Color,
+    contentColor: Color,
+    onColor: Color,
+    viewModel: SearchViewModel?,
+    mochiBackdrop: MochiBackdrop?,
+) {
     val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val (isPressed, triggerPress) = rememberPressState(duration = 75L)
     val interactionSource = remember { MutableInteractionSource() }
     
-    val query by viewModel?.query?.collectAsState() ?: remember { mutableStateOf("") }
+    val query by viewModel?.query?.collectAsStateWithLifecycle() ?: remember { mutableStateOf("") }
 
     val surfaceScale by animateFloatAsState(
         targetValue = if (isPressed) 0.975f else 1f,
@@ -378,14 +448,13 @@ private fun SearchBar(onClose: () -> Unit, bg: Color, contentColor: Color, onCol
     val onSurfVarColor = contentColor
     val onSurfColor = onColor
 
-    Surface(
+    SoundlyNavigationSurface(
         modifier = Modifier
             .height(NavDimens.TOTAL_HEIGHT_DP.dp)
             .graphicsLayer { val s = surfaceScale; scaleX = s; scaleY = s },
         shape = RoundedCornerShape(50.dp),
         color = bg,
-        tonalElevation = if (miniPlayerStyle == MiniPlayerStyle.BLUR) 0.dp else 3.dp,
-        shadowElevation = 0.dp,
+        mochiBackdrop = mochiBackdrop,
     ) {
         Row(
             modifier = Modifier
@@ -405,6 +474,13 @@ private fun SearchBar(onClose: () -> Unit, bg: Color, contentColor: Color, onCol
                 value = query,
                 onValueChange = { viewModel?.onQueryChange(it) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        viewModel?.submitSearch()
+                        focusManager.clearFocus()
+                    },
+                ),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = onSurfColor),
                 modifier = Modifier
                     .weight(1f)
@@ -470,7 +546,7 @@ private fun GooglePhotosNavBar(
     pillColor: Color,
     textColor: Color,
     mutedColor: Color,
-    miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.SOLID,
+    mochiBackdrop: MochiBackdrop?,
     navItems: List<NavItem> = defaultNavItems,
 ) {
     val navLastIndex = navItems.size - 1
@@ -481,15 +557,13 @@ private fun GooglePhotosNavBar(
             (page + offset).coerceIn(0f, navLastIndex.toFloat())
         }
     }
-    
+
     val overshootProvider = rememberPillOvershoot(scrollPosProvider)
 
-    Surface(
-        modifier = Modifier,
+    SoundlyNavigationSurface(
         shape = RoundedCornerShape(50.dp),
         color = navBg,
-        tonalElevation = if (miniPlayerStyle == MiniPlayerStyle.BLUR) 0.dp else 3.dp,
-        shadowElevation = 0.dp,
+        mochiBackdrop = mochiBackdrop,
     ) {
         NavBarLayout(
             scrollPosProvider = scrollPosProvider,
@@ -515,7 +589,7 @@ private fun GooglePhotosNavBar(
 }
 
 @Composable
-private fun SearchCircle(onClick: () -> Unit, bg: Color, contentColor: Color, miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.SOLID) {
+private fun SearchCircle(onClick: () -> Unit, bg: Color, contentColor: Color, mochiBackdrop: MochiBackdrop?) {
     val haptic = LocalHapticFeedback.current
     val (isPressed, triggerPress) = rememberPressState(duration = 110L)
     val interactionSource = remember { MutableInteractionSource() }
@@ -526,7 +600,7 @@ private fun SearchCircle(onClick: () -> Unit, bg: Color, contentColor: Color, mi
     )
     val onSurfVarColor = contentColor
 
-    Surface(
+    SoundlyNavigationSurface(
         modifier = Modifier
             .size(NavDimens.TOTAL_HEIGHT_DP.dp)
             .graphicsLayer { val s = scale; scaleX = s; scaleY = s }
@@ -541,8 +615,7 @@ private fun SearchCircle(onClick: () -> Unit, bg: Color, contentColor: Color, mi
             ),
         shape = CircleShape,
         color = bg,
-        tonalElevation = if (miniPlayerStyle == MiniPlayerStyle.BLUR) 0.dp else 3.dp,
-        shadowElevation = 0.dp,
+        mochiBackdrop = mochiBackdrop,
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
             Icon(
@@ -556,25 +629,78 @@ private fun SearchCircle(onClick: () -> Unit, bg: Color, contentColor: Color, mi
 }
 
 @Composable
+private fun SoundlyNavigationSurface(
+    shape: Shape,
+    color: Color,
+    mochiBackdrop: MochiBackdrop?,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val visualEffects = LocalVisualEffects.current
+    val useBlur = mochiBackdrop != null &&
+        (visualEffects?.isBlurActive ?: (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val useShadows = visualEffects?.shadowsEnabled ?: true
+    val isDark = MochiTheme.colorScheme.isDark
+    if (useBlur) {
+        val tint = if (visualEffects?.isLiquidGlassActive == true) {
+            color.copy(alpha = if (isDark) 0.20f else 0.12f)
+        } else {
+            color.copy(alpha = 0.57f)
+        }
+        SoundlyMochiSurface(
+            modifier = modifier,
+            shape = shape,
+            cornerRadius = 28.dp,
+            surfaceColor = color,
+            isDark = isDark,
+            backdrop = mochiBackdrop,
+            forceFrosted = false,
+            tint = tint,
+            solidAlpha = 0.94f,
+            contentAlignment = Alignment.Center,
+            content = content,
+        )
+    } else {
+        val shadowMod = if (useShadows) modifier.soundlySoftShadow(cornerRadius = 28.dp) else modifier
+        Surface(
+            modifier = shadowMod,
+            shape = shape,
+            color = color,
+            tonalElevation = if (!useShadows) 0.dp else 2.dp,
+        ) {
+            Box(content = content)
+        }
+    }
+}
+
+private val PILL_OVERSHOOT_SPRING = spring<Float>(dampingRatio = 0.34f, stiffness = 200f)
+private val NAV_PILL_SHAPE = RoundedCornerShape(50.dp)
+
+@Composable
 private fun rememberPillOvershoot(scrollPosProvider: () -> Float, sensitivity: Float = 9f): () -> Float {
-    val scrollPos = scrollPosProvider()
-    val lastPos = remember { FloatArray(1) { scrollPos } }
-    var velocity by remember { mutableFloatStateOf(0f) }
-    
-    LaunchedEffect(scrollPosProvider) {
+    val lastPos = remember { FloatArray(1) { Float.NaN } }
+    val overshootAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(scrollPosProvider, sensitivity) {
+        var velocity = 0f
+        var settleJob: kotlinx.coroutines.Job? = null
         snapshotFlow { scrollPosProvider() }.collect { currentPos ->
             val prev = lastPos[0]
             lastPos[0] = currentPos
-            velocity = velocity * 0.80f + (currentPos - prev) * 0.20f
+            if (!prev.isNaN()) {
+                velocity = velocity * 0.80f + (currentPos - prev) * 0.20f
+                settleJob?.cancel()
+                overshootAnim.snapTo((velocity * sensitivity).coerceIn(-22f, 22f))
+                settleJob = launch {
+                    kotlinx.coroutines.delay(32L)
+                    velocity = 0f
+                    overshootAnim.animateTo(0f, PILL_OVERSHOOT_SPRING)
+                }
+            }
         }
     }
-    
-    val overshoot by animateFloatAsState(
-        targetValue = velocity * sensitivity,
-        animationSpec = spring(dampingRatio = 0.34f, stiffness = 200f),
-        label = "pillOvershoot",
-    )
-    return remember { { overshoot.coerceIn(-22f, 22f) } }
+    return remember(overshootAnim) { { overshootAnim.value.coerceIn(-22f, 22f) } }
 }
 
 @Suppress("NOTHING_TO_INLINE")
@@ -602,7 +728,7 @@ private fun NavBarLayout(
             Box(
                 modifier = Modifier
                     .height(NavDimens.PILL_HEIGHT_DP.dp)
-                    .clip(RoundedCornerShape(50.dp))
+                    .clip(NAV_PILL_SHAPE)
                     .background(pillColor),
             )
             content()
@@ -617,11 +743,11 @@ private fun NavBarLayout(
         val fraction = (scrollPos - leftIdx).coerceIn(0f, 1f)
 
         val pillMeasurable = measurables[0]
-        val tabMeasurables = measurables.drop(1)
+        val tabCount = measurables.size - 1
         var xCursor = 0
         var maxHeight = 0
-        val tabPlaceables = Array(tabMeasurables.size) { i ->
-            val p = tabMeasurables[i].measure(Constraints())
+        val tabPlaceables = Array(tabCount) { i ->
+            val p = measurables[i + 1].measure(Constraints())
             measurements.lefts[i] = xCursor.toFloat()
             measurements.widths[i] = p.width.toFloat()
             xCursor += p.width
@@ -724,5 +850,427 @@ private fun NavTabItem(
             color = if (selected) pillTextColor else inactiveColor,
             maxLines = 1,
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MochiSoundlyNavBar(
+    pagerState: PagerState,
+    miniPlayerMetadata: MiniPlayerMetadata,
+    onPlayPause: () -> Unit,
+    onMiniPlayerClick: () -> Unit,
+    miniPlayerModifier: Modifier = Modifier,
+    showMini: Boolean = false,
+    showHomePage: Boolean = true,
+    appMode: com.soundly.data.repository.AppMode = com.soundly.data.repository.AppMode.ONLINE,
+    searchViewModel: SearchViewModel? = null,
+    scrollBehavior: MochiTabBarScrollBehavior? = null,
+    mochiNavBlurEnabled: Boolean = false,
+    mochiNavLiquidGlassEnabled: Boolean = false,
+    mochiBackdrop: MochiBackdrop? = null,
+    playerProgressState: State<Float> = remember { mutableFloatStateOf(0f) },
+    modifier: Modifier = Modifier,
+    onNavigate: () -> Unit = {},
+    swipeToDismiss: Boolean = false,
+    onDismiss: () -> Unit = {},
+    marqueeTextEnabled: Boolean = false,
+) {
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val baseItems = remember(showHomePage, appMode) {
+        var items = defaultNavItems
+        if (!showHomePage) {
+            items = items.filter { it.labelRes != R.string.nav_home }
+        }
+        if (appMode == com.soundly.data.repository.AppMode.ONLINE) {
+            items = items.filter { it.labelRes != R.string.nav_music }
+        }
+        items.mapIndexed { index, item -> item.copy(index = index) }
+    }
+    val labels = baseItems.map { stringResource(it.labelRes) }
+    val mochiItems = remember(baseItems, labels) {
+        baseItems.mapIndexed { idx, nav ->
+            val label = labels[idx]
+            MochiTabItem(
+                label = label,
+                icon = { tint ->
+                    Icon(
+                        imageVector = nav.icon,
+                        contentDescription = label,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp),
+                    )
+                },
+            )
+        }.toImmutableList()
+    }
+    val pageCount = pagerState.pageCount
+    val searchPageIndex = baseItems.size
+    val isSearchActive by remember(pagerState, searchPageIndex) {
+        derivedStateOf { pagerState.currentPage == searchPageIndex }
+    }
+    var lastContentPage by remember { mutableIntStateOf(0) }
+    LaunchedEffect(pagerState, searchPageIndex) {
+        snapshotFlow { pagerState.currentPage }
+            .collect { page ->
+                if (page < searchPageIndex) {
+                    lastContentPage = page
+                }
+            }
+    }
+    val selectedIndex by remember(pagerState, mochiItems.size) {
+        derivedStateOf { pagerState.currentPage.coerceIn(0, (mochiItems.size - 1).coerceAtLeast(0)) }
+    }
+    val searchQuery = if (searchViewModel != null) {
+        searchViewModel.query.collectAsStateWithLifecycle().value
+    } else ""
+
+    val cs = MochiTheme.colorScheme
+    val isDark = cs.isDark
+    val systemSurface = MaterialTheme.colorScheme.surface
+    val systemPrimary = MaterialTheme.colorScheme.primary
+    val systemContainer = MaterialTheme.colorScheme.surfaceContainerHigh
+    val focusManager = LocalFocusManager.current
+
+    val visualEffects = LocalVisualEffects.current
+    val effectiveGlassMaterial: MochiGlass? = visualEffects?.mochiGlass ?: when {
+        mochiNavLiquidGlassEnabled -> MochiGlassDefaults.Regular
+        mochiNavBlurEnabled -> MochiGlass(style = MochiGlassStyle.Frosted)
+        else -> null
+    }
+    val effectiveBackdrop = if (effectiveGlassMaterial != null) mochiBackdrop else null
+    val fallbackPlateTint = remember(systemSurface, systemContainer, systemPrimary, isDark) {
+        val base = if (isDark) systemContainer else systemSurface
+        blendOnSurface(systemPrimary, base, if (isDark) 0.14f else 0.10f)
+    }
+    val containerColor = when {
+        effectiveGlassMaterial != null && effectiveBackdrop != null -> Color.Transparent
+        visualEffects?.isBlurActive == true -> fallbackPlateTint.copy(alpha = if (isDark) 0.88f else 0.92f)
+        else -> if (isDark) cs.surfaceContainerHigh else Color.White
+    }
+    val indicatorColor = systemPrimary.copy(alpha = if (isDark) 0.28f else 0.18f)
+
+    val metadataState = rememberUpdatedState(miniPlayerMetadata)
+    val onPlayPauseState = rememberUpdatedState(onPlayPause)
+    val onMiniClickState = rememberUpdatedState<() -> Unit>({
+        if (isSearchActive) focusManager.clearFocus()
+        onMiniPlayerClick()
+    })
+    val onDismissState = rememberUpdatedState(onDismiss)
+
+    MochiTabBar(
+        selectedIndex = selectedIndex,
+        onSelect = { targetIndex ->
+            onNavigate()
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val safeTarget = targetIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            scope.launch { pagerState.animateScrollToPage(safeTarget, animationSpec = PagerSpring) }
+        },
+        items = mochiItems,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        scrollBehavior = scrollBehavior,
+        colors = MochiTabBarDefaults.colors(
+            container = containerColor,
+            indicator = indicatorColor,
+            selectedContent = systemPrimary,
+        ),
+        behavior = MochiTabBarDefaults.behavior(
+            showLabels = true,
+            selectedLabelOnly = true,
+            gel = 1f,
+            fuseRadius = 0.dp,
+        ),
+        windowInsets = WindowInsets(0),
+        search = if (searchViewModel != null) {
+            MochiTabBarSearch(
+                active = isSearchActive,
+                onActiveChange = { active ->
+                    onNavigate()
+                    val target = if (active) searchPageIndex else lastContentPage.coerceIn(0, (searchPageIndex - 1).coerceAtLeast(0))
+                    scope.launch { pagerState.animateScrollToPage(target.coerceIn(0, (pageCount - 1).coerceAtLeast(0)), animationSpec = PagerSpring) }
+                },
+                query = searchQuery,
+                onQueryChange = { searchViewModel.onQueryChange(it) },
+                placeholder = stringResource(R.string.search_title),
+                onSearch = { query ->
+                    searchViewModel.onQueryChange(query)
+                    searchViewModel.submitSearch()
+                },
+            )
+        } else {
+            null
+        },
+        material = effectiveGlassMaterial,
+        backdrop = effectiveBackdrop,
+        accessory = if (showMini) {
+            { inline ->
+                val content: @Composable () -> Unit = {
+                    MochiMiniPlayerAccessory(
+                        inline = inline,
+                        metadataState = metadataState,
+                        onPlayPauseState = onPlayPauseState,
+                        onClickState = onMiniClickState,
+                        playerProgressState = playerProgressState,
+                        marqueeTextEnabled = marqueeTextEnabled,
+                        modifier = miniPlayerModifier,
+                    )
+                }
+                if (swipeToDismiss) {
+                    val dismissState = rememberSwipeToDismissBoxState()
+                    LaunchedEffect(dismissState.currentValue) {
+                        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+                            onDismissState.value()
+                            dismissState.reset()
+                        }
+                    }
+                    SwipeToDismissBox(state = dismissState, backgroundContent = {}) { content() }
+                } else {
+                    content()
+                }
+            }
+        } else {
+            null
+        },
+    )
+}
+
+@Composable
+private fun MochiMiniPlayerAccessory(
+    inline: Boolean,
+    metadataState: State<MiniPlayerMetadata>,
+    onPlayPauseState: State<() -> Unit>,
+    onClickState: State<() -> Unit>,
+    playerProgressState: State<Float>,
+    marqueeTextEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MochiTheme.colorScheme
+    val contentColor = cs.onSurface
+    val secondaryColor = cs.onSurfaceVariant
+    val metadata = metadataState.value
+    val marquee = if (marqueeTextEnabled) Modifier.basicMarquee() else Modifier
+    val pausedTimeText = remember(metadata.isPlaying, metadata.pausedPositionMs) {
+        if (!metadata.isPlaying && metadata.pausedPositionMs > 0L) {
+            formatMiniPlaybackTime(metadata.pausedPositionMs)
+        } else {
+            null
+        }
+    }
+    val pausedFraction = remember(metadata.isPlaying, metadata.pausedPositionMs, metadata.durationMs) {
+        if (!metadata.isPlaying && metadata.pausedPositionMs > 0L && metadata.durationMs > 0L) {
+            (metadata.pausedPositionMs.toFloat() / metadata.durationMs.toFloat()).coerceIn(0.02f, 1f)
+        } else {
+            0f
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = (1f - playerProgressState.value * 6f).coerceIn(0f, 1f)
+            }
+            .padding(start = 8.dp, end = if (inline) 4.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClick = { onClickState.value.invoke() },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MochiMiniArtwork(
+                artwork = metadata.artwork,
+                songName = metadata.songName,
+                containerColor = cs.primary.copy(alpha = 0.22f),
+                iconTint = contentColor,
+                sizeDp = if (inline) 34 else 36,
+                iconSizeDp = if (inline) 16 else 18,
+            )
+            Spacer(Modifier.width(if (inline) 10.dp else 12.dp))
+            if (inline) {
+                if (pausedTimeText != null) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = metadata.songName.ifBlank { stringResource(R.string.app_name) },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = marquee,
+                        )
+                        Text(
+                            text = pausedTimeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = metadata.songName.ifBlank { stringResource(R.string.app_name) },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).then(marquee),
+                    )
+                }
+            } else {
+                val subtitleText = remember(metadata.artistName, pausedTimeText) {
+                    when {
+                        pausedTimeText != null && metadata.artistName.isNotBlank() ->
+                            "$pausedTimeText · ${metadata.artistName}"
+                        pausedTimeText != null -> pausedTimeText
+                        else -> metadata.artistName
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = metadata.songName.ifBlank { stringResource(R.string.app_name) },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = marquee,
+                    )
+                    if (subtitleText.isNotBlank()) {
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = marquee,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.width(4.dp))
+        MochiMiniPlayPauseButton(
+            isPlaying = metadata.isPlaying,
+            isLoading = metadata.isLoading || metadata.isBuffering,
+            contentColor = contentColor,
+            iconSizeDp = if (inline) 20 else 22,
+            pausedFraction = pausedFraction,
+            onClick = { onPlayPauseState.value.invoke() },
+        )
+    }
+}
+
+@Composable
+private fun MochiMiniArtwork(
+    artwork: Any?,
+    songName: String,
+    containerColor: Color,
+    iconTint: Color,
+    sizeDp: Int,
+    iconSizeDp: Int,
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (artwork != null && artwork != R.drawable.carga) {
+            val context = LocalContext.current
+            val request = remember(context, artwork) {
+                ImageRequest.Builder(context)
+                    .data(artwork)
+                    .size(108)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = songName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(iconSizeDp.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MochiMiniPlayPauseButton(
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    contentColor: Color,
+    iconSizeDp: Int,
+    pausedFraction: Float = 0f,
+    onClick: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = false, radius = 20.dp),
+                role = Role.Button,
+                onClickLabel = stringResource(if (isPlaying) R.string.cd_pause else R.string.cd_play),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!isPlaying && !isLoading && pausedFraction > 0f) {
+            MochiProgressRing(
+                progress = pausedFraction,
+                size = 32.dp,
+                strokeWidth = 2.dp,
+                color = contentColor.copy(alpha = 0.72f),
+                trackColor = contentColor.copy(alpha = 0.14f),
+            )
+        }
+        if (isLoading) {
+            PlayerLoadingDots(
+                color = contentColor,
+                dotSize = 4.dp,
+                spaceBetween = 2.dp,
+            )
+        } else {
+            AnimatedContent(
+                targetState = isPlaying,
+                transitionSpec = { PlayEnterTransition togetherWith PlayExitTransition },
+                label = "mochiPlayPause",
+            ) { playing ->
+                Icon(
+                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(if (playing) R.string.cd_pause else R.string.cd_play),
+                    tint = contentColor,
+                    modifier = Modifier.size(iconSizeDp.dp),
+                )
+            }
+        }
     }
 }

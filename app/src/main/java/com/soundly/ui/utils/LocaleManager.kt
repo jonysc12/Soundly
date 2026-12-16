@@ -16,7 +16,9 @@ object LocaleManager {
         } else {
             LocaleListCompat.forLanguageTags(languageCode)
         }
-        AppCompatDelegate.setApplicationLocales(appLocale)
+        if (AppCompatDelegate.getApplicationLocales() != appLocale) {
+            AppCompatDelegate.setApplicationLocales(appLocale)
+        }
     }
 
     /**

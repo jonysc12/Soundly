@@ -1,5 +1,6 @@
 package com.soundly.ui.componentes
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -61,10 +62,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import com.soundly.ui.theme.LocalVisualEffects
+import com.soundly.ui.theme.SoundlyMochiSurface
+import com.soundly.ui.theme.soundlySoftShadow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.soundly.data.repository.MiniPlayerStyle
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.theme.MochiTheme
 import com.soundly.data.repository.ArtworkShape
 import com.soundly.data.repository.MiniProgressBarType
 import com.soundly.data.repository.MiniProgressBarThickness
@@ -107,7 +113,11 @@ data class MiniPlayerMetadata(
     val songName: String = "Song name",
     val artistName: String = "Artist",
     val isPlaying: Boolean = false,
+    val isLoading: Boolean = false,
+    val isBuffering: Boolean = false,
     val artwork: Any? = R.drawable.carga,
+    val pausedPositionMs: Long = 0L,
+    val durationMs: Long = 0L,
 )
 
 // Mantenemos MiniPlayerState por compatibilidad si es necesario, pero marcamos como obsoleto o lo usamos solo como DTO
@@ -161,16 +171,18 @@ fun MiniPlayer(
     swipeToDismiss: Boolean = true,
     vividColors: Boolean = false,
     marqueeTextEnabled: Boolean = false,
+    mochiBackdrop: MochiBackdrop? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val (isPillPressed, triggerPillPress) = rememberPressState(duration = 85L)
     val pillInteractionSource = remember { MutableInteractionSource() }
 
-    val pillScale by animateFloatAsState(
+    val pillScaleState = animateFloatAsState(
         targetValue = if (isPillPressed) 0.968f else 1f,
         animationSpec = if (isPillPressed) SpringSnappy else SpringSmooth,
         label = "pillScale",
     )
+    val pillScaleProvider = remember { { pillScaleState.value } }
 
     val onPillClick = remember(triggerPillPress, onClick) {
         {
@@ -181,9 +193,11 @@ fun MiniPlayer(
     }
 
     val baseSurface = MaterialTheme.colorScheme.surface
+    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    val activeBackdrop = mochiBackdrop.takeIf { miniPlayerStyle == MiniPlayerStyle.BLUR }
     val isDark = baseSurface.luminance() < 0.5f
     
-    val colorScheme = remember(accentColor, isDark, baseSurface, vividColors, miniPlayerStyle) {
+    val colorScheme = remember(accentColor, isDark, baseSurface, surfaceVariant, vividColors, miniPlayerStyle) {
         val accentInstant = adaptDominantInstant(
             rawColor = accentColor.takeIf { it != Color.Unspecified } ?: Color.Transparent,
             isDarkTheme = isDark,
@@ -197,7 +211,11 @@ fun MiniPlayer(
         val btn: Color
 
         if (!isDark && vividColors) {
-            bg = if (miniPlayerStyle == MiniPlayerStyle.BLUR) baseSurface else blendOnSurface(accentInstant, baseSurface, 0.12f)
+            bg = when (miniPlayerStyle) {
+                MiniPlayerStyle.BLUR -> baseSurface
+                MiniPlayerStyle.SOLID -> blendOnSurface(accentInstant, baseSurface, 0.12f)
+                MiniPlayerStyle.TINTED -> blendOnSurface(accentInstant, baseSurface, 0.15f)
+            }
             accent = accentInstant
             sub = accent.copy(alpha = 0.80f)
             btn = accentInstant.copy(alpha = 0.18f)
@@ -212,7 +230,18 @@ fun MiniPlayer(
             val vividFactor = if (vividColors) 0.25f else 0.70f
             accent = blendOnSurface(accentInstant, onColorBase, vividFactor)
             sub = accent.copy(alpha = if (vividColors) 0.85f else 0.82f)
-            btn = blendOnSurface(onColorBase, effectiveBg, if (vividColors) 0.25f else 0.15f) // OPACO
+            btn = if (miniPlayerStyle == MiniPlayerStyle.BLUR) {
+                resolveSoundlyTintPillColor(
+                    adaptedAccent = accentInstant,
+                    surfaceVariant = surfaceVariant,
+                    onBase = onColorBase,
+                    isDark = isDark,
+                    vividColors = vividColors,
+                    isBlur = true,
+                )
+            } else {
+                blendOnSurface(onColorBase, effectiveBg, if (vividColors) 0.25f else 0.15f) // OPACO
+            }
         }
         
         MiniColorScheme(bg, accent, sub, btn)
@@ -244,11 +273,12 @@ fun MiniPlayer(
                 }
             }
             MiniPlayerContent(
-                pillScale = pillScale,
+                pillScale = pillScaleProvider,
                 pillInteractionSource = pillInteractionSource,
                 onPillClick = onPillClick,
                 bgColor = bgColor,
                 miniPlayerStyle = miniPlayerStyle,
+                mochiBackdrop = activeBackdrop,
                 metadata = metadata,
                 onPlayPauseClick = onPlayPauseClick,
                 onNextClick = onNextClick,
@@ -267,11 +297,12 @@ fun MiniPlayer(
     } else {
         MiniPlayerContent(
             modifier = modifier,
-            pillScale = pillScale,
+            pillScale = pillScaleProvider,
             pillInteractionSource = pillInteractionSource,
             onPillClick = onPillClick,
             bgColor = bgColor,
             miniPlayerStyle = miniPlayerStyle,
+            mochiBackdrop = activeBackdrop,
             metadata = metadata,
             onPlayPauseClick = onPlayPauseClick,
             onNextClick = onNextClick,
@@ -292,11 +323,12 @@ fun MiniPlayer(
 @Composable
 private fun MiniPlayerContent(
     modifier: Modifier = Modifier,
-    pillScale: Float,
+    pillScale: () -> Float,
     pillInteractionSource: MutableInteractionSource,
     onPillClick: () -> Unit,
     bgColor: Color,
     miniPlayerStyle: MiniPlayerStyle,
+    mochiBackdrop: MochiBackdrop?,
     metadata: MiniPlayerMetadata,
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
@@ -311,42 +343,104 @@ private fun MiniPlayerContent(
     marqueeTextEnabled: Boolean,
     progress: () -> Float
 ) {
-    Surface(
-        modifier = modifier
-            .height(NavDimens.TOTAL_HEIGHT_DP.dp)
-            .graphicsLayer { scaleX = pillScale; scaleY = pillScale }
-            .clickable(
-                interactionSource = pillInteractionSource,
-                indication = null,
-                onClick = onPillClick,
-            ),
-        shape = RoundedCornerShape(50.dp),
-        color = bgColor,
-        tonalElevation = if (miniPlayerStyle == MiniPlayerStyle.BLUR) 0.dp else 3.dp,
-        shadowElevation = 0.dp,
-    ) {
-        MiniPlayerBody(
-            metadata = metadata,
-            onPlayPauseClick = onPlayPauseClick,
-            onNextClick = onNextClick,
-            onPreviousClick = onPreviousClick,
-            textColor = accentVibrant,
-            subTextColor = subColor,
-            buttonBg = buttonBg,
-            buttonIconColor = accentVibrant,
-            progress = progress,
-            artworkShape = artworkShape,
-            miniProgressBarType = miniProgressBarType,
-            miniProgressBarThickness = miniProgressBarThickness,
-            showPrevious = showPrevious,
-            marqueeTextEnabled = marqueeTextEnabled,
+    val visualEffects = LocalVisualEffects.current
+    val useBlur = mochiBackdrop != null &&
+        (visualEffects?.isBlurActive ?: (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)) &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val useShadows = visualEffects?.shadowsEnabled ?: true
+    val isDark = MochiTheme.colorScheme.isDark
+    val pillModifier = modifier
+        .height(NavDimens.TOTAL_HEIGHT_DP.dp)
+        .graphicsLayer {
+            val s = pillScale()
+            scaleX = s
+            scaleY = s
+        }
+        .clickable(
+            interactionSource = pillInteractionSource,
+            indication = null,
+            onClick = onPillClick,
         )
+
+    if (useBlur) {
+        val frostedTint = if (visualEffects?.isLiquidGlassActive == true) {
+            bgColor.copy(alpha = if (isDark) 0.22f else 0.14f)
+        } else {
+            bgColor.copy(alpha = 0.57f)
+        }
+        SoundlyMochiSurface(
+            modifier = pillModifier,
+            shape = RoundedCornerShape(50.dp),
+            cornerRadius = 28.dp,
+            surfaceColor = bgColor,
+            isDark = isDark,
+            backdrop = mochiBackdrop,
+            forceFrosted = false,
+            tint = frostedTint,
+            solidAlpha = 0.94f,
+            contentAlignment = Alignment.Center,
+        ) {
+            MiniPlayerBody(
+                metadata = metadata,
+                onPlayPauseClick = onPlayPauseClick,
+                onNextClick = onNextClick,
+                onPreviousClick = onPreviousClick,
+                textColor = accentVibrant,
+                subTextColor = subColor,
+                buttonBg = buttonBg,
+                buttonIconColor = accentVibrant,
+                progress = progress,
+                artworkShape = artworkShape,
+                miniProgressBarType = miniProgressBarType,
+                miniProgressBarThickness = miniProgressBarThickness,
+                showPrevious = showPrevious,
+                marqueeTextEnabled = marqueeTextEnabled,
+            )
+        }
+    } else {
+        Surface(
+            modifier = modifier
+                .height(NavDimens.TOTAL_HEIGHT_DP.dp)
+                .then(if (useShadows) Modifier.soundlySoftShadow(cornerRadius = 28.dp) else Modifier)
+                .graphicsLayer {
+                    val s = pillScale()
+                    scaleX = s
+                    scaleY = s
+                }
+                .clickable(
+                    interactionSource = pillInteractionSource,
+                    indication = null,
+                    onClick = onPillClick,
+                ),
+            shape = RoundedCornerShape(50.dp),
+            color = bgColor,
+            tonalElevation = if (miniPlayerStyle == MiniPlayerStyle.BLUR || !useShadows) 0.dp else 2.dp,
+            shadowElevation = 0.dp,
+        ) {
+            MiniPlayerBody(
+                metadata = metadata,
+                onPlayPauseClick = onPlayPauseClick,
+                onNextClick = onNextClick,
+                onPreviousClick = onPreviousClick,
+                textColor = accentVibrant,
+                subTextColor = subColor,
+                buttonBg = buttonBg,
+                buttonIconColor = accentVibrant,
+                progress = progress,
+                artworkShape = artworkShape,
+                miniProgressBarType = miniProgressBarType,
+                miniProgressBarThickness = miniProgressBarThickness,
+                showPrevious = showPrevious,
+                marqueeTextEnabled = marqueeTextEnabled,
+            )
+        }
     }
 }
 
 @Composable
 private fun MiniPlayPauseButton(
     isPlaying: Boolean,
+    isLoading: Boolean,
     onClick: () -> Unit,
     bg: Color,
     iconColor: Color,
@@ -358,7 +452,7 @@ private fun MiniPlayPauseButton(
     val (isPressed, triggerPress) = rememberPressState(duration = 75L)
     val interactionSource = remember { MutableInteractionSource() }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.78f else 1f,
         animationSpec = if (isPressed) SpringBouncy else SpringSmooth,
         label = "playBtnScale",
@@ -375,7 +469,11 @@ private fun MiniPlayPauseButton(
     Box(
         modifier = Modifier
             .size(NavDimens.PILL_HEIGHT_DP.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(CircleShape)
             .background(bg)
             .clickable(
@@ -385,7 +483,7 @@ private fun MiniPlayPauseButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        val animAmp by animateFloatAsState(
+        val animAmpState = animateFloatAsState(
             targetValue = if (isPlaying) 1f else 0f,
             animationSpec = spring(dampingRatio = 0.78f, stiffness = 120f),
             label = "progressAmp"
@@ -399,7 +497,7 @@ private fun MiniPlayPauseButton(
                     color = iconColor,
                     trackColor = iconColor.copy(alpha = 0.05f),
                     gapSize = 8.dp,
-                    amplitude = { animAmp },
+                    amplitude = { animAmpState.value },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -415,17 +513,25 @@ private fun MiniPlayPauseButton(
             MiniProgressBarType.NONE -> { /* No progress */ }
         }
 
-        AnimatedContent(
-            targetState = isPlaying,
-            transitionSpec = { PlayEnterTransition togetherWith PlayExitTransition },
-            label = "playPauseIcon",
-        ) { playing ->
-            Icon(
-                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = stringResource(if (playing) R.string.cd_pause else R.string.cd_play),
-                tint = iconColor,
-                modifier = Modifier.size(24.dp),
+        if (isLoading) {
+            PlayerLoadingDots(
+                color = iconColor,
+                dotSize = 5.dp,
+                spaceBetween = 2.dp
             )
+        } else {
+            AnimatedContent(
+                targetState = isPlaying,
+                transitionSpec = { PlayEnterTransition togetherWith PlayExitTransition },
+                label = "playPauseIcon",
+            ) { playing ->
+                Icon(
+                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(if (playing) R.string.cd_pause else R.string.cd_play),
+                    tint = iconColor,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
         }
     }
 }
@@ -602,12 +708,17 @@ internal fun MiniPlayerBody(
                     label = "miniArtwork",
                     modifier = Modifier.fillMaxSize()
                 ) { art ->
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
+                    val context = LocalContext.current
+                    val artRequest = remember(context, art) {
+                        ImageRequest.Builder(context)
                             .data(art)
+                            .size(128)
                             .crossfade(true)
                             .allowHardware(true)
-                            .build(),
+                            .build()
+                    }
+                    AsyncImage(
+                        model = artRequest,
                         contentDescription = stringResource(R.string.cd_artwork),
                         contentScale = ContentScale.Crop,
                         placeholder = painterResource(id = R.drawable.carga),
@@ -657,8 +768,20 @@ internal fun MiniPlayerBody(
                         .then(marqueeModifier)
                 )
             }
+            val artistDisplay = remember(metadata.artistName, metadata.isPlaying, metadata.pausedPositionMs) {
+                val timePrefix = if (!metadata.isPlaying && metadata.pausedPositionMs > 0L) {
+                    formatMiniPlaybackTime(metadata.pausedPositionMs)
+                } else {
+                    null
+                }
+                when {
+                    timePrefix != null && metadata.artistName.isNotBlank() -> "$timePrefix · ${metadata.artistName}"
+                    timePrefix != null -> timePrefix
+                    else -> metadata.artistName
+                }
+            }
             AnimatedContent(
-                targetState = metadata.artistName,
+                targetState = artistDisplay,
                 transitionSpec = { TextEnterTransition togetherWith TextExitTransition },
                 label = "miniArtistName",
             ) { artist ->
@@ -687,6 +810,7 @@ internal fun MiniPlayerBody(
 
         MiniPlayPauseButton(
             isPlaying = metadata.isPlaying,
+            isLoading = metadata.isLoading || metadata.isBuffering,
             onClick = onPlayPauseClick,
             bg = buttonBg,
             iconColor = buttonIconColor,
@@ -699,6 +823,18 @@ internal fun MiniPlayerBody(
             bg = Color.Transparent,
             iconColor = buttonIconColor,
         )
+    }
+}
+
+internal fun formatMiniPlaybackTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSec / 3600L
+    val minutes = (totalSec % 3600L) / 60L
+    val seconds = totalSec % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
     }
 }
 

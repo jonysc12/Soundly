@@ -43,18 +43,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.soundly.R
 import com.soundly.ui.screens.settings.SettingsLayout
-import android.media.AudioManager
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.effect.content.mochiBounce
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 import android.content.Context
+import android.media.AudioManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun SafePlaybackPage(
     onBack: () -> Unit,
     viewModel: AudioViewModel
 ) {
-    val settings by viewModel.settings.collectAsState()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     // Cálculo de límites y recomendaciones según la edad
     val limitMinutes = when {
@@ -416,8 +423,14 @@ private fun RestingCard(endTime: Long, onCancel: () -> Unit) {
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
-                TextButton(onClick = onCancel) {
-                    Text(stringResource(R.string.button_cancel), color = Color.Red)
+                MochiButton(
+                    onClick = onCancel,
+                    style = MochiButtonStyle.Text,
+                    colors = MochiButtonDefaults.colors(MochiButtonStyle.Text).copy(
+                        content = Color.Red,
+                    ),
+                ) {
+                    Text(stringResource(R.string.button_cancel))
                 }
             }
         }
@@ -545,12 +558,16 @@ private fun M3SwitchItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clickable { onCheckedChange(!checked) }
+                .mochiPressDeform(scale = 0.98f)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Box(
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier
+                    .size(24.dp)
+                    .mochiBounce(checked),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -574,16 +591,9 @@ private fun M3SwitchItem(
                 )
             }
 
-            Switch(
+            MochiSwitch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    uncheckedBorderColor = Color.Transparent
-                )
+                onCheckedChange = onCheckedChange
             )
         }
         if (drawDivider) {

@@ -6,6 +6,9 @@ import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.URLEncoder
+import java.util.Locale
+
+private const val MAX_METADATA_BODY_BYTES = 4L * 1024L * 1024L
 
 fun String.cleanTitleForSearch(): String {
     return this.replace(Regex("\\[.*?\\]"), "")
@@ -24,25 +27,27 @@ suspend fun getMetadataFromItunes(title: String, artist: String): SongMetadata? 
     try {
         val cleanT = title.cleanTitleForSearch()
         val cleanA = artist.cleanTitleForSearch()
+        android.util.Log.d("SoundlyCloudMetadata", "Buscando metadatos en iTunes para: '$cleanT' de '$cleanA'")
         
         // Intentar búsqueda combinada primero
         val query = URLEncoder.encode("$cleanA $cleanT", "UTF-8")
         val url = "https://itunes.apple.com/search?term=$query&media=music&entity=song&limit=5"
 
-        var response = sharedHttpClient.newCall(Request.Builder().url(url).build()).execute()
-        if (!response.isSuccessful) return@withContext null
-
-        var json = JSONObject(response.body!!.string())
+        var json = sharedHttpClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) return@withContext null
+            JSONObject(readBoundedResponseBody(response, MAX_METADATA_BODY_BYTES))
+        }
         var results = json.getJSONArray("results")
 
         // Si no hay resultados, intentar solo con el título (a veces el artista de YT es genérico)
         if (results.length() == 0) {
             val queryTitleOnly = URLEncoder.encode(cleanT, "UTF-8")
             val url2 = "https://itunes.apple.com/search?term=$queryTitleOnly&media=music&entity=song&limit=5"
-            response = sharedHttpClient.newCall(Request.Builder().url(url2).build()).execute()
-            if (response.isSuccessful) {
-                json = JSONObject(response.body!!.string())
-                results = json.getJSONArray("results")
+            sharedHttpClient.newCall(Request.Builder().url(url2).build()).execute().use { response2 ->
+                if (response2.isSuccessful) {
+                    json = JSONObject(readBoundedResponseBody(response2, MAX_METADATA_BODY_BYTES))
+                    results = json.getJSONArray("results")
+                }
             }
         }
 
@@ -69,7 +74,7 @@ suspend fun getMetadataFromItunes(title: String, artist: String): SongMetadata? 
 
         val releaseDate = track.optString("releaseDate", "")
 
-        return@withContext SongMetadata(
+        val metadata = SongMetadata(
             title = track.optString("trackName", title),
             artist = track.optString("artistName", artist),
             album = track.optString("collectionName", "").removeSuffix(" - Single").removeSuffix(" - EP"),
@@ -78,25 +83,27 @@ suspend fun getMetadataFromItunes(title: String, artist: String): SongMetadata? 
             trackNumber = track.optInt("trackNumber", 0),
             artworkUrl = artwork
         )
+        android.util.Log.i("SoundlyCloudMetadata", "Metadatos encontrados en iTunes: ${metadata.title} - ${metadata.album}")
+        return@withContext metadata
     } catch (e: Exception) {
-        e.printStackTrace()
+        android.util.Log.e("SoundlyCloudMetadata", "Error al buscar metadatos en iTunes: ${e.message}")
         null
     }
 }
 
 suspend fun getMetadataFromMusicBrainz(title: String, artist: String): SongMetadata? = withContext(Dispatchers.IO) {
     try {
+        android.util.Log.d("SoundlyCloudMetadata", "Buscando metadatos en MusicBrainz para: '$title' de '$artist'")
         val query = URLEncoder.encode("recording:\"$title\" AND artist:\"$artist\"", "UTF-8")
         val url = "https://musicbrainz.org/ws/2/recording/?query=$query&limit=3&fmt=json"
 
-        val response = sharedHttpClient.newCall(
+        val json = sharedHttpClient.newCall(
             Request.Builder().url(url).addHeader("User-Agent", "SoundlyCloud/1.0")
                 .build()
-        ).execute()
-
-        if (!response.isSuccessful) return@withContext null
-
-        val json = JSONObject(response.body!!.string())
+        ).execute().use { response ->
+            if (!response.isSuccessful) return@withContext null
+            JSONObject(readBoundedResponseBody(response, MAX_METADATA_BODY_BYTES))
+        }
         val recordings = json.optJSONArray("recordings") ?: return@withContext null
         if (recordings.length() == 0) return@withContext null
 
@@ -106,7 +113,7 @@ suspend fun getMetadataFromMusicBrainz(title: String, artist: String): SongMetad
         val releaseDate = release?.optString("date", "") ?: ""
         val trackNum = release?.optJSONObject("media")?.optJSONArray("tracks")?.optJSONObject(0)?.optInt("number", 0) ?: 0
 
-        return@withContext SongMetadata(
+        val metadata = SongMetadata(
             title = rec.optString("title", title),
             artist = artist,
             album = albumTitle,
@@ -114,18 +121,25 @@ suspend fun getMetadataFromMusicBrainz(title: String, artist: String): SongMetad
             trackNumber = trackNum,
             artworkUrl = ""
         )
+        android.util.Log.i("SoundlyCloudMetadata", "Metadatos encontrados en MusicBrainz: ${metadata.title} - ${metadata.album}")
+        return@withContext metadata
     } catch (e: Exception) {
-        e.printStackTrace()
+        android.util.Log.e("SoundlyCloudMetadata", "Error al buscar metadatos en MusicBrainz: ${e.message}")
         null
     }
 }
 
 suspend fun getMetadataFromYouTubeMusic(videoId: String): SongMetadata? = withContext(Dispatchers.IO) {
     try {
-        val url = "https://music.youtube.com/watch?v=$videoId"
+        android.util.Log.d("SoundlyCloudMetadata", "Obteniendo metadatos desde YouTube Music para el video ID: $videoId")
+        val encodedVideoId = URLEncoder.encode(videoId, "UTF-8")
+        val url = "https://music.youtube.com/watch?v=$encodedVideoId"
+        val lang = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
         val doc = Jsoup.connect(url)
             .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .header("Accept-Language", "es-ES,es;q=0.9")
+            .header("Accept-Language", lang)
+            .timeout(10_000)
+            .maxBodySize(16 * 1024 * 1024)
             .get()
 
         val html = doc.html()

@@ -1,12 +1,17 @@
 package com.soundly.data
 
 import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import com.soundly.cloud.CloudRepository
 import com.soundly.data.datasource.MediaStoreDataSource
 import com.soundly.data.local.LibraryMetadataDao
 import com.soundly.data.local.SongCacheDao
 import com.soundly.data.local.SoundlyDatabase
+import com.soundly.data.repository.CloudSessionSync
 import com.soundly.data.repository.MusicRepository
-import androidx.room.Room
+import com.soundly.data.repository.UserSettingsRepository
+import com.soundly.data.spotify.LocalCloudPlaylistStore
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -32,7 +37,16 @@ object DataModule {
             context,
             SoundlyDatabase::class.java,
             DATABASE_NAME
-        ).fallbackToDestructiveMigration().build()
+        )
+            .addMigrations(
+                SoundlyDatabase.MIGRATION_7_8,
+                SoundlyDatabase.MIGRATION_8_9,
+                SoundlyDatabase.MIGRATION_9_10,
+                SoundlyDatabase.MIGRATION_10_11
+            )
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+            .fallbackToDestructiveMigrationFrom(dropAllTables = false, 1, 2, 3, 4, 5, 6)
+            .build()
     }
 
     @Provides
@@ -54,6 +68,10 @@ object DataModule {
         songCacheDao: SongCacheDao,
         libraryMetadataDao: LibraryMetadataDao,
         database: SoundlyDatabase,
+        cloudRepository: CloudRepository,
+        userSettingsRepository: UserSettingsRepository,
+        localCloudPlaylistStore: LocalCloudPlaylistStore,
+        cloudSessionSync: CloudSessionSync,
         @ApplicationContext context: Context
     ): MusicRepository {
         return MusicRepository(
@@ -61,6 +79,10 @@ object DataModule {
             songCacheDao = songCacheDao,
             libraryMetadataDao = libraryMetadataDao,
             database = database,
+            cloudRepository = cloudRepository,
+            userSettingsRepository = userSettingsRepository,
+            localCloudPlaylistStore = localCloudPlaylistStore,
+            cloudSessionSync = cloudSessionSync,
             context = context
         )
     }

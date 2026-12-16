@@ -2,6 +2,7 @@ package com.soundly.feature.biblioteca
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.soundly.data.model.Album
@@ -14,35 +15,208 @@ import com.soundly.data.service.ImportedPlaylist
 import com.soundly.data.service.PlaylistImportResult
 import com.soundly.data.service.PlaylistImportService
 import com.soundly.inicio.data.ProfilePreferences
-import com.soundly.player.ArtistUiState
 import com.soundly.ui.componentes.LibraryFilter
+import com.soundly.cloud.CloudRepository
+import com.soundly.cloud.CloudHomeItem
+import com.soundly.data.repository.AppMode
+import com.soundly.data.repository.CacheDownloadProgress
+import com.soundly.data.repository.CacheDownloadRepository
+import com.soundly.data.repository.DownloadedContent
+import com.soundly.data.repository.SubscriptionRepository
+import com.soundly.data.repository.ArtistSubscription
+import com.soundly.data.repository.UserSettingsRepository
+import com.soundly.data.spotify.ActiveSpotifyImport
+import com.soundly.data.spotify.LocalCloudPlaylistStore
+import com.soundly.data.spotify.SpotifyImportDestination
+import com.soundly.data.spotify.SpotifyImportEvent
+import com.soundly.data.spotify.SpotifyImportManager
+import com.soundly.data.spotify.SpotifyImportPrivacy
+import com.soundly.data.spotify.toDomainPlaylist
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+enum class BibliotecaPlaylistOrigin {
+    LOCAL_DEVICE,
+    SOUNDLY_CLOUD,
+    YOUTUBE_MUSIC,
+}
+
+@Immutable
+data class PartitionedBibliotecaPlaylists(
+    val localPlaylists: ImmutableList<Playlist> = persistentListOf(),
+    val youtubePlaylists: ImmutableList<Playlist> = persistentListOf(),
+    val soundlyCloudPlaylists: ImmutableList<Playlist> = persistentListOf(),
+) {
+    val remotePlaylists: ImmutableList<Playlist>
+        get() = (youtubePlaylists + soundlyCloudPlaylists).toImmutableList()
+
+    val hasRemotePlaylists: Boolean
+        get() = youtubePlaylists.isNotEmpty() || soundlyCloudPlaylists.isNotEmpty()
+}
+
+/** Clasifica el origen real de una playlist usando los prefijos conocidos del repositorio y la nube. */
+fun classifyBibliotecaPlaylistOrigin(playlistId: String): BibliotecaPlaylistOrigin = when {
+    playlistId.startsWith(LocalCloudPlaylistStore.ID_PREFIX) -> BibliotecaPlaylistOrigin.SOUNDLY_CLOUD
+    playlistId == MusicRepository.LIKED_SONGS_PLAYLIST_ID ||
+        playlistId == MusicRepository.TOP_MONTH_RECAP_ID ||
+        playlistId.startsWith(MusicRepository.USER_PLAYLIST_ID_PREFIX) -> BibliotecaPlaylistOrigin.LOCAL_DEVICE
+    playlistId == "VLLM" ||
+        playlistId == "LM" ||
+        playlistId.startsWith("VL") ||
+        playlistId.startsWith("PL") ||
+        playlistId.startsWith("RD") ||
+        playlistId.startsWith("FEmusic_") -> BibliotecaPlaylistOrigin.YOUTUBE_MUSIC
+    else -> BibliotecaPlaylistOrigin.LOCAL_DEVICE
+}
+
+/**
+ * Separa y ordena las playlists de la biblioteca según origen (dispositivo local, YouTube Music,
+ * Soundly Cloud) respetando visibilidad por modo/permisos y elementos fijados.
+ */
+fun partitionBibliotecaPlaylists(
+    localList: List<Playlist>,
+    cloudList: List<Playlist>,
+    importedCloudList: List<Playlist>,
+    showOffline: Boolean,
+    showOnline: Boolean,
+    pinnedIds: Set<String>,
+    preferRemoteLikesInLocal: Boolean = false,
+): PartitionedBibliotecaPlaylists {
+    val sortComparator = compareByDescending<Playlist> { it.id in pinnedIds }
+        .thenByDescending { it.updatedAt }
+        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+
+    val onlineCandidates = if (showOnline) {
+        (cloudList + importedCloudList).distinctBy { it.id }
+    } else {
+        emptyList()
+    }
+
+    val youtube = onlineCandidates
+        .filter { classifyBibliotecaPlaylistOrigin(it.id) == BibliotecaPlaylistOrigin.YOUTUBE_MUSIC }
+        .sortedWith(sortComparator)
+
+    val soundlyCloud = onlineCandidates
+        .filter { classifyBibliotecaPlaylistOrigin(it.id) == BibliotecaPlaylistOrigin.SOUNDLY_CLOUD }
+        .sortedWith(sortComparator)
+
+    val rawLocals = if (showOffline) localList else emptyList()
+    val filteredLocals = if (preferRemoteLikesInLocal && youtube.any { it.isLikesPlaylist }) {
+        rawLocals.filterNot { it.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID }
+    } else {
+        rawLocals
+    }
+    val locals = filteredLocals
+        .distinctBy { it.id }
+        .sortedWith(sortComparator)
+
+    return PartitionedBibliotecaPlaylists(
+        localPlaylists = locals.toImmutableList(),
+        youtubePlaylists = youtube.toImmutableList(),
+        soundlyCloudPlaylists = soundlyCloud.toImmutableList(),
+    )
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class BibliotecaViewModel @Inject constructor(
     private val repository: MusicRepository,
-    private val artistRepository: com.soundly.data.repository.ArtistRepository,
     private val importService: PlaylistImportService,
+    private val cloudRepository: CloudRepository,
+    private val userSettingsRepository: UserSettingsRepository,
+    private val cacheDownloads: CacheDownloadRepository,
+    private val subscriptionRepository: SubscriptionRepository,
+    private val spotifyImportManager: SpotifyImportManager,
+    private val localCloudPlaylistStore: LocalCloudPlaylistStore,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
-    private val albumArtLruCache = android.util.LruCache<Long, Uri>(100)
-    private val artistArtLruCache = android.util.LruCache<Long, Uri>(100)
+    val isYouTubeSignedIn: StateFlow<Boolean> = userSettingsRepository.youtubeCookiesFlow
+        .map { !it.isNullOrBlank() }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = false
+        )
+
+    val activeSpotifyImports: StateFlow<ImmutableList<ActiveSpotifyImport>> =
+        spotifyImportManager.activeImports
+            .map { it.toImmutableList() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
+
+    val spotifyImportEvents: SharedFlow<SpotifyImportEvent> =
+        spotifyImportManager.events
+
+    /** Modo de la app (Online vs Offline): gobierna toda la UI de la Biblioteca. */
+    val appMode: StateFlow<AppMode> = userSettingsRepository.appModeFlow
+
+    /** Contenido descargado en caché (álbumes y playlists) para la sección «En el dispositivo». */
+    val downloadedContent: StateFlow<ImmutableList<DownloadedContent>> =
+        cacheDownloads.downloadedContent
+            .map { it.toImmutableList() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
+
+    /** Descargas en curso, con su progreso global. */
+    val activeDownloads: StateFlow<Map<String, CacheDownloadProgress>> = cacheDownloads.activeDownloads
+
+    /** Artistas a los que el usuario está suscrito en YouTube Music. */
+    val subscriptions: StateFlow<ImmutableList<ArtistSubscription>> =
+        subscriptionRepository.subscriptions
+            .map { it.toImmutableList() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
+
+    private val _podcastItems = MutableStateFlow<ImmutableList<CloudHomeItem>>(persistentListOf())
+    val podcastItems: StateFlow<ImmutableList<CloudHomeItem>> = _podcastItems.asStateFlow()
+
+    private val _isPlaylistsLoading = MutableStateFlow(false)
+    val isPlaylistsLoading: StateFlow<Boolean> = _isPlaylistsLoading.asStateFlow()
+
+    private val _isPodcastsLoading = MutableStateFlow(false)
+    val isPodcastsLoading: StateFlow<Boolean> = _isPodcastsLoading.asStateFlow()
+
+    private val _isSubscriptionsLoading = MutableStateFlow(false)
+    val isSubscriptionsLoading: StateFlow<Boolean> = _isSubscriptionsLoading.asStateFlow()
+
+    private val _hasSyncedOnlineOnce = MutableStateFlow(false)
+    val hasSyncedOnlineOnce: StateFlow<Boolean> = _hasSyncedOnlineOnce.asStateFlow()
+
+    val isCatalogLoading: StateFlow<Boolean> = repository.isReady
+        .map { !it }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = !repository.isReady.value
+        )
+
+    private val albumArtLruCache = android.util.LruCache<Long, Uri>(512)
+    private val artistArtLruCache = android.util.LruCache<Long, Uri>(512)
     private val _userImageUri = MutableStateFlow<Uri?>(null)
     private val _userName = MutableStateFlow("")
     val userImageUri: StateFlow<Uri?> = _userImageUri.asStateFlow()
@@ -50,6 +224,14 @@ class BibliotecaViewModel @Inject constructor(
 
     private val _importState = MutableStateFlow<PlaylistImportResult>(PlaylistImportResult.Idle)
     val importState: StateFlow<PlaylistImportResult> = _importState.asStateFlow()
+
+    val showFoldersOption: StateFlow<Boolean> = combine(
+        userSettingsRepository.appModeFlow,
+        userSettingsRepository.onlineFolderNavEnabledFlow
+    ) { mode, folderNavEnabled ->
+        mode == AppMode.OFFLINE || folderNavEnabled
+    }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     private val catalog: StateFlow<com.soundly.data.model.LibraryCatalog> = repository.libraryCatalogFlow
 
@@ -95,98 +277,298 @@ class BibliotecaViewModel @Inject constructor(
             initialValue = emptySet()
         )
 
-    private val _featuredArtistInfo = MutableStateFlow(ArtistUiState())
-    val featuredArtistInfo: StateFlow<ArtistUiState> = _featuredArtistInfo.asStateFlow()
+    val ytMusicPlaylists: StateFlow<ImmutableList<Playlist>> = repository.cloudPlaylistsFlow
+        .map { it.toImmutableList() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
-    val playlists: StateFlow<List<Playlist>> =
-        combine(repository.playlistsFlow, pinnedPlaylistIds) { list, pinned ->
-            list.sortedWith(
-                compareByDescending<Playlist> { it.id in pinned }
-                    .thenByDescending { it.updatedAt }
-                    .thenBy { it.name.lowercase() }
+    private var playlistsJob: Job? = null
+    private var podcastsJob: Job? = null
+    @Volatile private var playlistsLoadToken = 0L
+    @Volatile private var podcastsLoadToken = 0L
+
+    private val combinedCloudPlaylistsFlow: Flow<List<Playlist>> = combine(
+        ytMusicPlaylists,
+        spotifyImportManager.importedCloudPlaylists
+    ) { ytList, recentlyImported ->
+        val ytFiltered = ytList.filter { !it.isAutoGenerated || it.isLikesPlaylist }
+        (recentlyImported + ytFiltered).distinctBy { it.id.removePrefix("VL") }
+    }
+
+    val partitionedPlaylists: StateFlow<PartitionedBibliotecaPlaylists> =
+        combine(
+            repository.playlistsFlow,
+            combinedCloudPlaylistsFlow,
+            localCloudPlaylistStore.playlistsFlow,
+            pinnedPlaylistIds,
+            repository.playlistVisibilityFlow,
+            appMode,
+        ) { args ->
+            @Suppress("UNCHECKED_CAST")
+            val localList = args[0] as List<Playlist>
+            @Suppress("UNCHECKED_CAST")
+            val cloudsOnly = args[1] as List<Playlist>
+            @Suppress("UNCHECKED_CAST")
+            val importedLocalList = args[2] as List<com.soundly.data.spotify.LocalCloudPlaylist>
+            @Suppress("UNCHECKED_CAST")
+            val pinned = args[3] as Set<String>
+            val visibility = args[4] as com.soundly.data.repository.PlaylistVisibility
+            val mode = args[5] as AppMode
+
+            partitionBibliotecaPlaylists(
+                localList = localList,
+                cloudList = cloudsOnly,
+                importedCloudList = importedLocalList.map { it.toDomainPlaylist() },
+                showOffline = visibility.showOffline,
+                showOnline = visibility.showOnline,
+                pinnedIds = pinned,
+                // En Modo Online evitamos duplicar "Me gusta" en la fila horizontal; en Biblioteca local conservamos ambas separadas.
+                preferRemoteLikesInLocal = mode == AppMode.ONLINE,
             )
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = PartitionedBibliotecaPlaylists()
+            )
+
+    val playlists: StateFlow<ImmutableList<Playlist>> = partitionedPlaylists
+        .combine(pinnedPlaylistIds) { partitioned, pinned ->
+            (partitioned.localPlaylists + partitioned.remotePlaylists)
+                .distinctBy { it.id }
+                .sortedWith(
+                    compareByDescending<Playlist> { it.id in pinned }
+                        .thenByDescending { it.updatedAt }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                )
+                .toImmutableList()
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = emptyList()
+            initialValue = persistentListOf()
         )
 
-    val favoriteAlbums: StateFlow<List<Album>> =
-        combine(catalog, repository.favoriteAlbumIdsFlow, pinnedAlbumIds) { libraryCatalog, favoriteIds, pinned ->
-            libraryCatalog.albums
+    private val pinnedAlbumLongIds: Flow<Set<Long>> = pinnedAlbumIds
+        .map { set -> set.mapNotNullTo(HashSet(set.size)) { it.toLongOrNull() } }
+        .distinctUntilChanged()
+
+    private val pinnedArtistLongIds: Flow<Set<Long>> = pinnedArtistIds
+        .map { set -> set.mapNotNullTo(HashSet(set.size)) { it.toLongOrNull() } }
+        .distinctUntilChanged()
+
+    val favoriteAlbums: StateFlow<ImmutableList<Album>> =
+        combine(
+            catalog.map { it.albums }.distinctUntilChanged(),
+            repository.favoriteAlbumIdsFlow,
+            pinnedAlbumLongIds
+        ) { allAlbums, favoriteIds, pinned ->
+            allAlbums
                 .filter { it.id in favoriteIds }
                 .sortedWith(
-                    compareByDescending<Album> { it.id.toString() in pinned }
-                        .thenBy { it.name.lowercase() }
+                    compareByDescending<Album> { it.id in pinned }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
                 )
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = emptyList()
-        )
+                .toImmutableList()
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = persistentListOf()
+            )
 
-    val favoriteArtists: StateFlow<List<Artist>> =
-        combine(catalog, repository.favoriteArtistIdsFlow, pinnedArtistIds) { libraryCatalog, favoriteIds, pinned ->
-            libraryCatalog.artists
+    val favoriteArtists: StateFlow<ImmutableList<Artist>> =
+        combine(
+            catalog.map { it.artists }.distinctUntilChanged(),
+            repository.favoriteArtistIdsFlow,
+            pinnedArtistLongIds
+        ) { allArtists, favoriteIds, pinned ->
+            allArtists
                 .filter { it.id in favoriteIds }
                 .sortedWith(
-                    compareByDescending<Artist> { it.id.toString() in pinned }
-                        .thenBy { it.name.lowercase() }
+                    compareByDescending<Artist> { it.id in pinned }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
                 )
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = emptyList()
-        )
+                .toImmutableList()
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = persistentListOf()
+            )
 
-    val folders: StateFlow<List<FolderSummary>> =
-        combine(catalog, pinnedFolderPaths) { cat, pinned ->
-            cat.folders.sortedWith(
+    val folders: StateFlow<ImmutableList<FolderSummary>> =
+        combine(
+            catalog.map { it.folders }.distinctUntilChanged(),
+            pinnedFolderPaths
+        ) { allFolders, pinned ->
+            allFolders.sortedWith(
                 compareByDescending<FolderSummary> { it.path in pinned }
-                    .thenBy { it.name.lowercase() }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             )
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = emptyList()
-        )
+                .toImmutableList()
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = persistentListOf()
+            )
 
     init {
-        viewModelScope.launch {
-            repository.ensureLibrarySongsLoaded()
+        viewModelScope.launch(Dispatchers.IO) {
+            val (name, uri, _) = ProfilePreferences.getProfileFlow(context).first()
+            _userName.value = name
+            _userImageUri.value = uri
         }
         viewModelScope.launch {
-            _userImageUri.value = ProfilePreferences.getImageUri(context)
-            _userName.value = ProfilePreferences.getUsername(context)
+            combine(
+                userSettingsRepository.appModeFlow,
+                userSettingsRepository.youtubeCookiesFlow
+            ) { mode, cookies -> mode to cookies }
+                .distinctUntilChanged()
+                .collectLatest { (mode, cookies) ->
+                    if (cookies.isNullOrBlank()) {
+                        playlistsJob?.cancel()
+                        podcastsJob?.cancel()
+                        repository.clearCloudPlaylists()
+                        _podcastItems.value = persistentListOf()
+                        _hasSyncedOnlineOnce.value = true
+                    } else if (mode == AppMode.ONLINE) {
+                        withContext(Dispatchers.IO) {
+                            cloudRepository.updateCookies(cookies)
+                        }
+                        loadYtMusicPlaylists(forceRefresh = true)
+                        loadPodcasts(forceRefresh = true)
+                        launch(Dispatchers.IO) {
+                            _isSubscriptionsLoading.value = true
+                            try {
+                                runCatching { subscriptionRepository.refresh() }
+                            } finally {
+                                _isSubscriptionsLoading.value = false
+                            }
+                        }
+                        _hasSyncedOnlineOnce.value = true
+                    } else {
+                        _hasSyncedOnlineOnce.value = true
+                    }
+                }
         }
         viewModelScope.launch {
-            favoriteArtists.collect { artists ->
-                if (artists.isNotEmpty() && _featuredArtistInfo.value.name.isBlank()) {
-                    fetchFeaturedArtistInfo(artists.first().name)
+            spotifyImportManager.events.collect { event ->
+                if (event is SpotifyImportEvent.Completed && !event.savedLocally) {
+                    loadYtMusicPlaylists(forceRefresh = true)
                 }
             }
         }
     }
 
-    private fun fetchFeaturedArtistInfo(artistName: String) {
-        viewModelScope.launch {
-            _featuredArtistInfo.value = _featuredArtistInfo.value.copy(isLoading = true)
-            val info = artistRepository.getArtistInfo(artistName)
-            if (info != null) {
-                _featuredArtistInfo.value = ArtistUiState(
-                    name = info.name,
-                    description = info.bio.ifBlank { "Sin biografía disponible" },
-                    imageUrl = info.imageUrl ?: ""
-                )
-            } else {
-                _featuredArtistInfo.value = _featuredArtistInfo.value.copy(isLoading = false)
+    /** Sección «Podcasts» de la Biblioteca en Modo Online (exclusivamente podcasts guardados del usuario). */
+    fun loadPodcasts(forceRefresh: Boolean = false) {
+        if (!forceRefresh && _podcastItems.value.isNotEmpty()) return
+        val token = ++podcastsLoadToken
+        _isPodcastsLoading.value = true
+        podcastsJob?.cancel()
+        podcastsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                _podcastItems.value = try {
+                    cloudRepository.getUserPodcasts().toImmutableList()
+                } finally {
+                    if (podcastsLoadToken == token) {
+                        _isPodcastsLoading.value = false
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("BibliotecaViewModel", "Error cargando podcasts del usuario: ${e.message}")
             }
         }
     }
 
-    fun refresh() {
-        viewModelScope.launch {
-            repository.refreshLibrarySongs()
+    fun loadYtMusicPlaylists(forceRefresh: Boolean = false) {
+        val token = ++playlistsLoadToken
+        _isPlaylistsLoading.value = true
+        playlistsJob?.cancel()
+        playlistsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cookies = userSettingsRepository.youtubeCookiesFlow.first()
+                if (!cookies.isNullOrEmpty()) {
+                    cloudRepository.updateCookies(cookies)
+                }
+                // Ejecutamos el índice de "Me gusta" y la carga de playlists en paralelo
+                // para eliminar la espera secuencial manteniendo el conteo real.
+                val cloudPlaylists = try {
+                    coroutineScope {
+                        val likedDeferred = async(Dispatchers.IO) {
+                            runCatching { cloudRepository.refreshLikedVideoIds(forceRefresh) }
+                        }
+                        val fetched = cloudRepository.getUserPlaylists(forceRefresh)
+                        likedDeferred.await()
+                        val likedCount = cloudRepository.likedVideoIdsFlow.value.size
+                        if (likedCount > 0) {
+                            fetched.map { pl ->
+                                if (pl.id == "VLLM" || pl.id == "LM") pl.copy(songCount = likedCount) else pl
+                            }
+                        } else {
+                            fetched
+                        }
+                    }
+                } finally {
+                    if (playlistsLoadToken == token) {
+                        _isPlaylistsLoading.value = false
+                    }
+                }
+                val mapped = cloudPlaylists.map { cp ->
+                    Playlist(
+                        id = cp.id,
+                        name = cp.title,
+                        songCount = cp.songCount,
+                        isAutoGenerated = !cp.isUserCreated,
+                        artworkUri = if (cp.thumbnailUrl.isNotBlank()) Uri.parse(cp.thumbnailUrl) else null,
+                        showOnHome = false
+                    )
+                }
+                val fetchedNormIds = mapped.mapTo(HashSet(mapped.size)) { it.id.removePrefix("VL") }
+                spotifyImportManager.markCloudPlaylistSettled(fetchedNormIds)
+                val activeAccountId = userSettingsRepository.activeCloudAccountIdFlow.first()
+                repository.publishCloudPlaylists(mapped, activeAccountId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("BibliotecaViewModel", "Error loading YT Music playlists: ${e.message}", e)
+            }
+        }
+    }
+
+    suspend fun refresh() = coroutineScope {
+        val localJob = async(Dispatchers.IO) {
+            runCatching { repository.refreshLibrarySongs() }
+        }
+        val mode = appMode.value
+        val cookies = userSettingsRepository.youtubeCookiesFlow.first()
+        if (mode == AppMode.ONLINE && !cookies.isNullOrEmpty()) {
+            withContext(Dispatchers.IO) {
+                cloudRepository.updateCookies(cookies)
+            }
+            loadYtMusicPlaylists(forceRefresh = true)
+            loadPodcasts(forceRefresh = true)
+            val subsJob = async(Dispatchers.IO) {
+                _isSubscriptionsLoading.value = true
+                try {
+                    runCatching { subscriptionRepository.refresh() }
+                } finally {
+                    _isSubscriptionsLoading.value = false
+                }
+            }
+            withTimeoutOrNull(18_000L) {
+                localJob.await()
+                playlistsJob?.join()
+                podcastsJob?.join()
+                subsJob.await()
+            }
+        } else {
+            withTimeoutOrNull(10_000L) {
+                localJob.await()
+            }
         }
     }
 
@@ -205,6 +587,32 @@ class BibliotecaViewModel @Inject constructor(
                 name = name,
                 artworkSourceUri = artworkSourceUri
             )
+        }.onSuccess {
+            if (isYouTubeSignedIn.value) {
+                loadYtMusicPlaylists(forceRefresh = true)
+            }
+        }
+    }
+
+    /**
+     * Crea una playlist **siempre en YouTube Music** (botón «Nueva lista» del modo Online,
+     * "Guardada en YouTube Music"). Si no hay sesión, cae a la creación local para no dejar
+     * al usuario sin su lista.
+     */
+    suspend fun createPlaylistOnYouTube(
+        name: String,
+        artworkSourceUri: Uri?
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            repository.createPlaylist(
+                name = name,
+                artworkSourceUri = artworkSourceUri,
+                forceOnline = true
+            )
+        }.onSuccess {
+            if (isYouTubeSignedIn.value) {
+                loadYtMusicPlaylists(forceRefresh = true)
+            }
         }
     }
 
@@ -234,10 +642,69 @@ class BibliotecaViewModel @Inject constructor(
         _importState.value = PlaylistImportResult.Idle
     }
 
-    fun deletePlaylist(playlistId: String) {
+    /**
+     * Inicia la transferencia de Spotify en segundo plano (con notificación y tarjeta de carga).
+     * @return `false` si el enlace no es válido.
+     */
+    fun startSpotifyImport(
+        link: String,
+        destination: SpotifyImportDestination,
+        privacy: SpotifyImportPrivacy
+    ): Boolean {
+        val effectiveDestination = if (isYouTubeSignedIn.value) {
+            destination
+        } else {
+            SpotifyImportDestination.SOUNDLY_ONLY
+        }
+        return spotifyImportManager.startImport(
+            link = link,
+            destination = effectiveDestination,
+            privacy = privacy
+        )
+    }
+
+    /** Inicia en segundo plano una o varias playlists leídas desde una cuenta conectada. */
+    fun startPreparedPlaylistImports(
+        payloads: List<com.soundly.data.importer.ImportedPlaylistPayload>,
+        destination: SpotifyImportDestination,
+        privacy: SpotifyImportPrivacy,
+    ) {
+        val effectiveDestination = if (isYouTubeSignedIn.value) {
+            destination
+        } else {
+            SpotifyImportDestination.SOUNDLY_ONLY
+        }
+        payloads.forEach { payload ->
+            spotifyImportManager.startPreparedImport(
+                payload = payload,
+                destination = effectiveDestination,
+                privacy = privacy,
+            )
+        }
+    }
+
+    /** Crea una sesión interactiva de inicio de sesión y lectura de biblioteca para [provider]. */
+    fun createProviderAccountSession(
+        provider: com.soundly.data.importer.ImportProvider,
+    ): com.soundly.data.importer.ProviderAccountSession =
+        com.soundly.data.importer.ProviderAccountSession(
+            provider = provider,
+            isYouTubeSignedIn = isYouTubeSignedIn.value,
+            cloudRepository = cloudRepository,
+            scope = viewModelScope,
+        )
+
+    fun cancelSpotifyImport(importId: String) {
+        spotifyImportManager.cancelImport(importId)
+    }
+
+    fun deletePlaylist(playlistId: String, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            repository.deletePlaylist(playlistId)
-            BibliotecaUiPreferences.removePin(context, "playlist", playlistId)
+            val deleted = repository.deletePlaylist(playlistId)
+            if (deleted && playlistId in pinnedPlaylistIds.value) {
+                BibliotecaUiPreferences.removePin(context, "playlist", playlistId)
+            }
+            onResult(deleted)
         }
     }
 
@@ -260,16 +727,20 @@ class BibliotecaViewModel @Inject constructor(
     fun toggleAlbumFavorite(albumId: Long) {
         viewModelScope.launch {
             repository.toggleAlbumFavorite(albumId)
-            // If it was pinned, we ensure it's unpinned when removed from favs
-            BibliotecaUiPreferences.removePin(context, "album", albumId.toString())
+            val idStr = albumId.toString()
+            if (idStr in pinnedAlbumIds.value) {
+                BibliotecaUiPreferences.removePin(context, "album", idStr)
+            }
         }
     }
 
     fun toggleArtistFavorite(artistId: Long) {
         viewModelScope.launch {
             repository.toggleArtistFavorite(artistId)
-            // If it was pinned, we ensure it's unpinned when removed from favs
-            BibliotecaUiPreferences.removePin(context, "artist", artistId.toString())
+            val idStr = artistId.toString()
+            if (idStr in pinnedArtistIds.value) {
+                BibliotecaUiPreferences.removePin(context, "artist", idStr)
+            }
         }
     }
 
@@ -280,23 +751,21 @@ class BibliotecaViewModel @Inject constructor(
     }
 
     fun getSongsForPlaylist(playlistId: String): Flow<List<Song>> {
-        return repository.getSongsForPlaylist(playlistId)
+        return repository.getSongsForPlaylist(playlistId).distinctUntilChanged()
     }
 
     fun getSongsForFolder(folderPath: String): Flow<List<Song>> {
-        return catalog.mapLatest { cat ->
-            cat.songs.filter { song ->
-                val normalized = song.path.replace('\\', '/')
-                normalized.substringBeforeLast('/', missingDelimiterValue = normalized) == folderPath
-            }
-        }
+        return catalog
+            .map { cat -> cat.songsByFolderPath[folderPath].orEmpty() }
+            .distinctUntilChanged()
     }
 
     fun toggleFavoriteFolder(folderPath: String) {
         viewModelScope.launch {
             com.soundly.feature.library.LibraryUiPreferences.toggleFavoriteFolder(context, folderPath)
-            // If it was pinned, we ensure it's unpinned when removed from favs
-            BibliotecaUiPreferences.removePin(context, "folder", folderPath)
+            if (folderPath in pinnedFolderPaths.value) {
+                BibliotecaUiPreferences.removePin(context, "folder", folderPath)
+            }
         }
     }
 
@@ -310,8 +779,9 @@ class BibliotecaViewModel @Inject constructor(
 
     fun getArtistArtUri(artistId: Long): Uri? {
         return artistArtLruCache.get(artistId) ?: run {
-            // Intenta obtener el arte del primer álbum del artista
-            val uri = catalog.value.artistPrimaryAlbumId[artistId]?.let(::getAlbumArtUri)
+            val cat = catalog.value
+            val uri = cat.artistsById[artistId]?.artworkUri
+                ?: cat.artistPrimaryAlbumId[artistId]?.let(::getAlbumArtUri)
             if (uri != null) {
                 artistArtLruCache.put(artistId, uri)
             }

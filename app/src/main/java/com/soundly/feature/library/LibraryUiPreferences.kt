@@ -3,12 +3,16 @@ package com.soundly.feature.library
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.soundly.R
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.libraryUiDataStore by preferencesDataStore(name = "library_ui_prefs")
 
@@ -43,21 +47,36 @@ object LibraryUiPreferences {
     private val favoriteFoldersKey = stringSetPreferencesKey("favorite_folders")
 
     fun songsSortFlow(context: Context): Flow<LibrarySortOption> {
-        return context.libraryUiDataStore.data.map { prefs ->
-            LibrarySortOption.fromStorage(prefs[songsSortKey])
-        }
+        return context.libraryUiDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { prefs ->
+                LibrarySortOption.fromStorage(prefs[songsSortKey])
+            }
+            .distinctUntilChanged()
     }
 
     fun albumsSortFlow(context: Context): Flow<LibrarySortOption> {
-        return context.libraryUiDataStore.data.map { prefs ->
-            LibrarySortOption.fromStorage(prefs[albumsSortKey])
-        }
+        return context.libraryUiDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { prefs ->
+                LibrarySortOption.fromStorage(prefs[albumsSortKey])
+            }
+            .distinctUntilChanged()
     }
 
     fun artistsLayoutFlow(context: Context): Flow<ArtistsLayoutMode> {
-        return context.libraryUiDataStore.data.map { prefs ->
-            ArtistsLayoutMode.fromStorage(prefs[artistsLayoutKey])
-        }
+        return context.libraryUiDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { prefs ->
+                ArtistsLayoutMode.fromStorage(prefs[artistsLayoutKey])
+            }
+            .distinctUntilChanged()
     }
 
     suspend fun setSongsSort(context: Context, value: LibrarySortOption) {
@@ -79,9 +98,14 @@ object LibraryUiPreferences {
     }
 
     fun favoriteFoldersFlow(context: Context): Flow<Set<String>> {
-        return context.libraryUiDataStore.data.map { prefs ->
-            prefs[favoriteFoldersKey] ?: emptySet()
-        }
+        return context.libraryUiDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { prefs ->
+                prefs[favoriteFoldersKey] ?: emptySet()
+            }
+            .distinctUntilChanged()
     }
 
     suspend fun toggleFavoriteFolder(context: Context, path: String) {

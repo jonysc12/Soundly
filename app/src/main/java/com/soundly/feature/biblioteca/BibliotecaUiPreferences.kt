@@ -2,12 +2,16 @@ package com.soundly.feature.biblioteca
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.soundly.ui.componentes.LibraryFilter
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.bibliotecaUiDataStore by preferencesDataStore(name = "biblioteca_ui_prefs")
 
@@ -15,9 +19,14 @@ object BibliotecaUiPreferences {
     private val selectedFilterKey = stringPreferencesKey("selected_filter")
 
     fun selectedFilterFlow(context: Context): Flow<LibraryFilter?> {
-        return context.bibliotecaUiDataStore.data.map { preferences ->
-            preferences[selectedFilterKey]?.let(::filterFromStorage)
-        }
+        return context.bibliotecaUiDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { preferences ->
+                preferences[selectedFilterKey]?.let(::filterFromStorage)
+            }
+            .distinctUntilChanged()
     }
 
     suspend fun setSelectedFilter(
@@ -61,9 +70,14 @@ object BibliotecaUiPreferences {
             "folder" -> pinnedFoldersKey
             else -> return kotlinx.coroutines.flow.flowOf(emptySet())
         }
-        return context.bibliotecaUiDataStore.data.map { preferences ->
-            preferences[key] ?: emptySet()
-        }
+        return context.bibliotecaUiDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .map { preferences ->
+                preferences[key] ?: emptySet()
+            }
+            .distinctUntilChanged()
     }
 
     suspend fun togglePin(context: Context, type: String, id: String) {

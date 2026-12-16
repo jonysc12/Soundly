@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <external-path name="external_files" path="." />
-    <root-path name="root" path="." />
+    <cache-path name="app_updates" path="app_updates/" />
+    <cache-path name="shared_cards" path="shared_cards/" />
+    <cache-path name="soundly_cache" path="soundly_cache/" />
+    <files-path name="shared_files" path="shared/" />
+    <external-files-path name="external_files_music" path="Music/" />
+    <external-path name="external_music" path="Music/" />
+    <external-path name="external_download" path="Download/" />
 </paths>

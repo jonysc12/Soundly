@@ -2,14 +2,12 @@ package com.soundly.ui.screens.settings.pages
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.soundly.data.repository.AppMode
+import com.soundly.data.repository.HomeSectionStyle
 import com.soundly.data.repository.HomeSectionType
 import com.soundly.data.repository.UserSettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -19,18 +17,16 @@ class HomeSettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val homeSectionsOrder: StateFlow<List<HomeSectionType>> = repository.homeSectionsOrderFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = HomeSectionType.values().toList()
-        )
+
+    val hiddenSections: StateFlow<Set<HomeSectionType>> = repository.homeHiddenSectionsFlow
+
+    val sectionStyles: StateFlow<Map<HomeSectionType, HomeSectionStyle>> = repository.homeSectionStylesFlow
 
     val showSubtitles: StateFlow<Boolean> = repository.showHomeSectionSubtitlesFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = false
-        )
+
+    val useLegacyAlbumDesigns: StateFlow<Boolean> = repository.useLegacyHomeAlbumDesignsFlow
+
+    val appMode: StateFlow<AppMode> = repository.appModeFlow
 
     fun updateOrder(newOrder: List<HomeSectionType>) {
         viewModelScope.launch {
@@ -38,9 +34,33 @@ class HomeSettingsViewModel @Inject constructor(
         }
     }
 
+    fun setSectionVisible(section: HomeSectionType, visible: Boolean) {
+        viewModelScope.launch {
+            repository.setHomeSectionVisible(section, visible)
+        }
+    }
+
+    fun updateSectionStyle(section: HomeSectionType, style: HomeSectionStyle) {
+        viewModelScope.launch {
+            repository.updateHomeSectionStyle(section, style)
+        }
+    }
+
     fun updateShowSubtitles(show: Boolean) {
         viewModelScope.launch {
             repository.updateShowHomeSectionSubtitles(show)
+        }
+    }
+
+    fun updateUseLegacyAlbumDesigns(useLegacy: Boolean) {
+        viewModelScope.launch {
+            repository.updateUseLegacyHomeAlbumDesigns(useLegacy)
+        }
+    }
+
+    fun resetDefaults() {
+        viewModelScope.launch {
+            repository.resetHomeCustomization()
         }
     }
 }

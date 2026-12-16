@@ -15,9 +15,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -58,7 +60,7 @@ fun PlayerSideButton(
 
     LaunchedEffect(pressed) { onPressChange(pressed) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue   = if (pressed) 0.82f else 1f,
         animationSpec = if (pressed) m3Accelerate() else m3Decelerate(),
         label         = "sideButtonScale"
@@ -67,7 +69,11 @@ fun PlayerSideButton(
     Box(
         modifier = modifier
             .padding(horizontal = horizontalPadding)
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .size(buttonSize)
             .clip(RoundedCornerShape(50))
             .background(iconColor.copy(alpha = 0.10f))
@@ -92,6 +98,7 @@ fun PlayerSideButton(
 @Composable
 fun PlayerMainButton(
     isPlaying: Boolean,
+    isLoading: Boolean = false,
     onClick: () -> Unit,
     containerColor: Color,
     iconColor: Color,
@@ -105,7 +112,7 @@ fun PlayerMainButton(
 
     LaunchedEffect(pressed) { onPressChange(pressed) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue   = if (pressed) 0.84f else 1f,
         animationSpec = if (pressed) m3Accelerate() else m3Decelerate(),
         label         = "mainButtonScale"
@@ -113,7 +120,11 @@ fun PlayerMainButton(
 
     Box(
         modifier = Modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .size(buttonSize)
             .clip(RoundedCornerShape(cornerRadius))
             .background(iconColor)
@@ -124,12 +135,16 @@ fun PlayerMainButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector        = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription = null,
-            tint     = containerColor,
-            modifier = Modifier.size(iconSize)
-        )
+        if (isLoading) {
+            PlayerLoadingDots(color = containerColor)
+        } else {
+            Icon(
+                imageVector        = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint     = containerColor,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 
@@ -151,7 +166,7 @@ fun PlayerSecondaryControls(
     var heartPressed   by remember { mutableStateOf(false) }
     var repeatPressed  by remember { mutableStateOf(false) }
 
-    val gapLeft by animateFloatAsState(
+    val gapLeftState = animateFloatAsState(
         targetValue = when {
             heartPressed   -> 10f
             shufflePressed -> 1f
@@ -161,7 +176,7 @@ fun PlayerSecondaryControls(
         label = "secGapLeft"
     )
 
-    val gapRight by animateFloatAsState(
+    val gapRightState = animateFloatAsState(
         targetValue = when {
             heartPressed  -> 10f
             repeatPressed -> 1f
@@ -194,7 +209,12 @@ fun PlayerSecondaryControls(
                 compact       = compact
             )
 
-            Spacer(Modifier.width((if (compact) gapLeft * 0.7f else gapLeft).dp))
+            Spacer(
+                Modifier.layout { _, _ ->
+                    val w = (if (compact) gapLeftState.value * 0.7f else gapLeftState.value).dp.roundToPx()
+                    layout(w, 0) {}
+                }
+            )
 
             PlayerHeartButton(
                 isFavorite    = isFavorite,
@@ -204,7 +224,12 @@ fun PlayerSecondaryControls(
                 compact       = compact
             )
 
-            Spacer(Modifier.width((if (compact) gapRight * 0.7f else gapRight).dp))
+            Spacer(
+                Modifier.layout { _, _ ->
+                    val w = (if (compact) gapRightState.value * 0.7f else gapRightState.value).dp.roundToPx()
+                    layout(w, 0) {}
+                }
+            )
 
             val repeatIcon = when (repeatMode) {
                 androidx.media3.common.Player.REPEAT_MODE_ONE -> Icons.Rounded.RepeatOne
@@ -238,7 +263,7 @@ fun PlayerHeartButton(
 
     LaunchedEffect(pressed) { onPressChange(pressed) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue   = if (pressed) 0.78f else 1f,
         animationSpec = if (pressed) m3Accelerate() else m3Decelerate(),
         label         = "heartScale"
@@ -246,7 +271,11 @@ fun PlayerHeartButton(
 
     Box(
         modifier = Modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .size(if (compact) 38.dp else 44.dp)
             .clip(RoundedCornerShape(if (compact) 12.dp else 14.dp))
             .background(onColor.copy(alpha = if (isFavorite) 0.20f else 0.08f))
@@ -282,19 +311,19 @@ fun PlayerSideOvalRight(
 
     LaunchedEffect(pressed) { onPressChange(pressed) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue   = if (pressed) 0.85f else 1f,
         animationSpec = if (pressed) m3Accelerate() else m3Decelerate(),
         label         = "ovalRightScale"
     )
 
-    val bgAlpha by animateFloatAsState(
+    val bgAlphaState = animateFloatAsState(
         targetValue   = if (active) 0.20f else 0.08f,
         animationSpec = m3Emphasized(),
         label         = "ovalRightBg"
     )
 
-    val iconAlpha by animateFloatAsState(
+    val iconAlphaState = animateFloatAsState(
         targetValue   = if (active) 1f else 0.55f,
         animationSpec = m3Emphasized(),
         label         = "ovalRightIconAlpha"
@@ -302,7 +331,11 @@ fun PlayerSideOvalRight(
 
     Box(
         modifier = Modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .width(if (compact) 56.dp else 66.dp)
             .height(if (compact) 38.dp else 44.dp)
             .clip(
@@ -313,7 +346,7 @@ fun PlayerSideOvalRight(
                     bottomEnd   = if (compact) 18.dp else 22.dp
                 )
             )
-            .background(onColor.copy(alpha = bgAlpha))
+            .drawBehind { drawRect(color = onColor, alpha = bgAlphaState.value) }
             .clickable(
                 interactionSource = interactionSource,
                 indication        = null,
@@ -324,8 +357,10 @@ fun PlayerSideOvalRight(
         Icon(
             icon,
             contentDescription = null,
-            tint     = onColor.copy(alpha = iconAlpha),
-            modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+            tint     = onColor,
+            modifier = Modifier
+                .size(if (compact) 18.dp else 20.dp)
+                .graphicsLayer { alpha = iconAlphaState.value }
         )
     }
 }
@@ -346,19 +381,19 @@ fun PlayerSideOvalLeft(
 
     LaunchedEffect(pressed) { onPressChange(pressed) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue   = if (pressed) 0.85f else 1f,
         animationSpec = if (pressed) m3Accelerate() else m3Decelerate(),
         label         = "ovalLeftScale"
     )
 
-    val bgAlpha by animateFloatAsState(
+    val bgAlphaState = animateFloatAsState(
         targetValue   = if (active) 0.20f else 0.08f,
         animationSpec = m3Emphasized(),
         label         = "ovalLeftBg"
     )
 
-    val iconAlpha by animateFloatAsState(
+    val iconAlphaState = animateFloatAsState(
         targetValue   = if (active) 1f else 0.55f,
         animationSpec = m3Emphasized(),
         label         = "ovalLeftIconAlpha"
@@ -366,7 +401,11 @@ fun PlayerSideOvalLeft(
 
     Box(
         modifier = Modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .width(if (compact) 56.dp else 66.dp)
             .height(if (compact) 38.dp else 44.dp)
             .clip(
@@ -377,7 +416,7 @@ fun PlayerSideOvalLeft(
                     bottomEnd   = if (compact) 8.dp else 10.dp
                 )
             )
-            .background(onColor.copy(alpha = bgAlpha))
+            .drawBehind { drawRect(color = onColor, alpha = bgAlphaState.value) }
             .clickable(
                 interactionSource = interactionSource,
                 indication        = null,
@@ -388,8 +427,10 @@ fun PlayerSideOvalLeft(
         Icon(
             icon,
             contentDescription = null,
-            tint     = onColor.copy(alpha = iconAlpha),
-            modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+            tint     = onColor,
+            modifier = Modifier
+                .size(if (compact) 18.dp else 20.dp)
+                .graphicsLayer { alpha = iconAlphaState.value }
         )
     }
 }

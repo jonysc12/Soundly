@@ -9,6 +9,8 @@ import com.soundly.data.model.Album
 import com.soundly.data.model.Artist
 import com.soundly.data.model.Song
 import com.soundly.data.utils.fixEncoding
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 class MediaStoreDataSource(
     private val context: Context
@@ -30,54 +32,69 @@ class MediaStoreDataSource(
 
     fun getSongs(): List<Song> {
         val songs = mutableListOf<Song>()
-        streamSongs { songs.add(it) }
+        querySongsCursor { cursor, columns ->
+            while (cursor.moveToNext()) {
+                songs.add(mapSong(cursor, columns))
+            }
+            songs.size
+        }
         return songs
     }
 
-    fun streamSongs(onSong: (Song) -> Unit): Int {
+    suspend fun streamSongs(onSong: suspend (Song) -> Unit): Int {
         var scannedCount = 0
+        querySongsCursor { cursor, columns ->
+            val coroutineContext = currentCoroutineContext()
+            while (cursor.moveToNext()) {
+                coroutineContext.ensureActive()
+                onSong(mapSong(cursor, columns))
+                scannedCount++
+            }
+            scannedCount
+        }
+        return scannedCount
+    }
+
+    private inline fun querySongsCursor(block: (Cursor, SongColumns) -> Int): Int {
         val uri: Uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ARTIST_ID,
-            MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DATE_ADDED,
-            MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.DATA
-        )
+        val projection = songProjection()
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
 
-        contentResolver.query(
+        return contentResolver.query(
             uri,
             projection,
             selection,
             null,
             sortOrder
         )?.use { cursor ->
-            val columns = SongColumns(
-                idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID),
-                titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE),
-                artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST),
-                artistIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST_ID),
-                albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM),
-                albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID),
-                dateAddedColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED),
-                durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION),
-                dataColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-            )
-
-            while (cursor.moveToNext()) {
-                onSong(mapSong(cursor, columns))
-                scannedCount++
-            }
-        }
-
-        return scannedCount
+            block(cursor, extractSongColumns(cursor))
+        } ?: 0
     }
+
+    private fun songProjection(): Array<String> = arrayOf(
+        MediaStore.Audio.Media._ID,
+        MediaStore.Audio.Media.TITLE,
+        MediaStore.Audio.Media.ARTIST,
+        MediaStore.Audio.Media.ARTIST_ID,
+        MediaStore.Audio.Media.ALBUM,
+        MediaStore.Audio.Media.ALBUM_ID,
+        MediaStore.Audio.Media.DATE_ADDED,
+        MediaStore.Audio.Media.DURATION,
+        MediaStore.Audio.Media.DATA
+    )
+
+    private fun extractSongColumns(cursor: Cursor): SongColumns = SongColumns(
+        idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID),
+        titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE),
+        artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST),
+        artistIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST_ID),
+        albumColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM),
+        albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID),
+        dateAddedColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED),
+        durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION),
+        dataColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+    )
 
     fun getAlbums(): List<Album> {
         val albums = mutableListOf<Album>()
@@ -197,7 +214,7 @@ class MediaStoreDataSource(
             albumId = cursor.getLong(columns.albumIdColumn),
             dateAdded = cursor.getLong(columns.dateAddedColumn),
             duration = cursor.getLong(columns.durationColumn),
-            path = cursor.getString(columns.dataColumn)
+            path = if (columns.dataColumn >= 0) cursor.getString(columns.dataColumn) ?: "" else ""
         )
     }
 }

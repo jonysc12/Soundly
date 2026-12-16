@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sin accessibilityEventTypes (valor efectivo 0) ni lectura de contenido para privacidad total y mínimo consumo -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/dynamic_island_a11y_description"
+    android:notificationTimeout="100" />

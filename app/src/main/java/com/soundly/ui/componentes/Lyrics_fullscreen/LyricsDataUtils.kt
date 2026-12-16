@@ -1,7 +1,6 @@
 package com.soundly.ui.componentes.Lyrics_fullscreen
 
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -93,12 +92,6 @@ internal fun LyricLane.toTextAlign(): TextAlign = when (this) {
     LyricLane.DUET -> TextAlign.Center
 }
 
-internal fun LyricLane.activeRoleLabel(): String? = when (this) {
-    LyricLane.DUET -> "Dueto"
-    LyricLane.BACKGROUND -> "Coro"
-    else -> null
-}
-
 // ==========================
 // Content width per lane / layout geometry
 // ==========================
@@ -108,11 +101,6 @@ internal fun contentWidthFractionForLane(lane: LyricLane): Float = when (lane) {
     LyricLane.BACKGROUND -> 0.74f
     LyricLane.CENTER -> 0.9f
 }
-
-internal fun titleStyleForRoom(room: Float, titleStyleHm: TextStyle, titleStyleHs: TextStyle): TextStyle =
-    if (room > 0.72f) titleStyleHm else titleStyleHs
-
-internal fun tokenGapForRoom(room: Float): Dp = lerp(3.dp, 6.dp, room)
 
 internal fun lineGapForRoom(room: Float): Dp = lerp(3.dp, 8.dp, room)
 

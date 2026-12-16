@@ -58,6 +58,22 @@ La aplicación combina la potencia del lenguaje Kotlin y **Jetpack Compose**, ad
 
 | <img src="Resources/Home.png" width="100%"/> | <img src="Resources/Player.png" width="100%"/> | <img src="Resources/Artist.png" width="100%"/> |
 | :---: | :---: | :---: |
+
+---
+
+## Publicar una actualización de Android
+
+1. Sube `versionCode` en `app/build.gradle.kts` y asigna el `versionName` que verán los usuarios. Genera un APK completo de Release en Android Studio, firmado con la misma clave con la que distribuiste Soundly.
+2. Prepara el archivo con Java disponible en `JAVA_HOME` o en `PATH`. El script comprueba el paquete y la firma. Imprime la etiqueta y guarda el APK con el nombre esperado por la app.
+
+   ```powershell
+   .\scripts\prepare-github-release.ps1 -Apk .\app\release\app-release.apk
+   ```
+
+3. Crea una release en [GitHub](https://github.com/jonysc12/Soundly/releases/new) con la etiqueta que imprime el script, por ejemplo `v2.1`. Escribe las novedades en la descripción de la release para mostrarlas dentro de Soundly. Adjunta el archivo `Soundly-<versionCode>.apk` de `build/github-release/` y publícala como la versión estable más reciente. GitHub calcula el SHA-256 del APK al subirlo.
+
+Las instalaciones que ya incluyen el actualizador consultan esa release desde Inicio y desde **Ajustes → General → Buscar actualizaciones**. Para pasar a la primera versión con el actualizador desde una instalación anterior, instala ese primer APK firmado manualmente.
+
 ---
 
 <div align="center">

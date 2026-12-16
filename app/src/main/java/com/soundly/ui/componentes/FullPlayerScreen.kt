@@ -19,18 +19,23 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soundly.R
 import com.soundly.data.model.Song
 import com.soundly.data.model.Playlist
+import com.soundly.player.PlaybackViewModel
 import com.soundly.player.PlayerUiState
 import com.soundly.data.repository.ProgressBarType
 import com.soundly.data.repository.ArtworkShape
 import com.soundly.data.repository.AnimationSpeed
 import com.soundly.data.repository.PlayerType
+import com.soundly.ui.screens.settings.pages.LyricsViewModel
 import kotlinx.coroutines.delay
 
 @Composable
@@ -155,6 +160,7 @@ fun FullPlayerContent(
     onToggleShuffle: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onVocalLevelChange: (Float) -> Unit = {},
     onSleepTimerSelected: (Int) -> Unit,
     onSleepTimerCancel: () -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -179,13 +185,16 @@ fun FullPlayerContent(
     textAlignCentered: Boolean = false,
     marqueeTextEnabled: Boolean = false,
     carouselEnabled: Boolean = false,
+    showLyricsPreview: Boolean = true,
+    fullBleedArtwork: Boolean = true,
     playerType: PlayerType = PlayerType.CLASSIC,
+    accentColor: Color = Color.Unspecified,
     modifier: Modifier = Modifier,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val surfaceColor = MaterialTheme.colorScheme.surface
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
-    val rawDominant = rememberDominantColor(state.artworkUri)
+    val rawDominant = if (accentColor != Color.Unspecified) accentColor else rememberDominantColor(state.artworkUri)
 
     val colorScheme = remember(rawDominant, isDark, surfaceColor, surfaceVariant, vividColors) {
         val instantDominant = adaptDominantInstant(
@@ -226,12 +235,40 @@ fun FullPlayerContent(
     val animatedButtonSurface by animateColorAsState(targetValue = colorScheme.buttonSurface, animationSpec = tween(800), label = "buttonSurface")
 
     var isLyricsFullscreen by rememberSaveable { mutableStateOf(false) }
+    var fullVideo by rememberSaveable { mutableStateOf(false) }
+    val playbackViewModel: PlaybackViewModel? = if (LocalInspectionMode.current) null else hiltViewModel()
+    val videoAllowed by hiltViewModel<LyricsViewModel>().playerVideoAllowed.collectAsStateWithLifecycle()
+    val slotPresented = LocalMusicVideoPresented.current
+    val playingSong = remember(state.currentSongId, state.queue) {
+        val idx = state.currentSongIndex
+        val byIndex = state.queue.getOrNull(idx)
+        if (byIndex?.id == state.currentSongId) byIndex else state.queue.find { it.id == state.currentSongId }
+    }
+    val isSlotPresented by remember(slotPresented) { derivedStateOf { slotPresented() } }
+
+    LaunchedEffect(isSlotPresented, videoAllowed) {
+        if (!isSlotPresented || !videoAllowed) {
+            fullVideo = false
+        }
+    }
+
+    val currentSlotPresented by rememberUpdatedState(slotPresented)
+    val currentVideoAllowed by rememberUpdatedState(videoAllowed)
+    val currentFullVideo by rememberUpdatedState(fullVideo)
+    val effectiveMusicVideoPresented = remember {
+        { currentSlotPresented() && !(currentVideoAllowed && currentFullVideo) }
+    }
+    val openFullVideoAction: (() -> Unit)? = remember(videoAllowed) {
+        if (videoAllowed) ({ fullVideo = true }) else null
+    }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .drawBehind { drawRect(animatedContainerColor) }
+        modifier = modifier.fillMaxSize()
     ) {
+        CompositionLocalProvider(
+            LocalMusicVideoPresented provides effectiveMusicVideoPresented,
+            LocalOpenFullMusicVideo provides openFullVideoAction,
+        ) {
         SharedTransitionLayout {
             AnimatedContent(
                 targetState = isLyricsFullscreen,
@@ -258,104 +295,169 @@ fun FullPlayerContent(
                         onPrevious = onPrevious,
                         isPlaying = state.isPlaying,
                         useAgsl = useLyricsAgslAnimation,
+                        vocalLevel = state.vocalLevel,
+                        isVocalProcessing = state.isVocalProcessing,
+                        vocalModelAvailable = state.vocalModelAvailable,
+                        onVocalLevelChange = onVocalLevelChange,
+                        trackKey = state.currentSongId?.toString() ?: "${state.title}_${state.artist}",
+                        positionNow = playbackViewModel?.let { vm -> { vm.positionNowMs() } },
                         sharedTransitionScope = this@SharedTransitionLayout,
                         animatedVisibilityScope = this@AnimatedContent,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    if (playerType == PlayerType.MODERN) {
-                        ModernPlayerLayout(
-                            state = state,
-                            onCollapse = onCollapse,
-                            onPlayPause = onPlayPause,
-                            onNext = onNext,
-                            onPrevious = onPrevious,
-                            onSeek = onSeek,
-                            onToggleShuffle = onToggleShuffle,
-                            onToggleFavorite = onToggleFavorite,
-                            onCycleRepeat = onCycleRepeat,
-                            onSleepTimerSelected = onSleepTimerSelected,
-                            onSleepTimerCancel = onSleepTimerCancel,
-                            onMoveQueueItem = onMoveQueueItem,
-                            onPlaySong = onPlaySong,
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onAddToPlaylist = onAddToPlaylist,
-                            onHideSong = onHideSong,
-                            onOpenAlbum = onOpenAlbum,
-                            onArtistClick = onArtistClick,
-                            userPlaylists = userPlaylists,
-                            playlistMembershipBySong = playlistMembershipBySong,
-                            isWideLayout = isWideLayout,
-                            progressBarType = progressBarType,
-                            showThumb = showThumb,
-                            progressBarThickness = progressBarThickness,
-                            artworkShape = artworkShape,
-                            windowInsets = windowInsets,
-                            vividColors = vividColors,
-                            lyricsExpansionSpeed = lyricsExpansionSpeed,
-                            useLyricsAgslAnimation = useLyricsAgslAnimation,
-                            textAlignCentered = textAlignCentered,
-                            marqueeTextEnabled = marqueeTextEnabled,
-                            carouselEnabled = carouselEnabled,
-                            colorScheme = colorScheme,
-                            animatedContainerColor = animatedContainerColor,
-                            animatedOnColor = animatedOnColor,
-                            animatedSubColor = animatedSubColor,
-                            animatedTertiaryColor = animatedTertiaryColor,
-                            animatedButtonSurface = animatedButtonSurface,
-                            sharedTransitionScope = this@SharedTransitionLayout,
-                            animatedVisibilityScope = this@AnimatedContent,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        ClassicPlayerLayout(
-                            state = state,
-                            onCollapse = onCollapse,
-                            onPlayPause = onPlayPause,
-                            onNext = onNext,
-                            onPrevious = onPrevious,
-                            onSeek = onSeek,
-                            onToggleShuffle = onToggleShuffle,
-                            onToggleFavorite = onToggleFavorite,
-                            onCycleRepeat = onCycleRepeat,
-                            onSleepTimerSelected = onSleepTimerSelected,
-                            onSleepTimerCancel = onSleepTimerCancel,
-                            onMoveQueueItem = onMoveQueueItem,
-                            onPlaySong = onPlaySong,
-                            onPlayNext = onPlayNext,
-                            onAddToQueue = onAddToQueue,
-                            onAddToPlaylist = onAddToPlaylist,
-                            onHideSong = onHideSong,
-                            onOpenAlbum = onOpenAlbum,
-                            onArtistClick = onArtistClick,
-                            userPlaylists = userPlaylists,
-                            playlistMembershipBySong = playlistMembershipBySong,
-                            isWideLayout = isWideLayout,
-                            progressBarType = progressBarType,
-                            showThumb = showThumb,
-                            progressBarThickness = progressBarThickness,
-                            artworkShape = artworkShape,
-                            windowInsets = windowInsets,
-                            vividColors = vividColors,
-                            lyricsExpansionSpeed = lyricsExpansionSpeed,
-                            useLyricsAgslAnimation = useLyricsAgslAnimation,
-                            textAlignCentered = textAlignCentered,
-                            marqueeTextEnabled = marqueeTextEnabled,
-                            carouselEnabled = carouselEnabled,
-                            colorScheme = colorScheme,
-                            animatedContainerColor = animatedContainerColor,
-                            animatedOnColor = animatedOnColor,
-                            animatedSubColor = animatedSubColor,
-                            animatedTertiaryColor = animatedTertiaryColor,
-                            animatedButtonSurface = animatedButtonSurface,
-                            sharedTransitionScope = this@SharedTransitionLayout,
-                            animatedVisibilityScope = this@AnimatedContent,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    when (playerType) {
+                        PlayerType.MODERN -> {
+                            ModernPlayerLayout(
+                                state = state,
+                                onCollapse = onCollapse,
+                                onPlayPause = onPlayPause,
+                                onNext = onNext,
+                                onPrevious = onPrevious,
+                                onSeek = onSeek,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleFavorite = onToggleFavorite,
+                                onCycleRepeat = onCycleRepeat,
+                                onSleepTimerSelected = onSleepTimerSelected,
+                                onSleepTimerCancel = onSleepTimerCancel,
+                                onMoveQueueItem = onMoveQueueItem,
+                                onPlaySong = onPlaySong,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onHideSong = onHideSong,
+                                onOpenAlbum = onOpenAlbum,
+                                onArtistClick = onArtistClick,
+                                userPlaylists = userPlaylists,
+                                playlistMembershipBySong = playlistMembershipBySong,
+                                isWideLayout = isWideLayout,
+                                progressBarType = progressBarType,
+                                showThumb = showThumb,
+                                progressBarThickness = progressBarThickness,
+                                windowInsets = windowInsets,
+                                vividColors = vividColors,
+                                lyricsExpansionSpeed = lyricsExpansionSpeed,
+                                useLyricsAgslAnimation = useLyricsAgslAnimation,
+                                textAlignCentered = textAlignCentered,
+                                marqueeTextEnabled = marqueeTextEnabled,
+                                carouselEnabled = carouselEnabled,
+                                showLyricsPreview = showLyricsPreview,
+                                fullBleedArtwork = fullBleedArtwork,
+                                colorScheme = colorScheme,
+                                animatedContainerColor = animatedContainerColor,
+                                animatedOnColor = animatedOnColor,
+                                animatedSubColor = animatedSubColor,
+                                animatedTertiaryColor = animatedTertiaryColor,
+                                animatedButtonSurface = animatedButtonSurface,
+                                sharedTransitionScope = this@SharedTransitionLayout,
+                                animatedVisibilityScope = this@AnimatedContent,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        PlayerType.VINYL -> {
+                            VinylPlayerLayout(
+                                state = state,
+                                onCollapse = onCollapse,
+                                onPlayPause = onPlayPause,
+                                onNext = onNext,
+                                onPrevious = onPrevious,
+                                onSeek = onSeek,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleFavorite = onToggleFavorite,
+                                onCycleRepeat = onCycleRepeat,
+                                onSleepTimerSelected = onSleepTimerSelected,
+                                onSleepTimerCancel = onSleepTimerCancel,
+                                onMoveQueueItem = onMoveQueueItem,
+                                onPlaySong = onPlaySong,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onHideSong = onHideSong,
+                                onOpenAlbum = onOpenAlbum,
+                                onArtistClick = onArtistClick,
+                                userPlaylists = userPlaylists,
+                                playlistMembershipBySong = playlistMembershipBySong,
+                                windowInsets = windowInsets,
+                                textAlignCentered = textAlignCentered,
+                                marqueeTextEnabled = marqueeTextEnabled,
+                                showLyricsPreview = showLyricsPreview,
+                                colorScheme = colorScheme,
+                                animatedContainerColor = animatedContainerColor,
+                                animatedOnColor = animatedOnColor,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        else -> {
+                            ClassicPlayerLayout(
+                                state = state,
+                                onCollapse = onCollapse,
+                                onPlayPause = onPlayPause,
+                                onNext = onNext,
+                                onPrevious = onPrevious,
+                                onSeek = onSeek,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleFavorite = onToggleFavorite,
+                                onCycleRepeat = onCycleRepeat,
+                                onSleepTimerSelected = onSleepTimerSelected,
+                                onSleepTimerCancel = onSleepTimerCancel,
+                                onMoveQueueItem = onMoveQueueItem,
+                                onPlaySong = onPlaySong,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onHideSong = onHideSong,
+                                onOpenAlbum = onOpenAlbum,
+                                onArtistClick = onArtistClick,
+                                userPlaylists = userPlaylists,
+                                playlistMembershipBySong = playlistMembershipBySong,
+                                isWideLayout = isWideLayout,
+                                progressBarType = progressBarType,
+                                showThumb = showThumb,
+                                progressBarThickness = progressBarThickness,
+                                artworkShape = artworkShape,
+                                windowInsets = windowInsets,
+                                vividColors = vividColors,
+                                lyricsExpansionSpeed = lyricsExpansionSpeed,
+                                useLyricsAgslAnimation = useLyricsAgslAnimation,
+                                textAlignCentered = textAlignCentered,
+                                marqueeTextEnabled = marqueeTextEnabled,
+                                carouselEnabled = carouselEnabled,
+                                showLyricsPreview = showLyricsPreview,
+                                colorScheme = colorScheme,
+                                animatedContainerColor = animatedContainerColor,
+                                animatedOnColor = animatedOnColor,
+                                animatedSubColor = animatedSubColor,
+                                animatedTertiaryColor = animatedTertiaryColor,
+                                animatedButtonSurface = animatedButtonSurface,
+                                sharedTransitionScope = this@SharedTransitionLayout,
+                                animatedVisibilityScope = this@AnimatedContent,
+                                onOpenLyrics = { isLyricsFullscreen = true },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }
+        }
+        }
+        if (videoAllowed && fullVideo) {
+            FullMusicVideo(
+                song = playingSong,
+                lyrics = state.lyrics,
+                positionMs = state.positionMs,
+                isPlaying = state.isPlaying,
+                durationMs = state.durationMs,
+                vocalLevel = state.vocalLevel,
+                isVocalProcessing = state.isVocalProcessing,
+                vocalModelAvailable = state.vocalModelAvailable,
+                onVocalLevelChange = onVocalLevelChange,
+                onSeek = onSeek,
+                onPlayPause = onPlayPause,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                onClose = { fullVideo = false },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }

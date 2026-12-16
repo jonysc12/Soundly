@@ -1,14 +1,14 @@
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.kapt)
+    alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.hilt)
     alias(libs.plugins.compose.compiler)
 }
 
 android {
     namespace = "com.soundly.cloud"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 29
@@ -32,10 +32,15 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -43,17 +48,30 @@ kotlin {
     jvmToolchain(17)
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("app/compose_stability.conf"))
+}
+
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation(platform(libs.compose.bom))
+    implementation(libs.androidx.compose.runtime)
+    implementation(libs.androidx.animation)
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.unit)
     implementation(libs.androidx.material3)
-    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation(libs.mochi.compose)
+    implementation(libs.mochi.icons)
+    implementation(libs.materialkolor.utilities)
+    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.hilt.android)
-    kapt(libs.hilt.compiler)
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation(libs.hilt.navigation.compose)
+    implementation(libs.kotlinx.collections.immutable)
+    ksp(libs.hilt.compiler)
+    ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.3.0")
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.activity.compose)
     
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.3")
     
@@ -66,10 +84,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
 
-    // BlurView para efectos de desenfoque (blur)
-    implementation("com.github.Dimezis:BlurView:version-2.0.3")
-
     // YoutubeDL-Android para descargas rápidas (yt-dlp)
     api("io.github.junkfood02.youtubedl-android:library:0.18.1")
-    api("io.github.junkfood02.youtubedl-android:aria2c:0.18.1")
+
+    testImplementation(libs.junit)
 }

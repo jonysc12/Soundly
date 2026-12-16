@@ -24,24 +24,45 @@ import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+import androidx.collection.LruCache
+import androidx.compose.runtime.mutableIntStateOf
+
+private val dominantColorCache = LruCache<Uri, Int>(128)
+private val SPRING_COLOR_ADAPTED = spring<Color>(
+    stiffness = Spring.StiffnessLow,
+    dampingRatio = Spring.DampingRatioMediumBouncy
+)
+
+/**
+ * Permite que PlaybackManager precargue el color vibrante ya extraído en su hilo de audio,
+ * evitando una segunda decodificación con Coil + Palette en el hilo de UI.
+ */
+fun seedDominantColorCache(uri: Uri, argb: Int) {
+    dominantColorCache.put(uri, argb)
+}
+
 /**
  * Extrae un color dominante de una carátula usando Palette y lo mantiene memorizado.
  * Si no hay carátula disponible, devuelve [Color.Transparent].
+ * Cuenta con caché LRU en memoria para respuestas instantáneas en cambios de canción.
  */
 @Composable
 fun rememberDominantColor(uri: Uri?): Color {
     val context = LocalContext.current
-    var dominantColor by rememberSaveable { mutableStateOf(Color.Transparent.toArgb()) }
+    val cached = remember(uri) { uri?.let { dominantColorCache.get(it) } }
+    var dominantColor by remember(uri) { mutableIntStateOf(cached ?: Color.Transparent.toArgb()) }
 
     LaunchedEffect(uri) {
         if (uri == null) {
             dominantColor = Color.Transparent.toArgb()
             return@LaunchedEffect
         }
-        // Evitar reprocesar si ya tenemos un color válido para esta URI
-        // (Aunque para ser perfectos necesitaríamos guardar la URI también, 
-        // pero rememberSaveable ya ayuda en el expand/collapse del mismo item)
-        val color = withContext(Dispatchers.IO) {
+        val existing = dominantColorCache.get(uri)
+        if (existing != null) {
+            if (dominantColor != existing) dominantColor = existing
+            return@LaunchedEffect
+        }
+        val color = withContext(Dispatchers.Default) {
             try {
                 val request = ImageRequest.Builder(context)
                     .data(uri)
@@ -61,7 +82,11 @@ fun rememberDominantColor(uri: Uri?): Color {
                 null
             }
         }
-        if (color != null) dominantColor = color.toArgb()
+        if (color != null) {
+            val argbInt = color.toArgb()
+            dominantColorCache.put(uri, argbInt)
+            dominantColor = argbInt
+        }
     }
 
     return Color(dominantColor)
@@ -81,13 +106,51 @@ fun rememberAdaptedDominant(
     val adjusted = remember(rawColor, isDarkTheme, isVivid) {
         if (rawColor == Color.Transparent) fallback else rawColor.adaptForTheme(isDarkTheme, isVivid)
     }
-    val spring = spring<Color>(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioMediumBouncy)
-    val animated by animateColorAsState(targetValue = adjusted, animationSpec = spring, label = "dominantAnimated")
+    val animated by animateColorAsState(
+        targetValue = adjusted,
+        animationSpec = SPRING_COLOR_ADAPTED,
+        label = "dominantAnimated"
+    )
     return animated
 }
 
 fun blendOnSurface(accent: Color, base: Color, fraction: Float): Color =
     lerp(base, accent, fraction)
+
+/**
+ * Calcula el color de la píldora activa de la barra Soundly y del botón del minirreproductor.
+ *
+ * Cuando [isBlur] está activo (estilo Soundly con Blur de Soundly), vuelve translúcido el tintado
+ * derivado de la carátula para que deje pasar el desenfoque en lugar de verse sólido. Si el blur
+ * no está activo, conserva el mezclado opaco original.
+ */
+internal fun resolveSoundlyTintPillColor(
+    adaptedAccent: Color,
+    surfaceVariant: Color,
+    onBase: Color,
+    isDark: Boolean,
+    vividColors: Boolean,
+    isBlur: Boolean,
+): Color {
+    if (!isDark && vividColors) {
+        return adaptedAccent.copy(alpha = 0.18f)
+    }
+    if (!isBlur) {
+        return blendOnSurface(adaptedAccent, surfaceVariant, if (vividColors) 0.65f else 0.40f)
+    }
+    val tint = blendOnSurface(adaptedAccent, surfaceVariant, if (vividColors) 0.90f else 0.78f)
+    val visibleTint = when {
+        isDark && tint.luminance() < 0.12f -> blendOnSurface(onBase, tint, 0.22f)
+        !isDark && tint.luminance() > 0.78f -> blendOnSurface(onBase, tint, 0.18f)
+        else -> tint
+    }
+    val alpha = when {
+        isDark && vividColors -> 0.36f
+        isDark -> 0.32f
+        else -> 0.24f
+    }
+    return visibleTint.copy(alpha = alpha)
+}
 
 private val SPRING_COLOR_SLOW = spring<Color>(stiffness = Spring.StiffnessVeryLow)
 

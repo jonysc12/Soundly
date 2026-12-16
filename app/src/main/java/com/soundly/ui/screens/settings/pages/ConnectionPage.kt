@@ -2,7 +2,9 @@ package com.soundly.ui.screens.settings.pages
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,12 +27,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.soundly.ui.screens.settings.SettingsLayout
+import ui.feice.mochi.basic.MochiSelectionCheck
+import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.effect.content.mochiBounce
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soundly.data.repository.PairedDevice
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 import androidx.compose.ui.res.stringResource
 import com.soundly.R
@@ -46,7 +56,7 @@ fun ConnectionPage(
     onBack: () -> Unit,
     viewModel: AudioViewModel = hiltViewModel()
 ) {
-    val settings by viewModel.settings.collectAsState()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     SettingsLayout(title = stringResource(R.string.connection_title), onBack = onBack) {
         // Hero Section
@@ -141,16 +151,9 @@ fun ConnectionPage(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                Switch(
+                MochiSwitch(
                     checked = settings.bluetoothAutoplayEnabled,
-                    onCheckedChange = { viewModel.toggleBluetoothAutoplay(it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
-                        uncheckedBorderColor = Color.Transparent
-                    )
+                    onCheckedChange = { viewModel.toggleBluetoothAutoplay(it) }
                 )
             }
         }
@@ -163,7 +166,9 @@ fun ConnectionPage(
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
-            val pairedDevices = remember { viewModel.getPairedDevices() }
+            val pairedDevices by produceState(initialValue = emptyList<PairedDevice>()) {
+                value = withContext(Dispatchers.IO) { viewModel.getPairedDevices() }
+            }
             
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -208,9 +213,10 @@ private fun DeviceItem(
     isSelected: Boolean,
     onToggle: () -> Unit
 ) {
-    val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 28.dp else 20.dp,
-        label = "device_item_corner"
+    val scale by animateFloatAsState(
+        targetValue = if (isSelected) 1.015f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "device_item_scale"
     )
     val backgroundColor by animateColorAsState(
         targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f) 
@@ -222,8 +228,13 @@ private fun DeviceItem(
         onClick = onToggle,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        shape = RoundedCornerShape(cornerRadius),
+            .padding(horizontal = 20.dp)
+            .mochiPressDeform(scale = 0.97f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        shape = RoundedCornerShape(22.dp),
         color = backgroundColor
     ) {
         Row(
@@ -239,7 +250,8 @@ private fun DeviceItem(
                     .background(
                         if (isSelected) MaterialTheme.colorScheme.primary 
                         else MaterialTheme.colorScheme.surfaceVariant
-                    ),
+                    )
+                    .mochiBounce(isSelected),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -264,14 +276,7 @@ private fun DeviceItem(
                 )
             }
 
-            RadioButton(
-                selected = isSelected,
-                onClick = null,
-                colors = RadioButtonDefaults.colors(
-                    selectedColor = MaterialTheme.colorScheme.primary,
-                    unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                )
-            )
+            MochiSelectionCheck(selected = isSelected)
         }
     }
 }

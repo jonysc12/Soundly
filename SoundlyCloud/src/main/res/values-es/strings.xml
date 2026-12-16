@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="cloud_download_in_progress">Descargando…</string>
+    <string name="cloud_download_channel">Descargas de música</string>
+    <string name="cloud_download_waiting_wifi">Esperando Wi-Fi</string>
+    <string name="cloud_download_waiting_connection">Esperando conexión</string>
     <string name="downloading">Descargando (%d)</string>
     <string name="downloaded">Descargado (%d)</string>
     <string name="no_active_downloads">No hay descargas activas</string>
@@ -29,4 +33,30 @@
     <string name="untitled">Sin título</string>
     <string name="cleaning">Limpiar</string>
     <string name="soundly_cloud">Soundly Cloud</string>
+    <string name="cloud_more_options">Más opciones</string>
+    <string name="cloud_open_details">Abrir detalles</string>
+    <string name="download_init_error">La librería de descarga no pudo inicializarse: %1$s</string>
+    <string name="download_ytdlp_error">Error yt-dlp: %1$s</string>
+    <string name="download_file_not_found">Archivo no encontrado</string>
+    <string name="download_mediastore_entry_error">No se pudo crear entrada en MediaStore</string>
+    <string name="download_output_stream_error">No se pudo abrir flujo de salida para %1$s</string>
+    <string name="download_complete_title">¡Descarga completa!</string>
+    <string name="download_failed_title">Fallo en descarga</string>
+    <string name="cloud_trending_title">Tendencias</string>
+    <string name="cloud_playlist_info_error">No se pudo obtener información de la playlist</string>
+    <string name="cloud_because_you_like">Porque te gusta %1$s</string>
+    <string name="cloud_new_from_artist">Novedades de %1$s</string>
+    <string name="cloud_playlists_with_artist">Listas con %1$s</string>
+    <string name="cloud_similar_to_artist">Parecido a %1$s</string>
+    <string name="cloud_more_from_artist">Más de %1$s</string>
+    <string name="cloud_live_performance">Actuación en directo</string>
+    <string name="cloud_video">Vídeo</string>
+    <string name="cloud_section_history">Mi Historial</string>
+    <string name="cloud_section_my_songs">Mis Canciones</string>
+    <string name="cloud_section_my_playlists">Mis Listas</string>
+    <string name="cloud_section_my_library">Mi Biblioteca</string>
+    <string name="cloud_section_artist_content">Contenido de Artista</string>
+    <string name="cloud_section_content">Contenido</string>
+    <string name="cloud_section_my_podcasts">Mis Podcasts</string>
+    <string name="cloud_section_subscriptions">Suscripciones</string>
 </resources>

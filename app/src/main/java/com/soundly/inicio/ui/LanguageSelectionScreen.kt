@@ -1,67 +1,76 @@
 package com.soundly.inicio.ui
 
-import androidx.compose.animation.*
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.stringResource
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.rememberNavController
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.soundly.R
-import com.soundly.ui.componentes.agslFrostedGlass
-import com.soundly.ui.components.M3ListItem
-import com.soundly.ui.screens.settings.SettingsLayout
-import com.soundly.ui.theme.LocalIsDarkTheme
+import com.soundly.inicio.viewmodel.LanguageSelectionViewModel
+import com.soundly.ui.screens.settings.LocalSettingsRouteTitle
 import com.soundly.ui.theme.SoundlyTheme
-import com.soundly.data.preferences.LanguagePreferences
-import com.soundly.ui.utils.LocaleManager
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiSelectionCheck
+import ui.feice.mochi.effect.content.mochiBounce
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.navigation.MochiBackButton
+import ui.feice.mochi.navigation.MochiLazyCompactTitleScaffold
+import ui.feice.mochi.utils.rememberMochiHaptics
 
+@Immutable
 data class LanguageItem(val name: String, val nativeName: String, val code: String)
 
 @Composable
 fun LanguageSelectionScreen(
-    navController: NavHostController,
-    onLanguageSelected: () -> Unit
+    onLanguageSelected: () -> Unit,
+    onBack: (() -> Unit)? = null,
+    viewModel: LanguageSelectionViewModel = hiltViewModel()
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
-    
-    // Lista base de idiomas
-    val baseLanguages = remember {
+    val selectedCodeState by viewModel.selectedLanguageCode.collectAsStateWithLifecycle()
+    val selectedCode = selectedCodeState ?: ""
+
+    val systemName = stringResource(R.string.language_selection_system)
+    val systemDesc = stringResource(R.string.language_selection_system_desc)
+
+    val baseLanguages = remember(systemName, systemDesc) {
         listOf(
-            LanguageItem(context.getString(R.string.language_selection_system), context.getString(R.string.language_selection_system_desc), ""),
+            LanguageItem(systemName, systemDesc, ""),
             LanguageItem("Inglés", "English", "en"),
             LanguageItem("Español", "Español", "es"),
             LanguageItem("Chinese (Simplified)", "简体中文", "zh-CN"),
@@ -72,221 +81,243 @@ fun LanguageSelectionScreen(
         )
     }
 
-    // Estado persistente del idioma seleccionado
-    var selectedLanguage by rememberSaveable { mutableStateOf(baseLanguages[0].name) }
-    
-    // Lista mutable que se reordena
-    val languages = remember {
-        val current = baseLanguages.find { it.name == selectedLanguage } ?: baseLanguages[0]
-        val rest = baseLanguages.filter { it.name != current.name }
-        mutableStateListOf<LanguageItem>().apply { 
+    val languages = remember(baseLanguages, selectedCode) {
+        val current = baseLanguages.find { it.code == selectedCode } ?: baseLanguages[0]
+        val rest = baseLanguages.filter { it.code != current.code }
+        mutableStateListOf<LanguageItem>().apply {
             add(current)
-            addAll(rest) 
+            addAll(rest)
         }
     }
-    
+
     var isExpanded by rememberSaveable { mutableStateOf(false) }
+    val haptics = rememberMochiHaptics()
+    val routeTitle = LocalSettingsRouteTitle.current
+    val flowStep = LocalInicioFlowStep.current
+    val showBack = onBack != null && (flowStep == null || flowStep.canGoBack)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        SettingsLayout(
-            title = stringResource(R.string.language_selection_title),
-            onBack = { navController.popBackStack() },
-            scrollable = false
+        MochiLazyCompactTitleScaffold(
+            title = "",
+            background = MaterialTheme.colorScheme.background,
+            navigationIcon = if (showBack) {
+                {
+                    MochiBackButton(
+                        history = routeTitle,
+                        onClick = {
+                            haptics.tick()
+                            onBack?.invoke()
+                        },
+                    )
+                }
+            } else {
+                null
+            },
+            contentSpacing = 0.dp,
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 140.dp)
-            ) {
-                item {
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Text(
-                        text = stringResource(R.string.language_selection_header),
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 12.dp, bottom = 8.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.language_selection_description),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            lineHeight = 24.sp,
-                            letterSpacing = 0.25.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .alpha(0.8f)
-                    )
-                    Spacer(modifier = Modifier.height(24.dp))
-                }
+            item {
+                InicioHeroHeader(
+                    icon = Icons.Rounded.Translate,
+                    title = stringResource(R.string.language_selection_title),
+                    subtitle = stringResource(R.string.language_selection_description),
+                    bounceKey = selectedCode,
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+            }
 
-                item {
-                    Text(
-                        text = stringResource(R.string.language_selection_select),
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 12.dp, bottom = 8.dp)
-                    )
-                }
+            item {
+                LanguageGroupHeader(
+                    title = stringResource(R.string.language_selection_select),
+                    modifier = Modifier.inicioStaggeredEnter(0),
+                )
+            }
 
-                val visibleLanguages = if (isExpanded) languages else languages.take(3)
-                
-                itemsIndexed(
-                    items = visibleLanguages,
-                    key = { _, lang -> lang.name }
-                ) { index, lang ->
-                    val isFirst = index == 0
-                    val isLast = index == visibleLanguages.size - 1 && !(!isExpanded && languages.size > 3)
-                    
-                    val shape = when {
-                        isFirst && isLast -> MaterialTheme.shapes.extraLarge
-                        isFirst -> RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-                        isLast -> RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
-                        else -> RoundedCornerShape(0.dp)
-                    }
+            val visibleLanguages = if (isExpanded) languages else languages.take(3)
 
-                    LanguageRow(
-                        lang = lang,
-                        isSelected = selectedLanguage == lang.name,
-                        showDivider = index < visibleLanguages.size - 1 || (!isExpanded && languages.size > 3),
-                        shape = shape,
-                        modifier = Modifier.animateItem(
+            itemsIndexed(
+                items = visibleLanguages,
+                key = { _, lang -> lang.code }
+            ) { index, lang ->
+                LanguageCard(
+                    lang = lang,
+                    isSelected = selectedCode == lang.code,
+                    modifier = Modifier
+                        .inicioStaggeredEnter(index + 1)
+                        .animateItem(
                             placementSpec = spring(
                                 dampingRatio = Spring.DampingRatioLowBouncy,
-                                stiffness = Spring.StiffnessLow
+                                stiffness = Spring.StiffnessMediumLow
                             )
                         ),
-                        onClick = {
-                            if (selectedLanguage != lang.name) {
-                                moveLanguageToTop(languages, lang)
-                                selectedLanguage = lang.name
-                                
-                                scope.launch {
-                                    LanguagePreferences.setLanguageCode(context, lang.code)
-                                    // Delay para ver la animación de reordenamiento antes del cambio de texto
-                                    delay(180)
-                                    val activity = context as? android.app.Activity
-                                    LocaleManager.applyLanguageSeamless(lang.code, activity)
-                                }
-                            }
+                    onClick = {
+                        haptics.tick()
+                        if (selectedCode != lang.code) {
+                            moveLanguageToTop(languages, lang)
+                            viewModel.selectLanguage(lang.code)
                         }
+                    }
+                )
+            }
+
+            if (languages.size > 3) {
+                item(key = "expand_button") {
+                    LanguageExpandCollapseCard(
+                        isExpanded = isExpanded,
+                        onClick = {
+                            haptics.tick()
+                            isExpanded = !isExpanded
+                        },
+                        modifier = Modifier
+                            .inicioStaggeredEnter(4)
+                            .animateItem(),
                     )
                 }
+            }
 
-                if (languages.size > 3) {
-                    item(key = "expand_button") {
-                        M3ListItem(
-                            title = if (isExpanded) stringResource(R.string.language_selection_see_less) else stringResource(R.string.language_selection_see_more),
-                            description = if (isExpanded) stringResource(R.string.language_selection_see_less_desc) else stringResource(R.string.language_selection_see_more_desc),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            icon = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                            onClick = { isExpanded = !isExpanded },
-                            shape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp),
-                            modifier = Modifier.animateItem()
-                        )
-                    }
-                }
-
-                item {
-                    Spacer(modifier = Modifier.height(48.dp))
-                }
+            item {
+                Spacer(modifier = Modifier.height(140.dp))
             }
         }
 
-        ContinueButton(
-            onContinueClick = onLanguageSelected,
+        InicioContinueButton(
+            onClick = onLanguageSelected,
+            contentDescription = stringResource(R.string.onboarding_continue_button),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 24.dp, bottom = 48.dp)
+                .padding(end = 24.dp, bottom = 28.dp),
         )
     }
 }
 
 @Composable
-private fun LanguageRow(
+private fun LanguageGroupHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier.padding(horizontal = 28.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+private fun LanguageCard(
     lang: LanguageItem,
     isSelected: Boolean,
-    showDivider: Boolean,
-    shape: Shape,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    M3ListItem(
-        icon = if (lang.code == "") Icons.Rounded.SettingsBackupRestore else Icons.Rounded.Translate,
-        title = lang.name,
-        description = lang.nativeName,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        drawDivider = showDivider,
-        shape = shape,
-        modifier = modifier,
+    Surface(
         onClick = onClick,
-        trailingContent = {
-            AnimatedVisibility(
-                visible = isSelected,
-                enter = scaleIn(spring(Spring.DampingRatioMediumBouncy)) + fadeIn(),
-                exit = scaleOut() + fadeOut()
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .mochiPressDeform(scale = 0.98f),
+        shape = InicioCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
+    ) {
+        Row(
+            modifier = Modifier.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .mochiBounce(isSelected)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.Check,
+                    imageVector = if (lang.code.isEmpty()) Icons.Rounded.SettingsBackupRestore else Icons.Rounded.Translate,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
-        }
-    )
-}
 
-private fun moveLanguageToTop(languages: SnapshotStateList<LanguageItem>, lang: LanguageItem) {
-    val index = languages.indexOf(lang)
-    if (index > 0) {
-        val item = languages.removeAt(index)
-        languages.add(0, item)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = lang.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = lang.nativeName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            MochiSelectionCheck(isSelected)
+        }
     }
 }
 
 @Composable
-private fun ContinueButton(
-    onContinueClick: () -> Unit,
+private fun LanguageExpandCollapseCard(
+    isExpanded: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = LocalIsDarkTheme.current
-    val borderAlpha = if (isDark) 0.3f else 0.05f
-    val containerColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.5f)
-    val contentColor = MaterialTheme.colorScheme.onSurface
-
-    Box(
+    Surface(
+        onClick = onClick,
         modifier = modifier
-            .size(90.dp)
-            .clip(CircleShape)
-            .agslFrostedGlass(
-                radius = 25f,
-                tint = Color.Transparent
-            )
-            .border(
-                1.dp,
-                contentColor.copy(alpha = borderAlpha),
-                CircleShape
-            )
-            .background(containerColor, CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onContinueClick
-            ),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .mochiPressDeform(scale = 0.98f),
+        shape = InicioCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
     ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-            contentDescription = "Continuar",
-            modifier = Modifier.size(36.dp),
-            tint = contentColor
-        )
+        Row(
+            modifier = Modifier.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .mochiBounce(isExpanded)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isExpanded) stringResource(R.string.language_selection_see_less) else stringResource(R.string.language_selection_see_more),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (isExpanded) stringResource(R.string.language_selection_see_less_desc) else stringResource(R.string.language_selection_see_more_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+private fun moveLanguageToTop(languages: SnapshotStateList<LanguageItem>, lang: LanguageItem) {
+    val index = languages.indexOfFirst { it.code == lang.code }
+    if (index > 0) {
+        val item = languages.removeAt(index)
+        languages.add(0, item)
     }
 }
 
@@ -295,7 +326,6 @@ private fun ContinueButton(
 fun LanguageSelectionScreenPreview() {
     SoundlyTheme {
         LanguageSelectionScreen(
-            navController = rememberNavController(),
             onLanguageSelected = {}
         )
     }

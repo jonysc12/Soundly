@@ -1,81 +1,169 @@
 package com.soundly.ui.screens.settings.pages
 
 import androidx.compose.animation.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Android
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.soundly.ui.components.M3ListItem
-import com.soundly.ui.screens.settings.SettingsLayout
-import com.soundly.ui.theme.SoundlyTheme
-import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import com.soundly.R
+import com.soundly.data.repository.FontMode
+import com.soundly.data.repository.NavBarStyle
 import com.soundly.data.repository.ThemeMode
+import com.soundly.ui.componentes.FeatureInDevelopmentRequest
+import com.soundly.ui.componentes.LocalFeatureInDevelopmentSheet
+import com.soundly.ui.screens.settings.SettingsLayout
+import com.soundly.ui.theme.LocalVisualEffects
+import com.soundly.ui.theme.SoundlyTheme
+import com.soundly.ui.theme.VisualGraphicsTier
+import com.soundly.ui.theme.VisualRenderMode
+import ui.feice.mochi.basic.MochiActivityIndicator
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.effect.content.mochiBounce
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.shape.MochiCapsule
 
 @Composable
 fun InterfacePage(
     onBack: () -> Unit,
+    onThemeClick: () -> Unit = {},
+    onVisualEffectsClick: () -> Unit = {},
+    onDynamicIslandClick: () -> Unit = {},
     onPlayerClick: () -> Unit = {},
     onMiniPlayerClick: () -> Unit = {},
     onHomeSettingsClick: () -> Unit = {},
     onLyricsClick: () -> Unit = {},
     viewModel: InterfaceViewModel = hiltViewModel()
 ) {
-    val showHomePage by viewModel.showHomePage.collectAsState()
-    val themeMode by viewModel.themeMode.collectAsState()
-    val dynamicColorsEnabled by viewModel.dynamicColorsEnabled.collectAsState()
-    val vividColors by viewModel.vividColors.collectAsState()
+    val showHomePage by viewModel.showHomePage.collectAsStateWithLifecycle()
+    val useLegacyAlbumDesigns by viewModel.useLegacyAlbumDesigns.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val animatedArtistArt by viewModel.animatedArtistArt.collectAsStateWithLifecycle()
+    val artistLogoEnabled by viewModel.artistLogoEnabled.collectAsStateWithLifecycle()
+    val signatureApiEnabled by viewModel.signatureApiEnabled.collectAsStateWithLifecycle()
+    val signatureApiUrl by viewModel.signatureApiUrl.collectAsStateWithLifecycle()
+    val navBarStyle by viewModel.navBarStyle.collectAsStateWithLifecycle()
+    val mochiNavBlurEnabled by viewModel.mochiNavBlurEnabled.collectAsStateWithLifecycle()
+    val mochiNavLiquidGlassEnabled by viewModel.mochiNavLiquidGlassEnabled.collectAsStateWithLifecycle()
+    val soundlyMiniPlayerBlur by viewModel.soundlyMiniPlayerBlur.collectAsStateWithLifecycle()
+    val visualEffects by viewModel.visualEffects.collectAsStateWithLifecycle()
+    val resolvedVisualEffects = LocalVisualEffects.current
+
+    val visualEffectsSummary = if (resolvedVisualEffects != null) {
+        val modeLabel = when (resolvedVisualEffects.effectiveMode) {
+            VisualRenderMode.LIQUID_GLASS -> stringResource(R.string.visual_effects_preview_badge_liquid)
+            VisualRenderMode.FROSTED_GLASS -> stringResource(R.string.visual_effects_preview_badge_frosted)
+            else -> stringResource(R.string.visual_effects_preview_badge_shadows)
+        }
+        val tierLabel = when (visualEffects.graphicsTier) {
+            VisualGraphicsTier.MID -> stringResource(R.string.visual_tier_mid)
+            VisualGraphicsTier.HIGH -> stringResource(R.string.visual_tier_high)
+            VisualGraphicsTier.ULTRA -> stringResource(R.string.visual_tier_ultra)
+        }
+        stringResource(R.string.visual_effects_pipeline_summary_format, modeLabel, tierLabel)
+    } else {
+        stringResource(R.string.visual_effects_card_desc)
+    }
+    val visualEffectsBadge = when (resolvedVisualEffects?.effectiveMode) {
+        VisualRenderMode.LIQUID_GLASS -> stringResource(R.string.visual_effects_preview_badge_liquid)
+        VisualRenderMode.FROSTED_GLASS -> stringResource(R.string.visual_effects_preview_badge_frosted)
+        else -> null
+    }
 
     InterfacePageContent(
         showHomePage = showHomePage,
+        useLegacyAlbumDesigns = useLegacyAlbumDesigns,
         themeMode = themeMode,
-        dynamicColorsEnabled = dynamicColorsEnabled,
-        vividColors = vividColors,
+        navBarStyle = navBarStyle,
+        mochiNavBlurEnabled = mochiNavBlurEnabled,
+        mochiNavLiquidGlassEnabled = mochiNavLiquidGlassEnabled,
+        soundlyMiniPlayerBlur = soundlyMiniPlayerBlur,
+        visualEffectsSummary = visualEffectsSummary,
+        visualEffectsBadge = visualEffectsBadge,
+        animatedArtistArt = animatedArtistArt,
+        artistLogoEnabled = artistLogoEnabled,
+        signatureApiEnabled = signatureApiEnabled,
+        signatureApiUrl = signatureApiUrl,
         onBack = onBack,
+        onThemeClick = onThemeClick,
+        onVisualEffectsClick = onVisualEffectsClick,
+        onDynamicIslandClick = onDynamicIslandClick,
         onPlayerClick = onPlayerClick,
         onMiniPlayerClick = onMiniPlayerClick,
         onHomeSettingsClick = onHomeSettingsClick,
         onLyricsClick = onLyricsClick,
         onSetShowHomePage = { viewModel.setShowHomePage(it) },
-        onSetThemeMode = { viewModel.setThemeMode(it) },
-        onSetDynamicColorsEnabled = { viewModel.setDynamicColorsEnabled(it) },
-        onSetVividColors = { viewModel.setVividColors(it) }
+        onSetUseLegacyAlbumDesigns = { viewModel.setUseLegacyAlbumDesigns(it) },
+        onSetNavBarStyle = { viewModel.setNavBarStyle(it) },
+        onSetMochiNavBlurEnabled = { viewModel.setMochiNavBlurEnabled(it) },
+        onSetMochiNavLiquidGlassEnabled = { viewModel.setMochiNavLiquidGlassEnabled(it) },
+        onSetSoundlyMiniPlayerBlur = viewModel::setSoundlyMiniPlayerBlur,
+        onSetAnimatedArtistArt = { viewModel.setAnimatedArtistArt(it) },
+        onSetArtistLogoEnabled = { viewModel.setArtistLogoEnabled(it) },
+        onSetSignatureApiEnabled = { viewModel.setSignatureApiEnabled(it) },
+        onSetSignatureApiUrl = { viewModel.setSignatureApiUrl(it) },
+        onCheckSignatureApi = { url, result -> viewModel.checkSignatureApi(url, result) }
     )
 }
 
 @Composable
 fun InterfacePageContent(
     showHomePage: Boolean,
+    useLegacyAlbumDesigns: Boolean = false,
     themeMode: ThemeMode,
-    dynamicColorsEnabled: Boolean,
-    vividColors: Boolean,
+    navBarStyle: NavBarStyle = NavBarStyle.DEFAULT,
+    mochiNavBlurEnabled: Boolean = false,
+    mochiNavLiquidGlassEnabled: Boolean = false,
+    soundlyMiniPlayerBlur: Boolean = false,
+    visualEffectsSummary: String = "",
+    visualEffectsBadge: String? = null,
+    animatedArtistArt: Boolean,
+    artistLogoEnabled: Boolean,
+    signatureApiEnabled: Boolean,
+    signatureApiUrl: String,
     onBack: () -> Unit,
+    onThemeClick: () -> Unit,
+    onVisualEffectsClick: () -> Unit = {},
+    onDynamicIslandClick: () -> Unit = {},
     onPlayerClick: () -> Unit,
     onMiniPlayerClick: () -> Unit,
     onHomeSettingsClick: () -> Unit,
     onLyricsClick: () -> Unit,
     onSetShowHomePage: (Boolean) -> Unit,
-    onSetThemeMode: (ThemeMode) -> Unit,
-    onSetDynamicColorsEnabled: (Boolean) -> Unit,
-    onSetVividColors: (Boolean) -> Unit
+    onSetUseLegacyAlbumDesigns: (Boolean) -> Unit = {},
+    onSetNavBarStyle: (NavBarStyle) -> Unit = {},
+    onSetMochiNavBlurEnabled: (Boolean) -> Unit = {},
+    onSetMochiNavLiquidGlassEnabled: (Boolean) -> Unit = {},
+    onSetSoundlyMiniPlayerBlur: (Boolean) -> Unit = {},
+    onSetAnimatedArtistArt: (Boolean) -> Unit,
+    onSetArtistLogoEnabled: (Boolean) -> Unit,
+    onSetSignatureApiEnabled: (Boolean) -> Unit,
+    onSetSignatureApiUrl: (String) -> Unit,
+    onCheckSignatureApi: (String, (Boolean) -> Unit) -> Unit
 ) {
-    var showThemeSheet by remember { mutableStateOf(false) }
-
     val themeDescription = when (themeMode) {
         ThemeMode.LIGHT -> stringResource(R.string.interface_theme_light)
         ThemeMode.DARK -> stringResource(R.string.interface_theme_dark)
@@ -88,294 +176,621 @@ fun InterfacePageContent(
         ThemeMode.SYSTEM -> Icons.Rounded.Android
     }
 
-    if (showThemeSheet) {
-        ThemeSelectionSheet(
-            currentTheme = themeMode,
-            onThemeSelected = {
-                onSetThemeMode(it)
-                showThemeSheet = false
-            },
-            onDismiss = { showThemeSheet = false }
-        )
-    }
-
-    SettingsLayout(title = stringResource(R.string.settings_interface_title), onBack = onBack) {
+    SettingsLayout(
+        title = "",
+        onBack = onBack
+    ) {
+        // Hero Section
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+                .padding(top = 32.dp, bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            SettingsGroup(title = stringResource(R.string.interface_section_universal)) {
-                M3ListItem(
-                    icon = themeIcon,
-                    title = stringResource(R.string.interface_theme_title),
-                    description = themeDescription,
-                    color = Color.Transparent,
-                    drawDivider = true,
-                    onClick = { showThemeSheet = true }
-                )
-                M3ListItem(
-                    icon = Icons.Rounded.Palette,
-                    title = stringResource(R.string.interface_dynamic_colors_title),
-                    description = stringResource(R.string.interface_dynamic_colors_desc),
-                    color = Color.Transparent,
-                    drawDivider = true,
-                    onClick = { onSetDynamicColorsEnabled(!dynamicColorsEnabled) },
-                    trailingContent = {
-                        Switch(
-                            checked = dynamicColorsEnabled,
-                            onCheckedChange = { onSetDynamicColorsEnabled(it) }
+            Box(
+                modifier = Modifier
+                    .size(80.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)
+                            )
                         )
-                    }
-                )
-                M3ListItem(
-                    icon = Icons.Rounded.Palette,
-                    title = stringResource(R.string.interface_vivid_colors_title),
-                    description = stringResource(R.string.interface_vivid_colors_desc),
-                    color = Color.Transparent,
-                    drawDivider = false,
-                    onClick = { onSetVividColors(!vividColors) },
-                    trailingContent = {
-                        Switch(
-                            checked = vividColors,
-                            onCheckedChange = { onSetVividColors(it) }
-                        )
-                    }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Palette,
+                    contentDescription = null,
+                    modifier = Modifier.size(40.dp),
+                    tint = MaterialTheme.colorScheme.primary
                 )
             }
-
-            SettingsGroup(title = stringResource(R.string.interface_section_home)) {
-                M3ListItem(
-                    title = stringResource(R.string.interface_enable_home_title),
-                    description = stringResource(R.string.interface_enable_home_desc),
-                    color = Color.Transparent,
-                    drawDivider = showHomePage,
-                    onClick = { onSetShowHomePage(!showHomePage) },
-                    trailingContent = {
-                        Switch(
-                            checked = showHomePage,
-                            onCheckedChange = { onSetShowHomePage(it) }
-                        )
-                    }
+            
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = stringResource(R.string.settings_interface_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                AnimatedVisibility(
-                    visible = showHomePage,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    M3ListItem(
-                        icon = Icons.Rounded.Home,
-                        title = stringResource(R.string.interface_customize_home_title),
-                        description = stringResource(R.string.interface_customize_home_desc),
-                        color = Color.Transparent,
-                        onClick = onHomeSettingsClick
-                    )
-                }
-            }
-
-            SettingsGroup(title = stringResource(R.string.interface_section_player)) {
-                PlayerSettings(
-                    onPlayerClick = onPlayerClick,
-                    onMiniPlayerClick = onMiniPlayerClick,
-                    onLyricsClick = onLyricsClick
+                Text(
+                    text = stringResource(R.string.settings_interface_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 4.dp)
                 )
             }
         }
-    }
-}
 
-@Composable
-private fun PlayerSettings(
-    onPlayerClick: () -> Unit,
-    onMiniPlayerClick: () -> Unit,
-    onLyricsClick: () -> Unit
-) {
-    Column {
-        M3ListItem(
-            icon = Icons.Rounded.PlayCircle,
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // Universal Section
+        InterfaceGroupHeader(stringResource(R.string.interface_section_universal))
+
+        InterfaceHeroCard(
+            title = stringResource(R.string.interface_theme_title),
+            description = themeDescription,
+            icon = themeIcon,
+            onClick = onThemeClick
+        )
+
+        InterfaceHeroCard(
+            title = stringResource(R.string.visual_effects_title),
+            description = visualEffectsSummary.ifBlank { stringResource(R.string.visual_effects_card_desc) },
+            icon = Icons.Rounded.BlurOn,
+            badgeText = visualEffectsBadge,
+            onClick = onVisualEffectsClick
+        )
+
+        val showFeatureInDevelopment = LocalFeatureInDevelopmentSheet.current
+        val dynamicIslandTitle = stringResource(R.string.dynamic_island_title)
+        InterfaceHeroCard(
+            title = dynamicIslandTitle,
+            description = stringResource(R.string.dynamic_island_interface_desc),
+            icon = Icons.Rounded.AutoAwesome,
+            visuallyEnabled = false,
+            badgeText = stringResource(R.string.feature_in_development_badge),
+            onClick = {
+                showFeatureInDevelopment(
+                    FeatureInDevelopmentRequest(
+                        featureName = dynamicIslandTitle,
+                        icon = Icons.Rounded.AutoAwesome,
+                    )
+                )
+            }
+        )
+
+        // Estilo de Barra de Navegación (Predeterminado vs Mochi)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ViewCarousel,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.interface_navbar_style_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stringResource(R.string.interface_navbar_style_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                MochiSegmentedControl(
+                    items = kotlinx.collections.immutable.persistentListOf(
+                        stringResource(R.string.interface_navbar_default),
+                        stringResource(R.string.interface_navbar_mochi)
+                    ),
+                    selectedIndex = navBarStyle.ordinal,
+                    onSelect = { idx ->
+                        onSetNavBarStyle(NavBarStyle.entries[idx])
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AnimatedVisibility(visible = navBarStyle == NavBarStyle.DEFAULT) {
+                    Column {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.interface_soundly_mini_blur_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = stringResource(R.string.interface_soundly_mini_blur_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            MochiSwitch(
+                                checked = soundlyMiniPlayerBlur,
+                                onCheckedChange = onSetSoundlyMiniPlayerBlur,
+                            )
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = navBarStyle == NavBarStyle.MOCHI) {
+                    Column {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onVisualEffectsClick)
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.nav_bar_visual_effects_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = visualEffectsSummary.ifBlank { stringResource(R.string.nav_bar_visual_effects_desc) },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(32.dp))
+
+        // Home Section
+        InterfaceGroupHeader(stringResource(R.string.interface_section_home))
+
+        InterfaceTransformingCard(
+            title = stringResource(R.string.interface_enable_home_title),
+            description = stringResource(R.string.interface_enable_home_desc),
+            icon = Icons.Rounded.Home,
+            checked = showHomePage,
+            onCheckedChange = { onSetShowHomePage(it) }
+        ) {
+            InterfaceHeroCard(
+                title = stringResource(R.string.interface_customize_home_title),
+                description = stringResource(R.string.interface_customize_home_desc),
+                icon = Icons.Rounded.DashboardCustomize,
+                onClick = onHomeSettingsClick,
+                paddingHorizontal = 0.dp,
+                paddingVertical = 8.dp,
+                backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+            )
+        }
+
+        InterfaceSwitchCard(
+            title = stringResource(R.string.home_settings_legacy_albums_title),
+            description = stringResource(R.string.home_settings_legacy_albums_desc),
+            icon = Icons.Rounded.History,
+            checked = useLegacyAlbumDesigns,
+            onCheckedChange = onSetUseLegacyAlbumDesigns
+        )
+
+        Spacer(modifier = Modifier.height(32.dp))
+
+        // Player Section
+        InterfaceGroupHeader(stringResource(R.string.interface_section_player))
+
+        InterfaceHeroCard(
             title = stringResource(R.string.interface_player_title),
             description = stringResource(R.string.interface_player_desc),
-            color = Color.Transparent,
-            drawDivider = true,
+            icon = Icons.Rounded.PlayCircle,
             onClick = onPlayerClick
         )
+
+        InterfaceHeroCard(
+            title = stringResource(R.string.interface_mini_player_title),
+            description = stringResource(R.string.interface_mini_player_desc),
+            icon = Icons.Rounded.PictureInPicture,
+            onClick = onMiniPlayerClick
+        )
+
+        InterfaceHeroCard(
+            title = stringResource(R.string.interface_lyrics_title),
+            description = stringResource(R.string.interface_lyrics_desc),
+            icon = Icons.Rounded.Lyrics,
+            onClick = onLyricsClick
+        )
+
+        Spacer(modifier = Modifier.height(32.dp))
+
+        // Artist Section
+        InterfaceGroupHeader(stringResource(R.string.interface_section_artist))
+
+        InterfaceSwitchCard(
+            title = stringResource(R.string.interface_artist_animated_title),
+            description = stringResource(R.string.interface_artist_animated_desc),
+            icon = Icons.Rounded.Movie,
+            checked = animatedArtistArt,
+            onCheckedChange = { onSetAnimatedArtistArt(it) }
+        )
+
+        InterfaceSwitchCard(
+            title = stringResource(R.string.interface_artist_logo_title),
+            description = stringResource(R.string.interface_artist_logo_desc),
+            icon = Icons.Rounded.Draw,
+            checked = artistLogoEnabled,
+            onCheckedChange = { onSetArtistLogoEnabled(it) }
+        )
+
+        InterfaceTransformingCard(
+            title = stringResource(R.string.interface_signature_title),
+            description = stringResource(R.string.interface_signature_desc),
+            icon = Icons.Rounded.Gesture,
+            checked = signatureApiEnabled,
+            onCheckedChange = { onSetSignatureApiEnabled(it) }
+        ) {
+            SignatureApiField(
+                url = signatureApiUrl,
+                onUrlChange = onSetSignatureApiUrl,
+                onCheck = onCheckSignatureApi
+            )
+        }
+
+        Spacer(modifier = Modifier.height(32.dp))
+    }
+}
+
+@Composable
+private fun SignatureApiField(
+    url: String,
+    onUrlChange: (String) -> Unit,
+    onCheck: (String, (Boolean) -> Unit) -> Unit
+) {
+    var draft by remember(url) { mutableStateOf(url) }
+    var testing by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(draft) {
+        if (draft != url) {
+            delay(400L)
+            onUrlChange(draft)
+        }
+    }
+
+    Column(modifier = Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.interface_signature_url_label),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        MochiTextField(
+            value = draft,
+            onValueChange = {
+                draft = it
+                result = null
+            },
+            placeholder = "https://…",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SubSettingItem(
-                title = stringResource(R.string.interface_mini_player_title),
-                modifier = Modifier.weight(1f),
-                onClick = onMiniPlayerClick
-            )
-            SubSettingItem(
-                title = stringResource(R.string.interface_lyrics_title),
-                modifier = Modifier.weight(1f),
-                onClick = onLyricsClick
-            )
-        }
-    }
-}
-
-@Composable
-private fun SubSettingItem(
-    title: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 1.dp
-    ) {
-        Box(
-            modifier = Modifier.padding(16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                fontWeight = FontWeight.Medium
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ThemeSelectionSheet(
-    currentTheme: ThemeMode,
-    onThemeSelected: (ThemeMode) -> Unit,
-    onDismiss: () -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 0.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 32.dp, start = 16.dp, end = 16.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.interface_theme_title),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 24.dp, start = 8.dp)
-            )
-
-            Surface(
-                shape = MaterialTheme.shapes.extraLarge,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth()
+            MochiButton(
+                onClick = {
+                    onUrlChange(draft)
+                    testing = true
+                    result = null
+                    onCheck(draft) {
+                        testing = false
+                        result = it
+                    }
+                },
+                style = MochiButtonStyle.Filled,
+                enabled = !testing && draft.isNotBlank()
             ) {
-                Column {
-                    ThemeOption(
-                        text = stringResource(R.string.interface_theme_system),
-                        icon = Icons.Rounded.Android,
-                        selected = currentTheme == ThemeMode.SYSTEM,
-                        onClick = { onThemeSelected(ThemeMode.SYSTEM) },
-                        drawDivider = true
-                    )
-                    ThemeOption(
-                        text = stringResource(R.string.interface_theme_light),
-                        icon = Icons.Rounded.LightMode,
-                        selected = currentTheme == ThemeMode.LIGHT,
-                        onClick = { onThemeSelected(ThemeMode.LIGHT) },
-                        drawDivider = true
-                    )
-                    ThemeOption(
-                        text = stringResource(R.string.interface_theme_dark),
-                        icon = Icons.Rounded.DarkMode,
-                        selected = currentTheme == ThemeMode.DARK,
-                        onClick = { onThemeSelected(ThemeMode.DARK) }
-                    )
-                }
+                Text(stringResource(R.string.interface_signature_test))
+            }
+
+            when {
+                testing -> MochiActivityIndicator(size = 20.dp)
+                result == true -> Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                result == false -> Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
             }
         }
-    }
-}
 
-@Composable
-private fun ThemeOption(
-    text: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    drawDivider: Boolean = false
-) {
-    Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(vertical = 16.dp, horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(24.dp)
-            )
-            
-            Spacer(modifier = Modifier.width(16.dp))
-            
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-
-            RadioButton(
-                selected = selected,
-                onClick = onClick,
-                colors = RadioButtonDefaults.colors(
-                    selectedColor = MaterialTheme.colorScheme.primary,
-                    unselectedColor = MaterialTheme.colorScheme.outline
-                )
-            )
-        }
-        if (drawDivider) {
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 60.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsGroup(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 8.dp)
+            text = stringResource(R.string.interface_signature_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp)
         )
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
+    }
+}
+
+@Composable
+private fun InterfaceGroupHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+private fun InterfaceHeroCard(
+    title: String,
+    description: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    paddingHorizontal: androidx.compose.ui.unit.Dp = 20.dp,
+    paddingVertical: androidx.compose.ui.unit.Dp = 6.dp,
+    backgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f),
+    visuallyEnabled: Boolean = true,
+    badgeText: String? = null,
+) {
+    val cardBg = if (visuallyEnabled) backgroundColor else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.42f)
+    val contentAlpha = if (visuallyEnabled) 1f else 0.48f
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = paddingHorizontal, vertical = paddingVertical)
+            .mochiPressDeform(scale = 0.97f),
+        shape = RoundedCornerShape(28.dp),
+        color = cardBg
+    ) {
+        Row(
+            modifier = Modifier.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(content = content)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (visuallyEnabled) 1f else 0.6f))
+                    .graphicsLayer { alpha = contentAlpha },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer { alpha = contentAlpha }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (badgeText != null) {
+                        Surface(
+                            shape = MochiCapsule,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (visuallyEnabled) 0.5f else 0.25f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun InterfaceSwitchCard(
+    title: String,
+    description: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
+
+    Surface(
+        onClick = { onCheckedChange(!checked) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .mochiPressDeform(scale = 0.98f),
+        shape = RoundedCornerShape(24.dp),
+        color = backgroundColor
+    ) {
+        Row(
+            modifier = Modifier.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .mochiBounce(checked),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            MochiSwitch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
+            )
+        }
+    }
+}
+
+@Composable
+private fun InterfaceTransformingCard(
+    title: String,
+    description: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    content: @Composable () -> Unit
+) {
+    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
+
+    Surface(
+        onClick = { onCheckedChange(!checked) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = backgroundColor
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .mochiBounce(checked),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!checked) {
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                MochiSwitch(
+                    checked = checked,
+                    onCheckedChange = onCheckedChange
+                )
+            }
+
+            AnimatedVisibility(
+                visible = checked,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                content()
+            }
         }
     }
 }
@@ -387,17 +802,22 @@ fun InterfacePagePreview() {
         InterfacePageContent(
             showHomePage = true,
             themeMode = ThemeMode.SYSTEM,
-            dynamicColorsEnabled = true,
-            vividColors = false,
+            animatedArtistArt = true,
+            artistLogoEnabled = true,
+            signatureApiEnabled = false,
+            signatureApiUrl = "",
             onBack = {},
+            onThemeClick = {},
             onPlayerClick = {},
             onMiniPlayerClick = {},
             onHomeSettingsClick = {},
             onLyricsClick = {},
             onSetShowHomePage = {},
-            onSetThemeMode = {},
-            onSetDynamicColorsEnabled = {},
-            onSetVividColors = {}
+            onSetAnimatedArtistArt = {},
+            onSetArtistLogoEnabled = {},
+            onSetSignatureApiEnabled = {},
+            onSetSignatureApiUrl = {},
+            onCheckSignatureApi = { _, _ -> }
         )
     }
 }

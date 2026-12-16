@@ -1,9 +1,14 @@
 package com.soundly.ui.navigation
 
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 
-data class BackStackCoordinator(
-    val isOverlayActive: Boolean = false
-)
+class BackStackCoordinator(
+    initialOverlayActive: Boolean = false
+) {
+    var isOverlayActive by mutableStateOf(initialOverlayActive)
+}
 
-val LocalBackStackCoordinator = compositionLocalOf { BackStackCoordinator() }
+val LocalBackStackCoordinator = staticCompositionLocalOf { BackStackCoordinator() }

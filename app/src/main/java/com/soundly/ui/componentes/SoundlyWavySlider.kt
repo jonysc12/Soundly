@@ -11,9 +11,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.sin
+
+private const val WAVY_TWO_PI = (2.0 * Math.PI).toFloat()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,29 +92,45 @@ private fun WavyTrack(
     waveThickness: Dp,
     trackThickness: Dp
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "wave")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase"
-    )
+    val animateWave = isWave && waveHeight > 0.dp
+    val phaseState = if (animateWave) {
+        val infiniteTransition = rememberInfiniteTransition(label = "wave")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "phase"
+        )
+    } else {
+        null
+    }
+    val density = LocalDensity.current
+    val wavePath = remember { Path() }
+    val waveStroke = remember(density, waveThickness) {
+        with(density) {
+            Stroke(
+                width = waveThickness.toPx(),
+                join = StrokeJoin.Round,
+                cap = StrokeCap.Round
+            )
+        }
+    }
 
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp) 
+            .height(32.dp)
     ) {
         val width = size.width
         val centerY = size.height / 2
         val waveThickPx = waveThickness.toPx()
         val trackThickPx = trackThickness.toPx()
-        
-        val fraction = (sliderState.value - sliderState.valueRange.start) / 
-                      (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
+
+        val fraction = (sliderState.value - sliderState.valueRange.start) /
+            (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
         val sliderValuePx = width * fraction
 
         // 1. Inactive Track (Plane)
@@ -124,34 +143,39 @@ private fun WavyTrack(
         )
 
         // 2. Active Track (Wavy or Plane)
-        if (isWave && waveHeight > 0.dp) {
-            val path = Path()
+        if (animateWave) {
+            val path = wavePath
+            path.reset()
             val waveLenPx = waveLength.toPx()
             val waveHeightPx = waveHeight.toPx()
-            val phaseOffset = phase * waveLenPx
-            
+            val phaseOffset = (phaseState?.value ?: 0f) * waveLenPx
+
             path.moveTo(0f, centerY)
-            
-            // OPTIMIZACIÓN: Paso más grande (4f en lugar de 2f) para reducir cálculos de senos por frame.
+
+            // Recurrence avoids calling sin() hundreds of times per frame while matching the wave shape.
             val step = 4f
+            val angleStep = (step / waveLenPx) * WAVY_TWO_PI
+            val cosStep = kotlin.math.cos(angleStep)
+            val sinStep = kotlin.math.sin(angleStep)
+            val startAngle = (phaseOffset / waveLenPx) * WAVY_TWO_PI
+            var sinA = kotlin.math.sin(startAngle)
+            var cosA = kotlin.math.cos(startAngle)
+            val halfWaveHeight = waveHeightPx / 2f
             var x = 0f
             while (x <= sliderValuePx) {
-                val relativeX = x + phaseOffset
-                val angle = (relativeX / waveLenPx) * 2 * Math.PI
-                val y = centerY + (sin(angle).toFloat() * waveHeightPx / 2)
-                path.lineTo(x, y)
+                path.lineTo(x, centerY + sinA * halfWaveHeight)
+                val nextSin = sinA * cosStep + cosA * sinStep
+                val nextCos = cosA * cosStep - sinA * sinStep
+                sinA = nextSin
+                cosA = nextCos
                 x += step
             }
             path.lineTo(sliderValuePx, centerY)
-            
+
             drawPath(
                 path = path,
                 color = activeColor,
-                style = Stroke(
-                    width = waveThickPx, 
-                    join = StrokeJoin.Round, 
-                    cap = StrokeCap.Round
-                )
+                style = waveStroke
             )
         } else {
             drawLine(

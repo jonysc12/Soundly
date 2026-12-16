@@ -1,6 +1,19 @@
 package com.soundly.data.model
 
+import android.content.ContentUris
+import android.net.Uri
 import androidx.compose.runtime.Immutable
+
+internal val ALBUM_ART_BASE_URI: Uri by lazy { Uri.parse("content://media/external/audio/albumart") }
+
+private val ARTIST_BRACKETS_REGEX = Regex("[()\\[\\]]")
+private val ARTIST_SEPARATORS_REGEX = Regex(
+    "(?:\\s*[,/;&]\\s*)|" +                        // , / ; &
+    "(?:\\s+x\\s+)|" +                             // x (como en A x B)
+    "(?:\\s+(?:feat|ft|featuring|with)\\.?\\s+)",  // feat. ft. featuring with
+    RegexOption.IGNORE_CASE
+)
+private val UNKNOWN_ARTIST_LIST = listOf("Unknown Artist")
 
 /**
  * 🎵 Representa una canción individual
@@ -15,7 +28,8 @@ data class Song(
     val albumId: Long,
     val dateAdded: Long,
     val duration: Long,
-    val path: String
+    val path: String,
+    val thumbnailUrl: String? = null
 ) {
     /**
      * Devuelve una lista de nombres de artistas individuales si la canción es una colaboración.
@@ -25,10 +39,11 @@ data class Song(
     /**
      * Devuelve el URI de la carátula del álbum al que pertenece la canción.
      */
-    val artworkUri: android.net.Uri get() = android.content.ContentUris.withAppendedId(
-        android.net.Uri.parse("content://media/external/audio/albumart"),
-        albumId
-    )
+    val artworkUri: Uri get() = if (albumId != 0L || thumbnailUrl.isNullOrBlank()) {
+        ContentUris.withAppendedId(ALBUM_ART_BASE_URI, albumId)
+    } else {
+        Uri.parse(thumbnailUrl)
+    }
 }
 
 /**
@@ -37,31 +52,26 @@ data class Song(
  */
 fun splitArtistNames(artist: String): List<String> {
     if (artist.isBlank() || artist == "<unknown>" || artist == "Unknown") {
-        return listOf("Unknown Artist")
+        return UNKNOWN_ARTIST_LIST
     }
 
     // 1. Limpiar paréntesis comunes que envuelven colaboraciones como "(feat. Artista)"
-    val cleanedArtist = artist
-        .replace("(", " ")
-        .replace(")", " ")
-        .replace("[", " ")
-        .replace("]", " ")
+    val cleanedArtist = ARTIST_BRACKETS_REGEX.replace(artist, " ")
 
-    // 2. Definir separadores comunes (Regex)
-    // - Comas, barras, punto y coma, ampersand, x (cuando está rodeada de espacios)
-    // - Palabras clave: feat, ft, featuring, with (insensible a mayúsculas, opcionalmente con punto)
-    val separatorsRegex = Regex(
-        "(?:\\s*[,/;&]\\s*)|" +                        // , / ; &
-        "(?:\\s+x\\s+)|" +                             // x (como en A x B)
-        "(?:\\s+(?:feat|ft|featuring|with)\\.?\\s+)",  // feat. ft. featuring with
-        RegexOption.IGNORE_CASE
-    )
-    
-    // 3. Dividir y limpiar
-    return cleanedArtist.split(separatorsRegex)
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .distinct()
+    // 2. Dividir y limpiar usando el Regex precompilado
+    val parts = cleanedArtist.split(ARTIST_SEPARATORS_REGEX)
+    if (parts.size == 1) {
+        val single = parts[0].trim()
+        return if (single.isEmpty()) emptyList() else listOf(single)
+    }
+    val seen = LinkedHashSet<String>(parts.size)
+    for (part in parts) {
+        val trimmed = part.trim()
+        if (trimmed.isNotEmpty()) {
+            seen.add(trimmed)
+        }
+    }
+    return seen.toList()
 }
 
 /**
@@ -79,7 +89,8 @@ data class Album(
     val id: Long,
     val name: String,
     val artist: String,
-    val songCount: Int
+    val songCount: Int,
+    val artworkUri: android.net.Uri? = null
 )
 
 /**
@@ -94,11 +105,13 @@ data class Artist(
     val artworkUri: android.net.Uri? = null
 )
 
+@Immutable
 data class MusicScanFilters(
     val ignoreTempFolders: Boolean,
     val ignoreShortAudios: Boolean
 )
 
+@Immutable
 data class MusicScanReport(
     val scannedSongs: Int,
     val importedSongs: Int,

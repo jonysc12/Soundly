@@ -1,162 +1,201 @@
 package com.soundly.ui.screens.settings
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.*
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.soundly.ui.componentes.agslFrostedGlass
-import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBackdropSource
+import ui.feice.mochi.effect.glass.rememberMochiBarBackdrop
+import ui.feice.mochi.effect.mask.mochiScrollEdgeBlur
+import ui.feice.mochi.effect.overscroll.MochiScrollDefaults
+import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
+import ui.feice.mochi.navigation.MochiBackButton
+import ui.feice.mochi.navigation.MochiCompactTitleScaffold
+import ui.feice.mochi.navigation.MochiScrollEdgeDefaults
+import ui.feice.mochi.navigation.MochiTitleBar
+import ui.feice.mochi.navigation.MochiTitleBarDefaults
+import ui.feice.mochi.theme.MochiMaterialsScope
+import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.utils.rememberMochiHaptics
 
+/**
+ * Resolves route keys to human-readable titles for MochiBackButton long-press history menus.
+ */
+internal val LocalSettingsRouteTitle = staticCompositionLocalOf<((String) -> String)?> { null }
+
+/**
+ * Layout base de las pantallas de ajustes e inicio, respaldado por los componentes de navegación
+ * y materiales liquid glass de Mochi ([MochiCompactTitleScaffold], [MochiTitleBar], [MochiBackButton]
+ * y [mochiScrollEdgeBlur]).
+ */
 @Composable
 fun SettingsLayout(
     title: String,
     onBack: () -> Unit,
     scrollable: Boolean = true,
+    showBackButton: Boolean = true,
     containerColor: Color = MaterialTheme.colorScheme.background,
+    hero: (@Composable () -> Unit)? = null,
+    heroFadeDistance: Dp = 240.dp,
+    headerBlurEnabled: Boolean = true,
+    bottomContentPadding: Dp = 0.dp,
+    scrollProgress: (() -> Float)? = null,
+    backdropContent: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    val overscrollOffset = remember { Animatable(0f) }
-
-    val nestedScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset {
-                if (source == NestedScrollSource.UserInput && available.y != 0f) {
-                    val newOffset = overscrollOffset.value + available.y * 0.45f
-                    scope.launch { overscrollOffset.snapTo(newOffset) }
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (overscrollOffset.value != 0f) {
-                    overscrollOffset.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessLow
-                        )
-                    )
-                }
-                return Velocity.Zero
-            }
-        }
+    val haptics = rememberMochiHaptics()
+    val routeTitle = LocalSettingsRouteTitle.current
+    val currentMaterials = MochiTheme.materials
+    val scopedMaterials = remember(currentMaterials, headerBlurEnabled) {
+        if (headerBlurEnabled) currentMaterials else currentMaterials.copy(scrollEdge = null)
     }
 
-    Scaffold(
-        containerColor = containerColor,
-    ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            val contentModifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(nestedScrollConnection)
-                .graphicsLayer { translationY = overscrollOffset.value }
-                .then(if (scrollable) Modifier.verticalScroll(scrollState) else Modifier)
-                .padding(horizontal = 16.dp)
-
-            Column(
-                modifier = contentModifier
-            ) {
-                // Espaciadores para que el contenido no empiece justo debajo del header
-                Spacer(modifier = Modifier.statusBarsPadding())
-                Spacer(modifier = Modifier.height(60.dp))
-
-                content()
-
-                // Espacio al final para el padding inferior del Scaffold
-                Spacer(modifier = Modifier.height(innerPadding.calculateBottomPadding() + 24.dp))
-            }
-
-            // iOS Style Header
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(115.dp)
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .agslFrostedGlass(
-                            radius = 40f,
-                            tint = MaterialTheme.colorScheme.background.copy(alpha = 0.8f)
-                        )
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.Black,
-                                    0.2f to Color.Black,
-                                    0.5f to Color.Black.copy(alpha = 0.7f),
-                                    0.8f to Color.Black.copy(alpha = 0.3f),
-                                    1.0f to Color.Transparent,
-                                    startY = 0f,
-                                    endY = size.height
-                                ),
-                                blendMode = BlendMode.DstIn
+    ProvideMochiOverscroll {
+        MochiMaterialsScope(scopedMaterials) {
+            if (scrollable && hero == null && backdropContent == null) {
+                MochiCompactTitleScaffold(
+                    title = title,
+                    background = containerColor,
+                    navigationIcon = if (showBackButton) {
+                        {
+                            MochiBackButton(
+                                history = routeTitle,
+                                onClick = {
+                                    haptics.tick()
+                                    onBack()
+                                },
                             )
                         }
-                )
+                    } else {
+                        null
+                    },
+                    contentSpacing = 0.dp,
+                ) {
+                    content()
+                    if (bottomContentPadding > 0.dp) {
+                        Spacer(modifier = Modifier.height(bottomContentPadding))
+                    }
+                }
+            } else {
+                val scrollState = rememberScrollState()
+                val overscroll = rememberMochiOverscrollEffect()
+                val density = LocalDensity.current
+                val fadePx = with(density) { heroFadeDistance.toPx() }
+                val hasHero = hero != null
+                val defaultScrollProgress = MochiScrollEdgeDefaults.progress(scrollState, extent = 8.dp)
+                val titleProgress: () -> Float = remember(hasHero, scrollState, fadePx) {
+                    {
+                        if (!hasHero) 1f else (scrollState.value / fadePx).coerceIn(0f, 1f)
+                    }
+                }
+                val zeroProgress = remember { { 0f } }
+                val edgeProgress: () -> Float = remember(
+                    scrollProgress,
+                    hasHero,
+                    scrollable,
+                    titleProgress,
+                    defaultScrollProgress,
+                    zeroProgress,
+                ) {
+                    when {
+                        scrollProgress != null -> scrollProgress
+                        hasHero -> titleProgress
+                        scrollable -> defaultScrollProgress
+                        else -> zeroProgress
+                    }
+                }
+                val barBottom = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + MochiTitleBarDefaults.Height
+                val barBackdrop = rememberMochiBarBackdrop(background = containerColor)
 
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 23.dp, vertical = 8.dp)
-                        .height(32.dp),
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .background(containerColor)
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .agslFrostedGlass(
-                                radius = 20f,
-                                tint = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                            ),
-                        colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Transparent)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = androidx.compose.ui.res.stringResource(com.soundly.R.string.permission_screen_back),
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(20.dp)
+                    val bodyContainerModifier = Modifier
+                        .fillMaxSize()
+                        .mochiBackdropSource(barBackdrop)
+                        .mochiScrollEdgeBlur(barBottom, edgeProgress)
+
+                    val columnModifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (scrollable) {
+                                Modifier.verticalScroll(
+                                    state = scrollState,
+                                    overscrollEffect = overscroll,
+                                    flingBehavior = MochiScrollDefaults.flingBehavior(),
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(if (hasHero) Modifier else Modifier.padding(horizontal = 16.dp))
+
+                    CompositionLocalProvider(LocalMochiBackdrop provides (barBackdrop ?: LocalMochiBackdrop.current)) {
+                        Box(modifier = bodyContainerModifier) {
+                            backdropContent?.invoke(this)
+                            Column(modifier = columnModifier) {
+                                if (hero != null) {
+                                    hero()
+                                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                        content()
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.statusBarsPadding())
+                                    Spacer(modifier = Modifier.height(MochiTitleBarDefaults.Height + 12.dp))
+                                    content()
+                                    if (scrollable) {
+                                        Spacer(modifier = Modifier.navigationBarsPadding())
+                                        Spacer(modifier = Modifier.height(24.dp))
+                                    }
+                                }
+
+                                if (bottomContentPadding > 0.dp) {
+                                    Spacer(modifier = Modifier.height(bottomContentPadding))
+                                }
+                            }
+                        }
+
+                        MochiTitleBar(
+                            title = title,
+                            navigationIcon = if (showBackButton) {
+                                {
+                                    MochiBackButton(
+                                        history = routeTitle,
+                                        onClick = {
+                                            haptics.tick()
+                                            onBack()
+                                        },
+                                        colors = if (hasHero) {
+                                            MochiButtonDefaults.barColors().copy(
+                                                container = Color.Black.copy(alpha = 0.35f),
+                                                content = Color.White,
+                                            )
+                                        } else {
+                                            MochiButtonDefaults.barColors()
+                                        },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            background = containerColor,
+                            titleProgress = titleProgress,
+                            backgroundProgress = edgeProgress,
+                            backdrop = barBackdrop,
                         )
                     }
-
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
                 }
             }
         }

@@ -20,17 +20,16 @@ import androidx.compose.material.icons.rounded.SmartButton
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.*
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ui.feice.mochi.navigation.rememberMochiNavSettled
 import com.soundly.data.repository.AnimationSpeed
-import com.soundly.data.repository.MiniPlayerStyle
 import com.soundly.data.repository.PlayerExpansionMode
 import com.soundly.ui.screens.settings.SettingsLayout
+import ui.feice.mochi.basic.MochiSlider
 import com.soundly.ui.componentes.blendOnSurface
 import com.soundly.ui.componentes.ProgressiveEasing
 import com.soundly.ui.theme.SoundlyTheme
@@ -41,14 +40,10 @@ fun PlayerAnimationsPage(
     onBack: () -> Unit,
     viewModel: AnimationsViewModel = hiltViewModel()
 ) {
-    val currentMode by viewModel.expansionMode.collectAsState()
-    val expansionSpeed by viewModel.expansionSpeed.collectAsState()
-    val elevationSpeed by viewModel.elevationSpeed.collectAsState()
+    val currentMode by viewModel.expansionMode.collectAsStateWithLifecycle()
+    val expansionSpeed by viewModel.expansionSpeed.collectAsStateWithLifecycle()
+    val elevationSpeed by viewModel.elevationSpeed.collectAsStateWithLifecycle()
     
-    LaunchedEffect(Unit) {
-        viewModel.setMiniPlayerStyle(MiniPlayerStyle.TINTED)
-    }
-
     PlayerAnimationsContent(
         onBack = onBack,
         currentMode = currentMode,
@@ -192,19 +187,15 @@ private fun SpeedSlider(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Slider(
+        MochiSlider(
             value = currentIndex,
-            onValueChange = { 
+            onValueChange = {
                 val index = it.roundToInt().coerceIn(0, speeds.size - 1)
                 onSpeedSelected(speeds[index])
             },
             valueRange = 0f..(speeds.size - 1).toFloat(),
-            steps = speeds.size - 2,
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+            steps = (speeds.size - 1).coerceAtLeast(1),
+            modifier = Modifier.fillMaxWidth()
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -234,28 +225,35 @@ private fun PreviewContainer(
     speed: AnimationSpeed,
     onClick: () -> Unit
 ) {
-    var manualProgress by remember { mutableFloatStateOf(0f) }
+    val manualProgress = remember { mutableFloatStateOf(0f) }
     var direction by remember { mutableIntStateOf(1) }
-    
+    val settled by rememberMochiNavSettled()
+
     val targetDuration = speed.duration.toFloat()
 
-    LaunchedEffect(targetDuration, isSelected) {
+    LaunchedEffect(targetDuration, isSelected, settled) {
         if (!isSelected) {
-            manualProgress = 0f
+            manualProgress.floatValue = 0f
+            direction = 1
             return@LaunchedEffect
         }
+        if (!settled) return@LaunchedEffect
         var lastTime = withFrameNanos { it }
         while (isSelected) {
             val currentTime = withFrameNanos { it }
             val deltaTimeMs = (currentTime - lastTime) / 1_000_000f
             lastTime = currentTime
-            manualProgress += (deltaTimeMs / targetDuration) * direction
-            if (manualProgress >= 1f) { manualProgress = 1f; direction = -1 }
-            else if (manualProgress <= 0f) { manualProgress = 0f; direction = 1 }
+            var next = manualProgress.floatValue + (deltaTimeMs / targetDuration) * direction
+            if (next >= 1f) { next = 1f; direction = -1 }
+            else if (next <= 0f) { next = 0f; direction = 1 }
+            manualProgress.floatValue = next
         }
     }
 
-    val progress = ProgressiveEasing.transform(manualProgress)
+    val baseColor = MaterialTheme.colorScheme.primary
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+    val pillBg = remember(baseColor, surfaceColor) { blendOnSurface(baseColor, surfaceColor, 0.25f) }
 
     Box(
         modifier = modifier
@@ -271,7 +269,7 @@ private fun PreviewContainer(
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            repeat(5) { i ->
+            repeat(5) { _ ->
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -282,63 +280,59 @@ private fun PreviewContainer(
             }
         }
 
-        val containerHeight = 220.dp
-        
-        val currentYOffset: Dp
-        val currentHeight: Dp
-        val currentWidthFraction: Float
-        
-        if (mode == PlayerExpansionMode.ELEVATION) {
-            val elevationThreshold = 0.20f
-            val jumpAmount = 32f
-            
-            if (progress < elevationThreshold) {
-                currentYOffset = (progress / elevationThreshold).dp * jumpAmount
+        // Dibujo directo en Canvas usando el progreso en capa gráfica sin recomponer por frame
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val progress = ProgressiveEasing.transform(manualProgress.floatValue)
+            val startHeightPx = 64.dp.toPx()
+            val containerHeightPx = size.height
+            val currentYOffsetPx: Float
+            val currentHeightPx: Float
+            val currentWidthFraction: Float
+
+            if (mode == PlayerExpansionMode.ELEVATION) {
+                val elevationThreshold = 0.20f
+                val jumpPx = 32.dp.toPx()
+                currentYOffsetPx = if (progress < elevationThreshold) {
+                    (progress / elevationThreshold) * jumpPx
+                } else {
+                    val ep = (progress - elevationThreshold) / (1f - elevationThreshold)
+                    jumpPx * (1f - ep)
+                }
+                if (progress < 0.10f) {
+                    currentHeightPx = startHeightPx
+                    currentWidthFraction = 0.85f
+                } else {
+                    val ep = (progress - 0.10f) / 0.90f
+                    currentHeightPx = startHeightPx + (containerHeightPx - startHeightPx) * ep
+                    currentWidthFraction = 0.85f + (0.15f * ep)
+                }
             } else {
-                val ep = (progress - elevationThreshold) / (1f - elevationThreshold)
-                val currentBottom = lerp(containerHeight - jumpAmount.dp, containerHeight, ep)
-                currentYOffset = containerHeight - currentBottom
+                currentYOffsetPx = 16.dp.toPx() * (1f - progress)
+                currentHeightPx = startHeightPx + (containerHeightPx - startHeightPx) * progress
+                currentWidthFraction = 0.85f + (0.15f * progress)
             }
 
-            if (progress < 0.10f) {
-                currentHeight = 64.dp
-                currentWidthFraction = 0.85f
-            } else {
-                val ep = (progress - 0.10f) / (0.90f)
-                val startHeight = 64.dp
-                currentHeight = lerp(startHeight, containerHeight, ep)
-                currentWidthFraction = 0.85f + (0.15f * ep)
-            }
-        } else {
-            currentYOffset = lerp(16.dp, 0.dp, progress)
-            currentHeight = lerp(64.dp, containerHeight, progress)
-            currentWidthFraction = 0.85f + (0.15f * progress)
-        }
+            val cornerRatio = if (progress > 0.95f) (progress - 0.95f) / 0.05f else 0f
+            val cornerPx = 20.dp.toPx() * (1f - cornerRatio)
+            val pillWidth = size.width * currentWidthFraction
+            val left = (size.width - pillWidth) / 2f
+            val top = containerHeightPx - currentYOffsetPx - currentHeightPx
+            val corner = CornerRadius(cornerPx)
 
-        val baseColor = MaterialTheme.colorScheme.primary
-        val surfaceColor = MaterialTheme.colorScheme.surface
-        val pillBg = blendOnSurface(baseColor, surfaceColor, 0.25f)
-        
-        val cornerRadius = lerp(20.dp, 0.dp, if (progress > 0.95f) (progress - 0.95f) / 0.05f else 0f)
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .offset(y = -currentYOffset)
-                .fillMaxWidth(currentWidthFraction)
-                .height(currentHeight)
-                .clip(object : Shape {
-                    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-                        val r = with(density) { cornerRadius.toPx() }
-                        return Outline.Rounded(RoundRect(Rect(Offset.Zero, size), CornerRadius(r)))
-                    }
-                })
-                .background(pillBg),
-            contentAlignment = Alignment.Center
-        ) {
+            drawRoundRect(
+                color = pillBg,
+                topLeft = Offset(left, top),
+                size = Size(pillWidth, currentHeightPx),
+                cornerRadius = corner,
+            )
             if (progress > 0.30f) {
                 val fullAlpha = ((progress - 0.30f) / 0.40f).coerceIn(0f, 1f)
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.onPrimary.copy(alpha = ProgressiveEasing.transform(fullAlpha) * 0.1f)))
+                drawRoundRect(
+                    color = onPrimaryColor.copy(alpha = ProgressiveEasing.transform(fullAlpha) * 0.1f),
+                    topLeft = Offset(left, top),
+                    size = Size(pillWidth, currentHeightPx),
+                    cornerRadius = corner,
+                )
             }
         }
     }

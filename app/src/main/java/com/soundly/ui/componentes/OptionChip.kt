@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -51,23 +52,34 @@ enum class LibraryFilter { PLAYLISTS, ALBUMS, ARTISTS, FOLDERS }
 fun OptionPillsRow(
     selected: LibraryFilter?,
     onSelect: (LibraryFilter?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showFoldersOption: Boolean = true
 ) {
     val scrollState = rememberScrollState()
     val density     = LocalDensity.current
 
-    val allPills = listOf(
-        stringResource(R.string.filter_playlists) to LibraryFilter.PLAYLISTS,
-        stringResource(R.string.filter_albums) to LibraryFilter.ALBUMS,
-        stringResource(R.string.filter_artists) to LibraryFilter.ARTISTS,
-        stringResource(R.string.filter_folders) to LibraryFilter.FOLDERS
-    )
+    val playlistsLabel = stringResource(R.string.filter_playlists)
+    val albumsLabel = stringResource(R.string.filter_albums)
+    val artistsLabel = stringResource(R.string.filter_artists)
+    val foldersLabel = stringResource(R.string.filter_folders)
+
+    val allPills = remember(showFoldersOption, playlistsLabel, albumsLabel, artistsLabel, foldersLabel) {
+        val list = mutableListOf(
+            playlistsLabel to LibraryFilter.PLAYLISTS,
+            albumsLabel to LibraryFilter.ALBUMS,
+            artistsLabel to LibraryFilter.ARTISTS
+        )
+        if (showFoldersOption) {
+            list.add(foldersLabel to LibraryFilter.FOLDERS)
+        }
+        list
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(scrollState)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.Start,
         verticalAlignment     = Alignment.CenterVertically
     ) {
@@ -206,26 +218,35 @@ fun OptionPill(
 
     val transition = updateTransition(targetState = selected, label = "pill")
 
-    val scale by transition.animateFloat(
+    val scaleState = transition.animateFloat(
         transitionSpec = { physicalSpringFloat },
         label          = "scale"
     ) { if (it) 0.96f else 1f }
 
-    val bgAlpha by transition.animateFloat(
+    val bgAlphaState = transition.animateFloat(
         transitionSpec = { tween(220, easing = FastOutSlowInEasing) },
         label          = "bgAlpha"
     ) { if (it) 0.18f else 0.08f }
 
-    val corner by transition.animateDp(
+    val cornerState = transition.animateDp(
         transitionSpec = { cornerTween },
         label          = "corner"
     ) { if (it) 26.dp else 20.dp }
 
     Box(
         modifier = modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(corner))
-            .background(onSurface.copy(alpha = bgAlpha))
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val r = cornerState.value.toPx()
+                drawRoundRect(
+                    color = onSurface.copy(alpha = bgAlphaState.value),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
+                )
+            }
             .combinedClickable(
                 indication        = null,
                 interactionSource = interactionSource,

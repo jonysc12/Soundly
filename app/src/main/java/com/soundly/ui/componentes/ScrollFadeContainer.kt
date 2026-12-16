@@ -17,10 +17,11 @@ fun ScrollFadeContainer(
     listState: LazyListState? = null,
     gridState: LazyGridState? = null,
     bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    showTopFade: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
 
-    val showTopShadow by remember {
+    val showTopShadow by remember(listState, gridState) {
         derivedStateOf {
             listState?.let {
                 it.firstVisibleItemIndex > 0 ||
@@ -32,7 +33,7 @@ fun ScrollFadeContainer(
         }
     }
 
-    val showBottomShadow by remember {
+    val showBottomShadow by remember(listState, gridState) {
         derivedStateOf {
             listState?.let {
                 val total = it.layoutInfo.totalItemsCount
@@ -44,26 +45,37 @@ fun ScrollFadeContainer(
                 it.layoutInfo.visibleItemsInfo.lastOrNull()?.index != total - 1
             } ?: false
         }
+    }
+
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val topShadowBrush = remember(backgroundColor) {
+        Brush.verticalGradient(
+            listOf(
+                backgroundColor.copy(alpha = 0.95f),
+                Color.Transparent
+            )
+        )
+    }
+    val bottomShadowBrush = remember(backgroundColor) {
+        Brush.verticalGradient(
+            listOf(
+                Color.Transparent,
+                backgroundColor.copy(alpha = 0.7f)
+            )
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
 
         content()
 
-        if (showTopShadow) {
+        if (showTopFade && showTopShadow) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(20.dp)
                     .align(Alignment.TopCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.95f),
-                                Color.Transparent
-                            )
-                        )
-                    )
+                    .background(topShadowBrush)
             )
         }
 
@@ -73,14 +85,7 @@ fun ScrollFadeContainer(
                     .fillMaxWidth()
                     .height(32.dp)
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.7f)
-                            )
-                        )
-                    )
+                    .background(bottomShadowBrush)
             )
         }
     }

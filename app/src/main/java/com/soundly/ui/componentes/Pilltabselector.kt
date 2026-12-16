@@ -26,8 +26,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.soundly.ui.theme.LocalVisualEffects
+import com.soundly.ui.theme.SoundlyMochiSurface
+import com.soundly.ui.theme.soundlySoftShadow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.effect.glass.MochiBackdrop
+import ui.feice.mochi.theme.MochiTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -44,6 +50,7 @@ fun PillTabSelector(
     pillHeight: Dp = 54.dp,
     innerPadding: Dp = 6.5.dp,
     useBlur: Boolean = true,
+    backdrop: MochiBackdrop? = LocalMochiBackdrop.current,
 ) {
     val haptic = LocalHapticFeedback.current
     val count = options.size
@@ -101,162 +108,169 @@ fun PillTabSelector(
         }
     }
 
-    Box(
-        modifier = modifier
-            .padding(horizontal = 4.dp)
-            .height(pillHeight)
-            .clip(CircleShape)
-            .then(
-                if (useBlur) {
-                    Modifier.agslFrostedGlass(
-                        radius = 20f,
-                        tint = outerColor.copy(alpha = if (isDark) 0.6f else 0.4f)
-                    )
-                } else {
-                    Modifier.background(
-                        Brush.verticalGradient(
-                            listOf(
-                                outerColor.copy(alpha = 0.8f),
-                                outerColor.copy(alpha = 0.2f)
-                            )
-                        )
-                    )
-                }
+    val visualEffects = LocalVisualEffects.current
+    val effectiveBlur = useBlur && (visualEffects?.isBlurActive != false) && backdrop != null
+    val fallbackBgModifier = Modifier
+        .clip(CircleShape)
+        .background(
+            Brush.verticalGradient(
+                listOf(
+                    outerColor.copy(alpha = 0.8f),
+                    outerColor.copy(alpha = 0.2f),
+                )
             )
-            .padding(innerPadding)
-            .onSizeChanged { size -> containerWidthPx = size.width }
-            .pointerInput(count, maxPillX, tabWidthPx) {
-                coroutineScope {
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            isDragging      = true
-                            dragStartTouchX = offset.x
-                            dragStartPillX  = pillX.value
-                            lastNearestTab  = selectedIndex
-                            launch { pillX.stop() }
-                            launch { pillScale.snapTo(1f) }
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            val totalDelta = change.position.x - dragStartTouchX
-                            val newPillX   = clampPillX(dragStartPillX + totalDelta)
-                            launch { pillX.snapTo(newPillX) }
-                            
-                            val currentNearest = nearestTab(newPillX + tabWidthPx / 2f)
-                            if (currentNearest != lastNearestTab) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                lastNearestTab = currentNearest
-                            }
-                            
-                            val restX   = selectedIndex * tabWidthPx
-                            val stretch = if (tabWidthPx > 0f) abs(newPillX - restX) / tabWidthPx else 0f
-                            launch { pillScale.snapTo(1f + (stretch * 0.04f).coerceAtMost(0.04f)) }
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            val pillCenter = pillX.value + tabWidthPx / 2f
-                            val finalTab   = nearestTab(pillCenter)
-                            val snapTarget = clampPillX(finalTab * tabWidthPx)
-                            launch { pillX.animateTo(snapTarget, SLIDE) }
-                            launch {
-                                pillScale.animateTo(1.06f, BUMP)
-                                pillScale.animateTo(1f, SETTLE)
-                            }
-                            if (finalTab != selectedIndex) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
-                            onTabSelected(finalTab)
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            val restTarget = clampPillX(selectedIndex * tabWidthPx)
-                            launch { pillX.animateTo(restTarget, SLIDE) }
-                            launch { pillScale.animateTo(1f, SETTLE) }
-                        }
-                    )
-                }
-            }
-    ) {
+        )
+    val selectorContent: @Composable BoxScope.() -> Unit = {
         val density = LocalDensity.current
         Box(
             modifier = Modifier
-                .graphicsLayer {
-                    translationX    = pillX.value
-                    scaleX          = pillScale.value
-                    scaleY          = pillScale.value
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                }
-                .width(with(density) { tabWidthPx.toDp() })
-                .fillMaxHeight()
-                .clip(CircleShape)
-                .then(
-                    if (useBlur) {
-                        Modifier.agslFrostedGlass(
-                            radius = 15f,
-                            tint = innerColor
-                        )
-                    } else {
-                        Modifier.background(innerColor)
-                    }
-                )
-        )
+                .fillMaxSize()
+                .padding(innerPadding)
+                .onSizeChanged { size -> containerWidthPx = size.width }
+                .pointerInput(count, maxPillX, tabWidthPx) {
+                    coroutineScope {
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                isDragging      = true
+                                dragStartTouchX = offset.x
+                                dragStartPillX  = pillX.value
+                                lastNearestTab  = selectedIndex
+                                launch { pillX.stop() }
+                                launch { pillScale.snapTo(1f) }
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val totalDelta = change.position.x - dragStartTouchX
+                                val newPillX   = clampPillX(dragStartPillX + totalDelta)
+                                launch { pillX.snapTo(newPillX) }
 
-        Row(
-            modifier          = Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
+                                val currentNearest = nearestTab(newPillX + tabWidthPx / 2f)
+                                if (currentNearest != lastNearestTab) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    lastNearestTab = currentNearest
+                                }
+
+                                val restX   = selectedIndex * tabWidthPx
+                                val stretch = if (tabWidthPx > 0f) abs(newPillX - restX) / tabWidthPx else 0f
+                                launch { pillScale.snapTo(1f + (stretch * 0.04f).coerceAtMost(0.04f)) }
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                val pillCenter = pillX.value + tabWidthPx / 2f
+                                val finalTab   = nearestTab(pillCenter)
+                                val snapTarget = clampPillX(finalTab * tabWidthPx)
+                                launch { pillX.animateTo(snapTarget, SLIDE) }
+                                launch {
+                                    pillScale.animateTo(1.06f, BUMP)
+                                    pillScale.animateTo(1f, SETTLE)
+                                }
+                                if (finalTab != selectedIndex) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                onTabSelected(finalTab)
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                val restTarget = clampPillX(selectedIndex * tabWidthPx)
+                                launch { pillX.animateTo(restTarget, SLIDE) }
+                                launch { pillScale.animateTo(1f, SETTLE) }
+                            }
+                        )
+                    }
+                }
         ) {
-            options.forEachIndexed { index, label ->
-                val tabCenterX  = (index + 0.5f) * tabWidthPx
-                
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .graphicsLayer {
-                            // Cálculo de proximidad dentro de graphicsLayer para evitar recomposición masiva
-                            val pillCenterX = pillX.value + tabWidthPx / 2f
-                            val proximity = if (tabWidthPx > 0f) (1f - abs(pillCenterX - tabCenterX) / tabWidthPx).coerceIn(0f, 1f) else if (index == selectedIndex) 1f else 0f
-                            alpha = 0.50f + proximity * 0.50f
-                        }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() }, 
-                            indication = null
-                        ) {
-                            if (!isDragging) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTabSelected(index)
-                            }
-                        }
-                ) {
-                    // Usamos dos capas de texto con opacidad variable en lugar de lerp(color)
-                    // para evitar recomponer el composable Text en cada frame de la animación.
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text       = label,
-                            color      = idleTextColor,
-                            style      = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Normal,
-                            modifier   = Modifier.graphicsLayer {
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        translationX    = pillX.value
+                        scaleX          = pillScale.value
+                        scaleY          = pillScale.value
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    }
+                    .width(with(density) { tabWidthPx.toDp() })
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(innerColor)
+            )
+
+            Row(
+                modifier          = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                options.forEachIndexed { index, label ->
+                    val tabCenterX  = (index + 0.5f) * tabWidthPx
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .graphicsLayer {
                                 val pillCenterX = pillX.value + tabWidthPx / 2f
                                 val proximity = if (tabWidthPx > 0f) (1f - abs(pillCenterX - tabCenterX) / tabWidthPx).coerceIn(0f, 1f) else if (index == selectedIndex) 1f else 0f
-                                alpha = 1f - proximity
+                                alpha = 0.50f + proximity * 0.50f
                             }
-                        )
-                        Text(
-                            text       = label,
-                            color      = activeTextColor,
-                            style      = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier   = Modifier.graphicsLayer {
-                                val pillCenterX = pillX.value + tabWidthPx / 2f
-                                val proximity = if (tabWidthPx > 0f) (1f - abs(pillCenterX - tabCenterX) / tabWidthPx).coerceIn(0f, 1f) else if (index == selectedIndex) 1f else 0f
-                                alpha = proximity
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (!isDragging) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTabSelected(index)
+                                }
                             }
-                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text       = label,
+                                color      = idleTextColor,
+                                style      = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Normal,
+                                modifier   = Modifier.graphicsLayer {
+                                    val pillCenterX = pillX.value + tabWidthPx / 2f
+                                    val proximity = if (tabWidthPx > 0f) (1f - abs(pillCenterX - tabCenterX) / tabWidthPx).coerceIn(0f, 1f) else if (index == selectedIndex) 1f else 0f
+                                    alpha = 1f - proximity
+                                }
+                            )
+                            Text(
+                                text       = label,
+                                color      = activeTextColor,
+                                style      = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier   = Modifier.graphicsLayer {
+                                    val pillCenterX = pillX.value + tabWidthPx / 2f
+                                    val proximity = if (tabWidthPx > 0f) (1f - abs(pillCenterX - tabCenterX) / tabWidthPx).coerceIn(0f, 1f) else if (index == selectedIndex) 1f else 0f
+                                    alpha = proximity
+                                }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    val outerModifier = modifier
+        .padding(horizontal = 4.dp)
+        .height(pillHeight)
+
+    if (effectiveBlur) {
+        SoundlyMochiSurface(
+            modifier = outerModifier,
+            shape = CircleShape,
+            cornerRadius = pillHeight / 2,
+            surfaceColor = outerColor,
+            isDark = isDark,
+            backdrop = backdrop,
+            forceFrosted = false,
+            content = selectorContent,
+        )
+    } else {
+        Box(
+            modifier = outerModifier
+                .then(if (visualEffects?.shadowsEnabled != false) Modifier.soundlySoftShadow(cornerRadius = pillHeight / 2) else Modifier)
+                .then(fallbackBgModifier),
+            content = selectorContent,
+        )
     }
 }

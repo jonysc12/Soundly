@@ -7,71 +7,117 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.rememberNavController
 import androidx.core.graphics.drawable.toBitmap
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.palette.graphics.Palette
-import coil.compose.rememberAsyncImagePainter
+import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.soundly.R
+import com.soundly.inicio.viewmodel.EditableProfileTarget
 import com.soundly.inicio.viewmodel.ProfileUiState
 import com.soundly.inicio.viewmodel.ProfileViewModel
-import com.soundly.ui.components.SoundlyColors
-import com.soundly.ui.components.rememberLogoColor
 import com.soundly.ui.screens.settings.SettingsLayout
-import com.soundly.ui.componentes.agslFrostedGlass
 import com.soundly.ui.theme.LocalIsDarkTheme
 import com.soundly.ui.theme.SoundlyTheme
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.*
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.utils.rememberMochiHaptics
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 private const val FLUID_SHADER = """
     uniform float2 iResolution;
@@ -98,29 +144,26 @@ private const val FLUID_SHADER = """
     half4 main(float2 fragCoord) {
         float2 uv = fragCoord / iResolution.xy;
         float t = iTime * 0.2;
-        
+
         float n = noise(uv * 1.5 + t);
         float n2 = noise(uv * 2.0 - t * 0.3);
-        
+
         float mixVal = smoothstep(-0.3, 0.7, n + n2);
         half4 baseColor = mix(color1, color2, mixVal);
-        
+
         float mixVal2 = smoothstep(-0.1, 0.9, noise(uv * 3.0 + t * 0.1));
         half4 finalColor = mix(baseColor, color3, mixVal2 * 0.3);
-        
-        // Ondas dinámicas en la parte inferior
+
         float wave = sin(uv.x * 6.0 + t * 3.0) * 0.02;
         wave += sin(uv.x * 3.0 - t * 2.0) * 0.03;
-        
-        // Límite de altura (aprox 12% de la pantalla)
+
         float heightLimit = 0.12 + wave;
         float mask = smoothstep(heightLimit + 0.08, heightLimit - 0.04, uv.y);
-        
+
         return finalColor * mask;
     }
 """
 
-// Shape personalizado para polígono de N lados con esquinas redondeadas
 class RoundedPolygonShape(
     private val sides: Int,
     private val cornerRadiusPx: Float = 40f
@@ -177,7 +220,7 @@ class RoundedPolygonShape(
                         lineTo(arcStart.first, arcStart.second)
                     }
 
-                    quadraticBezierTo(current.first, current.second, arcEnd.first, arcEnd.second)
+                    quadraticTo(current.first, current.second, arcEnd.first, arcEnd.second)
                 }
                 close()
             }
@@ -186,61 +229,37 @@ class RoundedPolygonShape(
 }
 
 @Composable
-private fun ActionButton(
-    icon: ImageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-    enabled: Boolean = true,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val isDark = LocalIsDarkTheme.current
-    val borderAlpha = if (isDark) 0.3f else 0.05f
-    val containerColor = if (isDark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.5f)
-    val contentColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-
-    Box(
-        modifier = modifier
-            .size(90.dp)
-            .clip(CircleShape)
-            .agslFrostedGlass(
-                radius = 25f,
-                tint = Color.Transparent
-            )
-            .border(
-                1.dp,
-                contentColor.copy(alpha = borderAlpha),
-                CircleShape
-            )
-            .background(if (enabled) containerColor else containerColor.copy(alpha = 0.05f), CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            modifier = Modifier.size(36.dp),
-            tint = contentColor
-        )
-    }
-}
-
-@Composable
 fun ProfileScreen(
-    navController: NavHostController,
     onProfileCreated: () -> Unit,
     onBack: (() -> Unit)? = null,
+    profileTarget: EditableProfileTarget = EditableProfileTarget.OFFLINE,
+    isEditMode: Boolean = false,
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    LaunchedEffect(profileTarget, isEditMode) {
+        if (isEditMode) {
+            viewModel.prepareForTarget(profileTarget, isEditMode = true)
+        }
+    }
+
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val handleBackClick: () -> Unit = {
+        when {
+            uiState.step == 1 && onBack != null -> {
+                viewModel.resetEditSession()
+                onBack()
+            }
+            else -> viewModel.onBackClick()
+        }
+    }
+
     ProfileScreenContent(
         uiState = uiState,
-        onBackClick = { viewModel.onBackClick() },
+        onBackClick = handleBackClick,
         onBottomSheetDismiss = { viewModel.onBottomSheetDismiss() },
-        onExitConfirm = { 
+        onExitConfirm = {
+            viewModel.resetEditSession()
             if (onBack != null) onBack()
             else viewModel.onExitConfirm()
         },
@@ -253,7 +272,6 @@ fun ProfileScreen(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreenContent(
     uiState: ProfileUiState,
@@ -267,10 +285,12 @@ fun ProfileScreenContent(
     onEditImage: () -> Unit,
     onProfileCreationConfirmed: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState()
     val isDark = LocalIsDarkTheme.current
     val context = LocalContext.current
-    
+    val haptics = rememberMochiHaptics()
+    val flowStep = LocalInicioFlowStep.current
+    val inOnboarding = flowStep != null
+
     var effectColors by remember { mutableStateOf<List<Color>>(emptyList()) }
 
     LaunchedEffect(uiState.imageUri, isDark) {
@@ -279,51 +299,55 @@ fun ProfileScreenContent(
             val loader = context.imageLoader
             val request = ImageRequest.Builder(context)
                 .data(uri)
+                .size(128)
                 .allowHardware(false)
-                .crossfade(true)
+                .crossfade(false)
                 .build()
-            
+
             val result = withContext(Dispatchers.IO) { loader.execute(request) }
             if (result is SuccessResult) {
-                val bitmap = result.drawable.toBitmap()
-                val palette = Palette.from(bitmap).generate()
-                
-                val dominant = palette.getDominantColor(if (isDark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
-                val vibrant = palette.getVibrantColor(dominant)
-                val lightVibrant = palette.getLightVibrantColor(vibrant)
-                val darkVibrant = palette.getDarkVibrantColor(dominant)
-                
-                effectColors = if (isDark) {
-                    listOf(
-                        Color(vibrant).copy(alpha = 0.7f), 
-                        Color(lightVibrant).copy(alpha = 0.4f), 
-                        Color(darkVibrant).copy(alpha = 0.2f)
-                    )
-                } else {
-                    // Colores más visibles y vibrantes en modo claro
-                    listOf(
-                        Color(vibrant).copy(alpha = 0.6f), 
-                        Color(lightVibrant).copy(alpha = 0.4f), 
-                        Color(dominant).copy(alpha = 0.2f)
-                    )
+                val (paletteColors) = withContext(Dispatchers.Default) {
+                    val bitmap = result.drawable.toBitmap()
+                    val palette = Palette.from(bitmap).generate()
+
+                    val dominant = palette.getDominantColor(if (isDark) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
+                    val vibrant = palette.getVibrantColor(dominant)
+                    val lightVibrant = palette.getLightVibrantColor(vibrant)
+                    val darkVibrant = palette.getDarkVibrantColor(dominant)
+
+                    val resolved = if (isDark) {
+                        listOf(
+                            Color(vibrant).copy(alpha = 0.7f),
+                            Color(lightVibrant).copy(alpha = 0.4f),
+                            Color(darkVibrant).copy(alpha = 0.2f)
+                        )
+                    } else {
+                        listOf(
+                            Color(vibrant).copy(alpha = 0.6f),
+                            Color(lightVibrant).copy(alpha = 0.4f),
+                            Color(dominant).copy(alpha = 0.2f)
+                        )
+                    }
+                    resolved to Unit
                 }
+                effectColors = paletteColors
             }
         } else {
             effectColors = emptyList()
         }
     }
 
-    val animatedC1 by animateColorAsState(
+    val animatedC1State = animateColorAsState(
         targetValue = effectColors.getOrElse(0) { Color.Transparent },
         animationSpec = tween(1000),
         label = "color1"
     )
-    val animatedC2 by animateColorAsState(
+    val animatedC2State = animateColorAsState(
         targetValue = effectColors.getOrElse(1) { Color.Transparent },
         animationSpec = tween(1000),
         label = "color2"
     )
-    val animatedC3 by animateColorAsState(
+    val animatedC3State = animateColorAsState(
         targetValue = effectColors.getOrElse(2) { Color.Transparent },
         animationSpec = tween(1000),
         label = "color3"
@@ -346,10 +370,10 @@ fun ProfileScreenContent(
         }
     }
 
-    val imageScale by animateFloatAsState(
+    val imageScaleState = animateFloatAsState(
         targetValue = when (uiState.step) {
             1 -> 1f
-            2 -> 0.9f
+            2 -> 0.88f
             else -> 1f
         },
         animationSpec = spring(
@@ -395,90 +419,84 @@ fun ProfileScreenContent(
         onResult = { uri -> onImageSelected(uri) }
     )
 
-    val haptic = LocalHapticFeedback.current
+    val hasFluidBackground = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        uiState.imageUri != null &&
+        effectColors.isNotEmpty()
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && uiState.imageUri != null && effectColors.isNotEmpty()) {
-            FluidBackgroundEffect(colors = listOf(animatedC1, animatedC2, animatedC3))
-        }
-
-        if (uiState.showBottomSheet) {
-            ModalBottomSheet(
-                onDismissRequest = { onBottomSheetDismiss() },
-                sheetState = sheetState
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        stringResource(R.string.profile_exit_dialog_title),
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.profile_exit_dialog_text),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        TextButton(
-                            onClick = { onBottomSheetDismiss() },
-                            modifier = Modifier.align(Alignment.CenterStart)
-                        ) {
-                            Text(stringResource(R.string.exit_dialog_cancel))
-                        }
-                        TextButton(
-                            onClick = { onExitConfirm() },
-                            modifier = Modifier.align(Alignment.CenterEnd)
-                        ) {
-                            Text(stringResource(R.string.exit_dialog_confirm))
-                        }
-                    }
-                }
-            }
-        }
+        MochiDialog(
+            visible = uiState.showBottomSheet,
+            onDismissRequest = { onBottomSheetDismiss() },
+            title = stringResource(R.string.profile_exit_dialog_title),
+            message = stringResource(R.string.profile_exit_dialog_text),
+            actions = persistentListOf(
+                MochiDialogAction(
+                    label = stringResource(R.string.exit_dialog_confirm),
+                    role = MochiDialogActionRole.Destructive,
+                    onClick = { onExitConfirm() },
+                ),
+                MochiDialogAction(
+                    label = stringResource(R.string.exit_dialog_cancel),
+                    role = MochiDialogActionRole.Cancel,
+                    onClick = { onBottomSheetDismiss() },
+                ),
+            ),
+        )
 
         SettingsLayout(
-            title = stringResource(R.string.profile_screen_title),
+            title = if (inOnboarding) "" else stringResource(R.string.profile_screen_title),
             onBack = { onBackClick() },
-            containerColor = Color.Transparent
+            containerColor = MaterialTheme.colorScheme.background,
+            backdropContent = if (hasFluidBackground) {
+                {
+                    FluidBackgroundEffect(
+                        c1State = animatedC1State,
+                        c2State = animatedC2State,
+                        c3State = animatedC3State,
+                    )
+                }
+            } else {
+                null
+            },
         ) {
-            AnimatedContent(
-                targetState = uiState.step,
-                transitionSpec = {
-                    val enterTransition = if (targetState > initialState) {
-                        slideInHorizontally(
-                            animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioLowBouncy),
-                            initialOffsetX = { it }
-                        ) + fadeIn(animationSpec = tween(400))
-                    } else {
-                        slideInHorizontally(
-                            animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioLowBouncy),
-                            initialOffsetX = { -it }
-                        ) + fadeIn(animationSpec = tween(400))
-                    }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (inOnboarding) 24.dp else 12.dp),
+                horizontalAlignment = if (inOnboarding) Alignment.CenterHorizontally else Alignment.Start,
+            ) {
+                if (inOnboarding) {
+                    Text(
+                        text = stringResource(R.string.profile_screen_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .inicioStaggeredEnter(0)
+                            .padding(horizontal = 24.dp),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
 
-                    val exitTransition = if (targetState > initialState) {
-                        slideOutHorizontally(
-                            animationSpec = spring(stiffness = Spring.StiffnessLow),
-                            targetOffsetX = { -it }
-                        ) + fadeOut(animationSpec = tween(300))
-                    } else {
-                        slideOutHorizontally(
-                            animationSpec = spring(stiffness = Spring.StiffnessLow),
-                            targetOffsetX = { it }
-                        ) + fadeOut(animationSpec = tween(300))
-                    }
+                AnimatedContent(
+                    targetState = uiState.step,
+                    transitionSpec = {
+                        val forward = targetState > initialState
+                        val enterTransition = slideInHorizontally(
+                            animationSpec = tween(360, easing = InicioMotion.PageEase),
+                            initialOffsetX = { if (forward) it / 3 else -it / 3 },
+                        ) + fadeIn(animationSpec = tween(280))
 
-                    enterTransition togetherWith exitTransition
-                },
-                label = "stepTransition"
-            ) { currentStep ->
-                Column {
-                    Spacer(modifier = Modifier.height(24.dp))
+                        val exitTransition = slideOutHorizontally(
+                            animationSpec = tween(280, easing = InicioMotion.PageEase),
+                            targetOffsetX = { if (forward) -it / 4 else it / 4 },
+                        ) + fadeOut(animationSpec = tween(200))
+
+                        enterTransition togetherWith exitTransition
+                    },
+                    label = "stepTransition"
+                ) { currentStep ->
                     val subtitle = when (currentStep) {
                         1 -> stringResource(R.string.profile_screen_subtitle)
                         2 -> stringResource(R.string.profile_add_username)
@@ -486,9 +504,13 @@ fun ProfileScreenContent(
                     }
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = if (inOnboarding) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp).alpha(0.8f)
+                        textAlign = if (inOnboarding) TextAlign.Center else TextAlign.Start,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (inOnboarding) 28.dp else 8.dp)
+                            .alpha(0.86f)
                     )
                 }
             }
@@ -496,7 +518,9 @@ fun ProfileScreenContent(
             Spacer(modifier = Modifier.height(32.dp))
 
             Box(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .inicioStaggeredEnter(1),
                 contentAlignment = Alignment.Center
             ) {
                 val containerShape = when (uiState.step) {
@@ -506,151 +530,214 @@ fun ProfileScreenContent(
                 }
                 val imageShape = if (uiState.step == 2) RoundedCornerShape(40.dp) else CircleShape
 
-                var isImagePressed by remember { mutableStateOf(false) }
-
                 if (uiState.imageUri == null || (uiState.step == 1 && uiState.isEditingImage)) {
+                    val placeholderIcon = when {
+                        uiState.step == 1 -> Icons.Filled.CameraAlt
+                        uiState.target == EditableProfileTarget.GUEST -> Icons.Rounded.AutoAwesome
+                        else -> Icons.Rounded.Person
+                    }
                     Box(
                         modifier = Modifier
-                            .size(260.dp)
-                            .scale(imageScale)
+                            .size(252.dp)
+                            .graphicsLayer {
+                                val s = imageScaleState.value * if (uiState.step == 3) pulseScale.value else 1f
+                                scaleX = s
+                                scaleY = s
+                                if (uiState.step == 3) rotationZ = rotation.value
+                            }
+                            .mochiPressDeform(scale = 0.95f)
                             .clip(containerShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        isImagePressed = true
-                                        try { awaitRelease() } finally {
-                                            isImagePressed = false
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        }
-                                    }
-                                )
-                            }
-                            .clickable {
-                                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            .clickable(enabled = uiState.step == 1 || uiState.step == 3) {
+                                haptics.tick()
+                                if (uiState.step == 3) {
+                                    onEditClick()
+                                } else {
+                                    photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.CameraAlt, null, modifier = Modifier.size(60.dp))
+                        Icon(
+                            imageVector = placeholderIcon,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(58.dp)
+                                .graphicsLayer { if (uiState.step == 3) rotationZ = -rotation.value },
+                            tint = if (uiState.step == 1) LocalContentColor.current else MaterialTheme.colorScheme.primary
+                        )
                     }
                 } else {
+                    val avatarRequest = remember(context, uiState.imageUri) {
+                        ImageRequest.Builder(context)
+                            .data(uiState.imageUri)
+                            .size(640)
+                            .allowHardware(true)
+                            .crossfade(true)
+                            .build()
+                    }
                     Box(
                         modifier = Modifier
-                            .size(260.dp)
-                            .scale(imageScale * pulseScale.value)
-                            .graphicsLayer { if (uiState.step == 3) rotationZ = rotation.value }
+                            .size(252.dp)
+                            .graphicsLayer {
+                                val s = imageScaleState.value * pulseScale.value
+                                scaleX = s
+                                scaleY = s
+                                if (uiState.step == 3) rotationZ = rotation.value
+                            }
+                            .mochiPressDeform(scale = 0.96f)
                             .clip(containerShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
                             .shadow(elevation = elevation, shape = containerShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Image(
-                            painter = rememberAsyncImagePainter(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(uiState.imageUri)
-                                    .allowHardware(true)
-                                    .build()
-                            ),
+                        AsyncImage(
+                            model = avatarRequest,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(if (uiState.step == 3) 280.dp else 260.dp)
+                                .size(if (uiState.step == 3) 272.dp else 252.dp)
                                 .graphicsLayer { if (uiState.step == 3) rotationZ = -rotation.value }
                                 .clip(imageShape),
                             contentScale = ContentScale.Crop
                         )
                     }
-                    
+
                     if (uiState.step == 1 || uiState.step == 3) {
                         Box(
                             modifier = Modifier
-                                .size(260.dp)
+                                .size(252.dp)
                                 .clip(containerShape)
                                 .clickable {
-                                    if (uiState.step == 3) onEditClick() else onEditImage()
+                                    haptics.tick()
+                                    if (uiState.step == 3) {
+                                        onEditClick()
+                                    } else {
+                                        photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
                                 }
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(28.dp))
 
-            AnimatedVisibility(visible = uiState.step == 2 && !uiState.isUsernameConfirmed) {
-                OutlinedTextField(
+            AnimatedVisibility(
+                visible = uiState.step == 2 && !uiState.isUsernameConfirmed,
+                enter = fadeIn(tween(260)) + expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+            ) {
+                MochiTextField(
                     value = uiState.username,
                     onValueChange = { onUsernameChanged(it) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    label = { Text(stringResource(R.string.profile_screen_username_label)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    placeholder = stringResource(R.string.profile_screen_username_label),
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp)
+                )
+            }
+
+            if (uiState.step == 3 && uiState.username.isNotBlank()) {
+                Text(
+                    text = uiState.username.trim(),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
                 )
             }
 
             Spacer(modifier = Modifier.height(140.dp))
         }
 
-        val showFab = when(uiState.step) {
-            1 -> uiState.imageUri != null
+        val showFab = when (uiState.step) {
+            1 -> uiState.imageUri != null || uiState.isEditMode
             2 -> uiState.username.isNotBlank() && !uiState.isUsernameConfirmed
             3 -> true
             else -> false
         }
 
-        if (showFab) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val startX = 0.82f
-                val startY = 0.85f
-                
-                Row(
-                    modifier = Modifier
-                        .offset(
-                            x = maxWidth * startX - (if (uiState.step == 3) 145.dp else 45.dp),
-                            y = maxHeight * startY - 45.dp
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End
+        AnimatedVisibility(
+            visible = showFab,
+            enter = fadeIn(tween(220)) + scaleIn(
+                initialScale = 0.82f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            ),
+            exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.84f, animationSpec = tween(160)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(end = 24.dp, bottom = 28.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
+                AnimatedVisibility(
+                    visible = uiState.step == 3,
+                    enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.82f),
+                    exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.84f),
                 ) {
-                    if (uiState.step == 3) {
-                        ActionButton(
-                            icon = Icons.Default.Edit,
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        InicioContinueButton(
                             onClick = { onEditClick() },
-                            modifier = Modifier.size(64.dp)
+                            icon = Icons.Default.Edit,
+                            size = 60.dp,
+                            iconSize = 24.dp,
+                            applyNavBarPadding = false,
                         )
-                        Spacer(modifier = Modifier.width(16.dp))
+                        Spacer(modifier = Modifier.width(14.dp))
                     }
-                    
-                    ActionButton(
-                        icon = if (uiState.step == 3) Icons.Default.Check else Icons.AutoMirrored.Rounded.ArrowForward,
-                        onClick = { 
-                            if (uiState.step < 3) onContinueClick()
-                            else onProfileCreationConfirmed()
-                        }
-                    )
                 }
+
+                InicioContinueButton(
+                    onClick = {
+                        if (uiState.step < 3) onContinueClick()
+                        else onProfileCreationConfirmed()
+                    },
+                    icon = if (uiState.step == 3) Icons.Default.Check else Icons.AutoMirrored.Rounded.ArrowForward,
+                    emphasized = uiState.step == 3,
+                    applyNavBarPadding = false,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun FluidBackgroundEffect(colors: List<Color>) {
+private fun FluidBackgroundEffect(
+    c1State: State<Color>,
+    c2State: State<Color>,
+    c3State: State<Color>,
+) {
     val infiniteTransition = rememberInfiniteTransition(label = "fluid")
-    val time by infiniteTransition.animateFloat(
-        initialValue = 0f, targetValue = 100f,
+    val timeState = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 100f,
         animationSpec = infiniteRepeatable(tween(60000, easing = LinearEasing)),
         label = "time"
     )
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val shader = remember { RuntimeShader(FLUID_SHADER) }
-        Canvas(modifier = Modifier.fillMaxSize().onSizeChanged { size ->
-            shader.setFloatUniform("iResolution", size.width.toFloat(), size.height.toFloat())
-        }) {
-            shader.setFloatUniform("iTime", time)
-            shader.setColorUniform("color1", colors[0].toArgb())
-            shader.setColorUniform("color2", colors[1].toArgb())
-            shader.setColorUniform("color3", colors[2].toArgb())
-            drawRect(brush = ShaderBrush(shader))
+        val shaderBrush = remember(shader) { ShaderBrush(shader) }
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { size ->
+                    shader.setFloatUniform("iResolution", size.width.toFloat(), size.height.toFloat())
+                }
+        ) {
+            shader.setColorUniform("color1", c1State.value.toArgb())
+            shader.setColorUniform("color2", c2State.value.toArgb())
+            shader.setColorUniform("color3", c3State.value.toArgb())
+            shader.setFloatUniform("iTime", timeState.value)
+            drawRect(brush = shaderBrush)
         }
     }
 }

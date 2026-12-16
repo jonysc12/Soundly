@@ -1,6 +1,9 @@
 package com.soundly.player
 
 import android.util.Xml
+import com.soundly.player.lyrics.TimedRun
+import com.soundly.player.lyrics.toTimedWord
+import com.soundly.player.lyrics.wordsFromRuns
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
 import kotlin.math.max
@@ -275,7 +278,7 @@ object LyricsParser {
 
         val paragraphDepth = parser.depth
         val textBuilder = StringBuilder()
-        val timedWords = mutableListOf<TimedWord>()
+        val timedRuns = mutableListOf<TimedRun>()
 
         while (true) {
             when (parser.next()) {
@@ -289,13 +292,19 @@ object LyricsParser {
                         val spanDuration = parseTtmlTime(parser.getAttributeValue(null, "dur"))
                         val spanText = readInnerText(parser, "span")
                         appendInlineText(textBuilder, spanText)
-                        val normalizedText = spanText.trim()
-                        if (normalizedText.isNotEmpty() && spanStart != null) {
+                        if (spanText.isNotBlank() && spanStart != null) {
                             val resolvedEnd = spanEnd ?: spanDuration?.let { spanStart + it }
-                            timedWords += TimedWord(
-                                text = normalizedText,
+                            // El tramo va con su espaciado crudo: es lo que decide
+                            // [wordsFromRuns] si esta hoja continúa la palabra anterior
+                            // (Apple escribe las sílabas de una palabra sin espacio
+                            // entre ellas) o abre la siguiente.
+                            timedRuns += TimedRun(
                                 startMs = spanStart,
-                                endMs = maxOf(resolvedEnd ?: (spanStart + estimateWordDuration(normalizedText)), spanStart + 1L)
+                                endMs = maxOf(
+                                    resolvedEnd ?: (spanStart + estimateWordDuration(spanText.trim())),
+                                    spanStart + 1L,
+                                ),
+                                raw = spanText,
                             )
                         }
                     }
@@ -308,11 +317,17 @@ object LyricsParser {
 
         val endMs = explicitEnd
             ?: durationMs?.let { paragraphStart + it }
-            ?: timedWords.lastOrNull()?.endMs
+            ?: timedRuns.lastOrNull()?.endMs
             ?: (paragraphStart + estimateLineDuration(text))
 
         val normalizedWords = when {
-            timedWords.isNotEmpty() -> normalizeExplicitWords(timedWords, endMs)
+            timedRuns.isNotEmpty() -> normalizeExplicitWords(
+                // Las hojas del TTML pueden ser sílabas sueltas: el espaciado
+                // las pega en palabras y cada una conserva su tiempo como
+                // [LyricSyllable] — eso es lo que mueve el barrido a sílaba.
+                wordsFromRuns(timedRuns).map { it.toTimedWord() },
+                endMs,
+            )
             else -> distributeWordsEvenly(text, paragraphStart, endMs)
         }
 
@@ -465,42 +480,66 @@ object LyricsParser {
             .toSortedMap()
             .values
             .flatMap { timestampGroup ->
-                val backgroundTexts = timestampGroup
-                    .filter { resolveLane(it.speaker, mainArtists) == LyricLane.BACKGROUND }
+                val backgroundEntries = timestampGroup.filter {
+                    resolveLane(it.speaker, mainArtists) == LyricLane.BACKGROUND
+                }
+                val leadEntries = timestampGroup.filter {
+                    resolveLane(it.speaker, mainArtists) != LyricLane.BACKGROUND
+                }
+
+                if (leadEntries.isEmpty()) {
+                    return@flatMap backgroundEntries
+                        .groupBy { it.speaker }
+                        .toSortedMap(compareBy<String?> { it.orEmpty() })
+                        .values
+                        .map { group -> mergeLanguageGroup(group, backgroundTexts = emptyList()) }
+                }
+
+                val backgroundTexts = backgroundEntries
                     .map { it.text.trim() }
                     .filter { it.isNotBlank() }
+                val singleLeadSpeaker = leadEntries.mapNotNull { it.speaker }.distinct().singleOrNull()
 
-                timestampGroup
-                    .filter { resolveLane(it.speaker, mainArtists) != LyricLane.BACKGROUND }
-                    .groupBy { it.speaker }
+                leadEntries
+                    .groupBy { entry ->
+                        entry.speaker ?: if (singleLeadSpeaker != null && entry.language != null) {
+                            singleLeadSpeaker
+                        } else {
+                            null
+                        }
+                    }
                     .toSortedMap(compareBy<String?> { it.orEmpty() })
                     .values
-                    .map { group ->
-                        val ordered = group.sortedWith(
-                            compareBy<RawLyricEntry>(
-                                { preferredLanguageRank(it.language) },
-                                { it.sortOrder }
-                            )
-                        )
-                        val prioritized = when {
-                            ordered.size >= 3 -> listOf(ordered[1], ordered[0], ordered[2]) + ordered.drop(3)
-                            else -> ordered
-                        }
-                        val primary = prioritized.first()
-                        val secondaryTexts = (prioritized
-                            .drop(1)
-                            .map { it.text.trim() } + if (prioritized.first() == primary) backgroundTexts else emptyList())
-                            .filter { it.isNotBlank() && !it.equals(primary.text, ignoreCase = false) }
-                            .distinct()
-                            .take(2)
-                        val translation = secondaryTexts.firstOrNull()
-
-                        primary.copy(
-                            translation = translation,
-                            secondaryTexts = secondaryTexts
-                        )
-                    }
+                    .map { group -> mergeLanguageGroup(group, backgroundTexts) }
             }
+    }
+
+    private fun mergeLanguageGroup(
+        group: List<RawLyricEntry>,
+        backgroundTexts: List<String>,
+    ): RawLyricEntry {
+        val ordered = group.sortedWith(
+            compareBy<RawLyricEntry>(
+                { preferredLanguageRank(it.language) },
+                { it.sortOrder }
+            )
+        )
+        val prioritized = when {
+            ordered.size >= 3 -> listOf(ordered[1], ordered[0], ordered[2]) + ordered.drop(3)
+            else -> ordered
+        }
+        val primary = prioritized.first()
+        val secondaryTexts = (prioritized
+            .drop(1)
+            .map { it.text.trim() } + backgroundTexts)
+            .filter { it.isNotBlank() && !it.equals(primary.text, ignoreCase = false) }
+            .distinct()
+            .take(2)
+
+        return primary.copy(
+            translation = secondaryTexts.firstOrNull(),
+            secondaryTexts = secondaryTexts
+        )
     }
 
     private fun preferredLanguageRank(language: String?): Int = when (language?.lowercase()) {

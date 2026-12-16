@@ -36,11 +36,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +61,11 @@ import com.soundly.ui.componentes.SoundlyToast
 import com.soundly.ui.componentes.SoundlyToastState
 import kotlinx.coroutines.launch
 
+private val CreateSheetTopShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+private val CreateSheetDragHandleShape = RoundedCornerShape(50)
+private val CreateSheetArtworkShape = RoundedCornerShape(32.dp)
+private val CreateSheetControlShape = RoundedCornerShape(20.dp)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreatePlaylistBottomSheet(
@@ -68,6 +75,7 @@ fun CreatePlaylistBottomSheet(
     initialPlaylistId: String? = null,
     initialName: String? = null,
     initialArtworkUri: Uri? = null,
+    isYouTubeDestination: Boolean = false,
     onUpdatePlaylist: suspend (String, String, Uri?) -> Result<Unit> = { _, _, _ -> Result.success(Unit) },
     onImportPlaylist: (Uri) -> Unit = {},
     importState: PlaylistImportResult = PlaylistImportResult.Idle,
@@ -87,17 +95,11 @@ fun CreatePlaylistBottomSheet(
     
     // Lista de IDs de canciones si viene de una importación
     var importedSongIds by remember { mutableStateOf<List<Long>>(emptyList()) }
+    val latestOnClearImportState by rememberUpdatedState(onClearImportState)
 
-    LaunchedEffect(visible) {
-        if (!visible) {
-            if (!isEditMode) {
-                playlistName = ""
-                selectedArtworkUri = null
-                importedSongIds = emptyList()
-            }
-            isSaving = false
-            errorMessage = null
-            onClearImportState()
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnClearImportState()
         }
     }
 
@@ -140,13 +142,13 @@ fun CreatePlaylistBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        shape = CreateSheetTopShape,
         dragHandle = {
             Box(
                 modifier = Modifier
                     .padding(top = 16.dp, bottom = 8.dp)
                     .size(width = 48.dp, height = 6.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(CreateSheetDragHandleShape)
                     .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
             )
         }
@@ -200,7 +202,11 @@ fun CreatePlaylistBottomSheet(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = if (isEditMode) stringResource(R.string.playlist_edit_desc) else stringResource(R.string.playlist_create_desc),
+                        text = when {
+                            isEditMode -> stringResource(R.string.playlist_edit_desc)
+                            isYouTubeDestination -> stringResource(R.string.playlist_create_desc_yt)
+                            else -> stringResource(R.string.playlist_create_desc_local)
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -209,11 +215,21 @@ fun CreatePlaylistBottomSheet(
 
                     Spacer(modifier = Modifier.height(36.dp))
 
+                    val artworkRequest = remember(context, selectedArtworkUri) {
+                        selectedArtworkUri?.let { uri ->
+                            ImageRequest.Builder(context)
+                                .data(uri)
+                                .size(600)
+                                .allowHardware(true)
+                                .build()
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.65f)
                             .aspectRatio(1f)
-                            .clip(RoundedCornerShape(32.dp))
+                            .clip(CreateSheetArtworkShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .clickable(enabled = !isSaving) {
                                 pickerLauncher.launch(
@@ -222,12 +238,9 @@ fun CreatePlaylistBottomSheet(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (selectedArtworkUri != null) {
+                        if (artworkRequest != null) {
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(selectedArtworkUri)
-                                    .allowHardware(true)
-                                    .build(),
+                                model = artworkRequest,
                                 contentDescription = stringResource(R.string.playlist_artwork_cd),
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
@@ -272,7 +285,7 @@ fun CreatePlaylistBottomSheet(
                         textStyle = MaterialTheme.typography.titleLarge.copy(textAlign = TextAlign.Center),
                         singleLine = true,
                         enabled = !isSaving,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CreateSheetControlShape,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
@@ -314,7 +327,7 @@ fun CreatePlaylistBottomSheet(
                         modifier = Modifier
                             .weight(1f)
                             .height(56.dp),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = CreateSheetControlShape
                     ) {
                         Text(
                             text = if (isEditMode) stringResource(R.string.button_cancel) else stringResource(R.string.button_import),
@@ -360,7 +373,7 @@ fun CreatePlaylistBottomSheet(
                         modifier = Modifier
                             .weight(1f)
                             .height(56.dp),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CreateSheetControlShape,
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary

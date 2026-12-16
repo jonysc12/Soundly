@@ -17,6 +17,10 @@ object ProfilePreferences {
     private val IMAGE_URI = stringPreferencesKey("image_uri")
     private val LAST_UPDATED = longPreferencesKey("last_updated")
 
+    private val GUEST_USERNAME = stringPreferencesKey("guest_username")
+    private val GUEST_IMAGE_URI = stringPreferencesKey("guest_image_uri")
+    private val GUEST_LAST_UPDATED = longPreferencesKey("guest_last_updated")
+
     suspend fun saveProfile(
         context: Context,
         username: String,
@@ -30,14 +34,37 @@ object ProfilePreferences {
         }
     }
 
+    suspend fun saveGuestProfile(
+        context: Context,
+        username: String,
+        imageUri: Uri?
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[GUEST_USERNAME] = username
+            prefs[GUEST_IMAGE_URI] = imageUri?.toString() ?: ""
+            prefs[GUEST_LAST_UPDATED] = System.currentTimeMillis()
+        }
+    }
+
     suspend fun getUsername(context: Context): String {
         val prefs = context.dataStore.data.first()
         return prefs[USERNAME] ?: ""
     }
 
+    suspend fun getGuestUsername(context: Context): String {
+        val prefs = context.dataStore.data.first()
+        return prefs[GUEST_USERNAME] ?: ""
+    }
+
     suspend fun getImageUri(context: Context): Uri? {
         val prefs = context.dataStore.data.first()
         val uriString = prefs[IMAGE_URI] ?: ""
+        return if (uriString.isNotEmpty()) Uri.parse(uriString) else null
+    }
+
+    suspend fun getGuestImageUri(context: Context): Uri? {
+        val prefs = context.dataStore.data.first()
+        val uriString = prefs[GUEST_IMAGE_URI] ?: ""
         return if (uriString.isNotEmpty()) Uri.parse(uriString) else null
     }
 
@@ -52,6 +79,16 @@ object ProfilePreferences {
             val uriString = prefs[IMAGE_URI] ?: ""
             val uri = if (uriString.isNotEmpty()) Uri.parse(uriString) else null
             val lastUpdated = prefs[LAST_UPDATED] ?: 0L
+            Triple(username, uri, lastUpdated)
+        }
+    }
+
+    fun getGuestProfileFlow(context: Context): Flow<Triple<String, Uri?, Long>> {
+        return context.dataStore.data.map { prefs ->
+            val username = prefs[GUEST_USERNAME] ?: ""
+            val uriString = prefs[GUEST_IMAGE_URI] ?: ""
+            val uri = if (uriString.isNotEmpty()) Uri.parse(uriString) else null
+            val lastUpdated = prefs[GUEST_LAST_UPDATED] ?: 0L
             Triple(username, uri, lastUpdated)
         }
     }

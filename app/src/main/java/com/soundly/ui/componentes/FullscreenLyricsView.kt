@@ -13,6 +13,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.animateFloat
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -57,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,19 +87,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import androidx.compose.ui.res.stringResource
 import com.soundly.R
+import com.soundly.data.repository.LyricsStyle
 import com.soundly.player.LyricLane
 import com.soundly.player.LyricLine
 import com.soundly.player.LyricVariant
 import com.soundly.player.LyricsUiState
 import com.soundly.player.StructuredLyricLine
 import com.soundly.player.TimedWord
+import com.soundly.ui.componentes.Lyrics_fullscreen.LyricAnchorMode
 import com.soundly.ui.componentes.Lyrics_fullscreen.LyricLineItem
+import com.soundly.ui.componentes.Lyrics_fullscreen.computeLyricScrollLead
 import com.soundly.ui.componentes.Lyrics_fullscreen.formatTime
+import com.soundly.ui.componentes.Lyrics_fullscreen.lyricJumpStagger
+import com.soundly.ui.componentes.Lyrics_fullscreen.rememberLyricClock
+import com.soundly.ui.componentes.Lyrics_fullscreen.rememberLyricJumpController
 import com.soundly.ui.componentes.Lyrics_fullscreen.resolveActiveLine
 import com.soundly.ui.componentes.Lyrics_fullscreen.toStructuredFallback
+import com.soundly.ui.componentes.lyrics_constellation.SoundlyConstellationAdapter
+import com.soundly.ui.componentes.lyrics_constellation.SoundlyConstellationStage
+import com.soundly.ui.componentes.lyrics_line.SoundlyContinuousLineStage
+import com.soundly.ui.componentes.lyrics_line.SoundlyLineScriptAdapter
+import com.soundly.ui.screens.settings.pages.LyricsViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -178,17 +194,47 @@ fun FullscreenLyricsView(
     onPrevious: () -> Unit = {},
     isPlaying: Boolean = false,
     useAgsl: Boolean = false,
+    vocalLevel: Float = 1f,
+    isVocalProcessing: Boolean = false,
+    vocalModelAvailable: Boolean = false,
+    onVocalLevelChange: (Float) -> Unit = {},
+    trackKey: String = "",
+    positionNow: (() -> Long)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
     val currentPositionMs by rememberUpdatedState(positionMs)
+    val lyricsStyle = if (androidx.compose.ui.platform.LocalInspectionMode.current) {
+        LyricsStyle.STANDARD
+    } else {
+        hiltViewModel<LyricsViewModel>().lyricsStyle.collectAsStateWithLifecycle().value
+    }
     val lines = remember(lyrics) {
         lyrics.structuredLines.ifEmpty { lyrics.toStructuredFallback() }
+    }
+    val useContinuousLine = remember(lyricsStyle, lyrics, lines) {
+        lyricsStyle == LyricsStyle.MOCHI_WRITING && SoundlyLineScriptAdapter.canRender(lyrics, lines)
+    }
+    val useConstellations = remember(lyricsStyle, lyrics, lines) {
+        lyricsStyle == LyricsStyle.CONSTELLATION && SoundlyConstellationAdapter.canRender(lyrics, lines)
     }
     val activeIndex by remember(lines) {
         derivedStateOf { resolveActiveLine(lines, currentPositionMs) }
     }
+
+    // Un solo reloj para toda la pantalla, no una animación por renglón: una
+    // canción larga son cien renglones y cada uno montaría, correría y pararía
+    // la suya en cada cambio. El reproductor dice dónde va la canción cada medio
+    // segundo; el barrido tiene que correr a la velocidad de la pantalla, así
+    // que el reloj avanza por fotograma y las lecturas sólo lo dirigen. Se lee
+    // únicamente al dibujar (ver `ActiveLyricsLine`), así que un fotograma
+    // invalida el dibujo y no recompone cada línea.
+    val clock = rememberLyricClock(
+        key = lines,
+        positionMs = positionMs,
+        isPlaying = isPlaying,
+    )
 
     val initialIndex = remember { activeIndex.coerceAtLeast(0) }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
@@ -210,6 +256,11 @@ fun FullscreenLyricsView(
     val room = 0.8f
     val lineSpacing = 32.dp
 
+    val translationUi = rememberLyricsTranslation(
+        trackId = remember(title, artist) { "${title}_${artist}".ifBlank { "unknown" } },
+        lines = lines,
+    )
+
     // --- UI state & Controls ---
     var showControls by remember { mutableStateOf(true) }
     var sliderPosition by remember {
@@ -219,6 +270,8 @@ fun FullscreenLyricsView(
     }
     var isUserSeeking by remember { mutableStateOf(false) }
     var hideControlsJob by remember { mutableStateOf<Job?>(null) }
+    var controlsHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
 
     val scheduleHideControls = remember<() -> Unit> {
         {
@@ -235,8 +288,9 @@ fun FullscreenLyricsView(
     }
 
     LaunchedEffect(lines) {
-        // Al cambiar de canción o de estado de letras, volvemos arriba de forma instantánea
-        listState.scrollToItem(0)
+        if (activeIndex < 0) {
+            listState.scrollToItem(0)
+        }
     }
 
     // --- Scroll monitoring inteligente ---
@@ -254,31 +308,23 @@ fun FullscreenLyricsView(
         }
     }
 
-    // --- Auto-scroll inteligente y fluido ---
-    LaunchedEffect(activeIndex, isUserScrolling) {
-        if (activeIndex >= 0 && !isUserScrolling) {
-            val layoutInfo = listState.layoutInfo
-            val viewportHeight = layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
-            
-            if (viewportHeight > 0) {
-                val targetItem = layoutInfo.visibleItemsInfo.find { it.index == activeIndex }
-                val itemSize = targetItem?.size ?: 100 // Estimación si no es visible
-                
-                // Calculamos el offset para centrar la línea
-                // El scrollOffset en animateScrollToItem es relativo al inicio del viewport
-                // Un valor negativo empuja el ítem hacia abajo (hacia el centro)
-                val centerOffset = -(viewportHeight / 2 - itemSize / 2)
-                
-                listState.animateScrollToItem(
-                    index = activeIndex,
-                    scrollOffset = centerOffset
-                )
-            } else {
-                // Fallback si el layout aún no está listo
-                listState.animateScrollToItem(activeIndex)
-            }
+    // --- Auto-scroll unificado con salto de línea fluido y escalonado ---
+    val leadIndex by remember(lines) {
+        derivedStateOf {
+            val now = clock.longValue
+            val lead = computeLyricScrollLead(lines, now)
+            resolveActiveLine(lines, now + lead).takeIf { it >= 0 } ?: activeIndex
         }
     }
+    val jumpController = rememberLyricJumpController(
+        listState = listState,
+        lines = lines,
+        trackKey = lines,
+        targetIndex = leadIndex,
+        enabled = !isUserScrolling,
+        anchorMode = LyricAnchorMode.CENTER,
+        positionMsProvider = { clock.longValue },
+    )
 
     LaunchedEffect(positionMs, durationMs) {
         if (!isUserSeeking && durationMs > 0) {
@@ -324,16 +370,33 @@ fun FullscreenLyricsView(
             .fillMaxSize()
             .background(containerColor)
     ) {
+        val isTransitioning = animatedVisibilityScope?.transition?.let {
+            it.currentState != it.targetState
+        } ?: false
+
+        val contentAlpha by animateFloatAsState(
+            targetValue = if (isTransitioning) 0f else 1f,
+            animationSpec = tween(durationMillis = 400),
+            label = "lyricsFade"
+        )
+
         if (useAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val shader = remember { RuntimeShader(LYRICS_WAVE_SHADER) }
+            val shaderBrush = remember(shader) { ShaderBrush(shader) }
+            val c1 = variantNormal.toArgb()
+            val c2 = vibrantColor.toArgb()
+            val c3 = lightColor.toArgb()
+            val bg = containerColor.toArgb()
+            LaunchedEffect(shader, c1, c2, c3, bg) {
+                shader.setColorUniform("color1", c1)
+                shader.setColorUniform("color2", c2)
+                shader.setColorUniform("color3", c3)
+                shader.setColorUniform("bgColor", bg)
+            }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 shader.setFloatUniform("iResolution", size.width, size.height)
                 shader.setFloatUniform("iTime", time)
-                shader.setColorUniform("color1", variantNormal.toArgb())
-                shader.setColorUniform("color2", vibrantColor.toArgb())
-                shader.setColorUniform("color3", lightColor.toArgb())
-                shader.setColorUniform("bgColor", containerColor.toArgb())
-                drawRect(brush = ShaderBrush(shader))
+                drawRect(brush = shaderBrush)
             }
         }
 
@@ -392,12 +455,28 @@ fun FullscreenLyricsView(
                     )
 
                     Text(
-                        text = artist,
+                        text = if (translationUi.showingTranslation && translationUi.status.isNotBlank()) {
+                            translationUi.status
+                        } else {
+                            artist
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = onColor.copy(alpha = 0.7f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (translationUi.translationEnabled) {
+                    TranslationToggleButton(
+                        state = translationUi.translationState,
+                        showingTranslation = translationUi.showingTranslation,
+                        enabled = lines.isNotEmpty() && !SoundlyLineScriptAdapter.isInstrumental(lyrics),
+                        onClick = translationUi.toggleTranslation,
+                        tint = onColor,
+                    )
+
+                    Spacer(Modifier.width(8.dp))
                 }
 
                 IconButton(
@@ -423,26 +502,103 @@ fun FullscreenLyricsView(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
-                        showControls = true
-                        scheduleHideControls()
+                        if (useContinuousLine) {
+                            showControls = !showControls
+                            if (showControls) scheduleHideControls() else hideControlsJob?.cancel()
+                        } else {
+                            showControls = true
+                            scheduleHideControls()
+                        }
                     }
             ) {
-                val isTransitioning = animatedVisibilityScope?.transition?.let {
-                    it.currentState != it.targetState
-                } ?: false
-
-                val contentAlpha by animateFloatAsState(
-                    targetValue = if (isTransitioning) 0f else 1f,
-                    animationSpec = tween(durationMillis = 400),
-                    label = "lyricsFade"
-                )
-
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = contentAlpha }
                 ) {
-                    if (lines.isNotEmpty() && (contentAlpha > 0f || !isTransitioning)) {
+                    if (useContinuousLine && (contentAlpha > 0f || !isTransitioning)) {
+                        SoundlyContinuousLineStage(
+                            lyrics = lyrics,
+                            lines = lines,
+                            translatedLines = if (translationUi.translationEnabled && translationUi.showingTranslation) {
+                                translationUi.subLines
+                            } else null,
+                            allowTranslations = translationUi.translationEnabled,
+                            trackKey = trackKey.ifBlank { "${title}_${artist}" },
+                            title = title,
+                            durationMs = durationMs,
+                            positionMs = positionMs,
+                            isPlaying = isPlaying,
+                            inkColor = onColor,
+                            accentColor = vibrantColor,
+                            positionNow = positionNow,
+                            onSeek = { ms ->
+                                hideControlsJob?.cancel()
+                                onSeek(ms)
+                                scheduleHideControls()
+                            },
+                            onBackgroundTap = {
+                                showControls = !showControls
+                                if (showControls) scheduleHideControls() else hideControlsJob?.cancel()
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0f to Color.Transparent,
+                                            0.10f to Color.Black,
+                                            0.90f to Color.Black,
+                                            1f to Color.Transparent
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                },
+                        )
+                    } else if (useConstellations && (contentAlpha > 0f || !isTransitioning)) {
+                        SoundlyConstellationStage(
+                            lyrics = lyrics,
+                            lines = lines,
+                            translatedLines = if (translationUi.translationEnabled && translationUi.showingTranslation) {
+                                translationUi.subLines
+                            } else null,
+                            allowTranslations = translationUi.translationEnabled,
+                            trackKey = trackKey.ifBlank { "${title}_${artist}" },
+                            title = title,
+                            durationMs = durationMs,
+                            positionMs = positionMs,
+                            isPlaying = isPlaying,
+                            inkColor = onColor,
+                            accentColor = vibrantColor,
+                            positionNow = positionNow,
+                            onSeek = { ms ->
+                                hideControlsJob?.cancel()
+                                onSeek(ms)
+                                scheduleHideControls()
+                            },
+                            onBackgroundTap = {
+                                showControls = !showControls
+                                if (showControls) scheduleHideControls() else hideControlsJob?.cancel()
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0f to Color.Transparent,
+                                            0.10f to Color.Black,
+                                            0.90f to Color.Black,
+                                            1f to Color.Transparent
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                },
+                        )
+                    } else if (lines.isNotEmpty() && (contentAlpha > 0f || !isTransitioning)) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
@@ -471,15 +627,24 @@ fun FullscreenLyricsView(
                             itemsIndexed(lines, key = { idx, line -> idx to line.startMs }) { index, line ->
                                 val distanceFromActive =
                                     if (activeIndex >= 0) abs(index - activeIndex) else Int.MAX_VALUE
+                                val isCurrentLine = activeIndex == index
+                                val showTranslationForLine =
+                                    translationUi.translationEnabled &&
+                                        (!translationUi.translateCurrentLineOnly || isCurrentLine)
+                                val subLine = if (showTranslationForLine) translationUi.subLines?.getOrNull(index) else null
                                 LyricLineItem(
                                     line = line,
+                                    subLine = subLine,
                                     positionMs = positionMs,
+                                    clock = clock,
                                     distanceFromActive = distanceFromActive,
                                     onColor = onColor,
                                     room = room,
                                     isUserScrolling = isUserScrolling,
+                                    allowTranslation = translationUi.translationEnabled,
                                     sharedTransitionScope = sharedTransitionScope,
                                     animatedVisibilityScope = animatedVisibilityScope,
+                                    modifier = Modifier.lyricJumpStagger(jumpController, index),
                                     onLineClick = {
                                         hideControlsJob?.cancel()
                                         if (showControls) {
@@ -513,11 +678,12 @@ fun FullscreenLyricsView(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { controlsHeightPx = it.height }
                     .background(
                         Brush.verticalGradient(
-                            0.0f to containerColor.copy(alpha = 0.3f), // Arriba: 30% de opacidad (transparente)
-                            0.2f to containerColor.copy(alpha = 0.8f), // Al 20% de la altura alcanza el 80% sólido
-                            1.0f to containerColor.copy(alpha = 0.8f)  // Hasta el fondo se mantiene en 80% sólido
+                            0.0f to containerColor.copy(alpha = 0.3f),
+                            0.2f to containerColor.copy(alpha = 0.8f),
+                            1.0f to containerColor.copy(alpha = 0.8f)
                         )
                     )
                     .padding(horizontal = 24.dp, vertical = 20.dp)
@@ -549,19 +715,23 @@ fun FullscreenLyricsView(
 
                         Spacer(Modifier.height(8.dp))
 
+                val elapsedSec = (positionMs.coerceAtLeast(0L)) / 1000L
+                val totalSec = (durationMs.coerceAtLeast(0L)) / 1000L
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = formatTime(positionMs),
+                    ui.feice.mochi.effect.content.MochiCounterText(
+                        value = elapsedSec,
+                        format = { formatTime(it * 1000L) },
                         style = MaterialTheme.typography.labelLarge,
                         color = onColor.copy(alpha = 0.82f)
                     )
-                    Text(
-                        text = formatTime(durationMs),
+                    ui.feice.mochi.effect.content.MochiCounterText(
+                        value = totalSec,
+                        format = { formatTime(it * 1000L) },
                         style = MaterialTheme.typography.labelLarge,
                         color = onColor.copy(alpha = 0.82f)
                     )
@@ -619,6 +789,29 @@ fun FullscreenLyricsView(
                             )
                         }
             }
+        }
+
+        if (vocalModelAvailable) {
+            val controlsHeightDp = with(density) { controlsHeightPx.toDp() }.coerceAtLeast(180.dp)
+            val vocalBottomPadding by animateDpAsState(
+                targetValue = if (showControls) controlsHeightDp + 16.dp else 24.dp,
+                animationSpec = tween(durationMillis = 360, easing = SmoothEasing),
+                label = "fullscreenVocalPad",
+            )
+            VocalControlButton(
+                vocalLevel = vocalLevel,
+                onVocalLevelChange = onVocalLevelChange,
+                isProcessing = isVocalProcessing,
+                tint = onColor,
+                onUserInteraction = {
+                    hideControlsJob?.cancel()
+                    scheduleHideControls()
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 20.dp, bottom = vocalBottomPadding),
+            )
         }
     }
 }

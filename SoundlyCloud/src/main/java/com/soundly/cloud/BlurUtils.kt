@@ -7,15 +7,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
 /**
- * Composable que envuelve la librería BlurView para proporcionar backdrop blur
- * compatible con versiones anteriores de Android y seguro para Compose.
- * 
- * NOTA: El efecto de blur ha sido desactivado globalmente a petición del usuario.
+ * Contenedor de superficie tintada que reemplaza al antiguo backdrop blur en Compose.
  */
 @Composable
 fun LegacyBlurView(
     modifier: Modifier = Modifier,
-    blurRadius: Float = 15f,
+    @Suppress("UNUSED_PARAMETER") blurRadius: Float = 15f,
     tintColor: Color = Color.Transparent,
     content: @Composable () -> Unit = {}
 ) {

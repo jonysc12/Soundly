@@ -1,28 +1,67 @@
 package com.soundly.feature.library.pages
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.toShape
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -30,8 +69,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -39,24 +78,37 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.soundly.R
 import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
+import com.soundly.data.model.generateArtistId
 import com.soundly.data.repository.MusicRepository
-import com.soundly.feature.library.LibraryViewModel
+import com.soundly.data.spotify.LocalCloudPlaylistStore
+import com.soundly.feature.biblioteca.CreatePlaylistBottomSheet
 import com.soundly.feature.library.PlaylistExportResult
-import com.soundly.feature.library.components.*
-import com.soundly.feature.library.utils.*
+import com.soundly.feature.library.components.DetailActionsRow
+import com.soundly.feature.library.components.DetailBackgroundHeader
+import com.soundly.feature.library.components.SongMenuSource
+import com.soundly.feature.library.components.SongOverflowMenuButton
+import com.soundly.feature.library.utils.getDetailNameColor
+import com.soundly.feature.library.utils.getImmersiveBackgroundColor
+import com.soundly.feature.library.utils.rememberAdaptedAccentColor
+import com.soundly.feature.library.utils.rememberAlbumColors
 import com.soundly.player.PlaybackViewModel
+import com.soundly.ui.componentes.DetailHeaderOption
+import com.soundly.ui.componentes.LocalNavStackHeight
+import com.soundly.ui.componentes.PlaylistExportSheet
+import com.soundly.ui.componentes.PlaylistTransferSheet
+import com.soundly.ui.componentes.RegisterDetailHeader
 import com.soundly.ui.componentes.SoundlyToast
 import com.soundly.ui.componentes.SoundlyToastState
 import com.soundly.ui.componentes.listas.Cancion
 import com.soundly.ui.componentes.listas.ItemCancionAlbum
+import com.soundly.ui.navigation.LocalActiveContainerCover
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,40 +116,124 @@ fun PlaylistDetailScreen(
     playlist: Playlist,
     songs: List<Song>,
     ownerName: String,
-    viewModel: LibraryViewModel,
+    viewModel: PlaylistDetailViewModel = hiltViewModel(),
     ownerImageUri: Uri?,
-    albumArtProvider: (Long) -> Uri,
+    albumArtProvider: (Long) -> Uri = { viewModel.getAlbumArtUri(it) },
+    isCloud: Boolean = false,
     onAlbumClick: (Long) -> Unit = {},
     onArtistClick: (Long) -> Unit = {},
+    onCloudAlbumClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onCloudArtistClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit = {},
     onViewQueue: () -> Unit = {},
     onPlaySong: (Song, List<Song>) -> Unit = { _, _ -> },
     onPlayCollection: (List<Song>, Boolean) -> Unit = { _, _ -> }
 ) {
     val playbackViewModel: PlaybackViewModel = hiltViewModel()
+    val context = LocalContext.current
     val density = LocalDensity.current
-    val accentUri = playlist.artworkUri ?: songs.firstOrNull()?.let { albumArtProvider(it.albumId) }
-    val playlistMeta = stringResource(if (songs.size == 1) R.string.song_count_singular else R.string.songs_count, songs.size)
+
+    val isLocalCloudPlaylist = playlist.id.startsWith(LocalCloudPlaylistStore.ID_PREFIX)
+    val isLocalPlaylist = playlist.id.startsWith("playlist_") || playlist.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID
+    val isReallyCloud = !isLocalPlaylist && (isCloud || isLocalCloudPlaylist || playlist.id.startsWith("http") || playlist.id.length > 15 || playlist.id.startsWith("VL") || playlist.id.startsWith("MPREb_") || playlist.id.startsWith("PL") || playlist.id.startsWith("RD") || playlist.id.startsWith("FEmusic_") || playlist.id == "VLLM" || playlist.id == "LM")
+    val cloudSongs by viewModel.cloudSongs.collectAsStateWithLifecycle()
+    val isCloudLoading by viewModel.isCloudLoading.collectAsStateWithLifecycle()
+
+    LaunchedEffect(playlist.id) {
+        if (isReallyCloud) {
+            viewModel.loadCloudPlaylist(playlist.id, playlist.name, ownerName)
+        }
+    }
 
     val favoriteSongIds by viewModel.favoriteSongIds.collectAsStateWithLifecycle()
     val userPlaylists by viewModel.userPlaylists.collectAsStateWithLifecycle()
     val playlistMembershipBySong by viewModel.playlistMembershipBySong.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+
+    val cleanPlaylistId = remember(playlist.id) { playlist.id.removePrefix("VL") }
+    val isLikesPlaylist = playlist.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID || cleanPlaylistId == "LM"
+    val isLocalUserPlaylist = playlist.id.startsWith(MusicRepository.USER_PLAYLIST_ID_PREFIX) && !playlist.isAutoGenerated
+    val isOwnedYtPlaylist = remember(playlist.id, playlist.isAutoGenerated, isLikesPlaylist, cleanPlaylistId, userPlaylists) {
+        !playlist.isAutoGenerated &&
+            !isLikesPlaylist &&
+            cleanPlaylistId.startsWith("PL") &&
+            userPlaylists.any {
+                !it.isAutoGenerated && !it.isLikesPlaylist && it.id.removePrefix("VL") == cleanPlaylistId
+            }
+    }
+    val canDeletePlaylist = isLocalUserPlaylist || isLocalCloudPlaylist || isOwnedYtPlaylist
+    val canRemoveSongsFromThisPlaylist = isLocalUserPlaylist || isLocalCloudPlaylist || isLikesPlaylist || isOwnedYtPlaylist
+
+    val displaySongs = remember(songs, cloudSongs, isReallyCloud, playlist.id, playlist.name) {
+        if (isReallyCloud) {
+            cloudSongs.map { s ->
+                Song(
+                    id = s.id.hashCode().toLong(),
+                    title = s.title,
+                    artist = s.artist,
+                    artistId = generateArtistId(s.artist),
+                    album = s.album.ifEmpty { playlist.name },
+                    albumId = 0L,
+                    dateAdded = 0L,
+                    duration = s.durationSeconds * 1000L,
+                    path = s.streamUrl ?: s.videoUrl,
+                    thumbnailUrl = s.thumbnailUrl
+                )
+            }
+        } else {
+            songs
+        }
+    }
+
+    val handedCover = LocalActiveContainerCover.current
+    val handedCoverUri = remember(handedCover) {
+        (handedCover as? Uri) ?: (handedCover as? String)?.let(Uri::parse)
+    }
+    val accentUri = playlist.artworkUri ?: displaySongs.firstOrNull()?.artworkUri ?: handedCoverUri
+    val playlistMeta = if (isCloudLoading) "Cargando canciones..." else stringResource(if (displaySongs.size == 1) R.string.song_count_singular else R.string.songs_count, displaySongs.size)
     val scope = rememberCoroutineScope()
+
+    var searchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val visibleSongs = remember(displaySongs, searchActive, searchQuery) {
+        if (searchActive && searchQuery.isNotBlank()) {
+            displaySongs.filter {
+                it.title.contains(searchQuery, ignoreCase = true) ||
+                    it.artist.contains(searchQuery, ignoreCase = true) ||
+                    it.album.contains(searchQuery, ignoreCase = true)
+            }
+        } else {
+            displaySongs
+        }
+    }
 
     val listState = rememberLazyListState()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val baseBackground = MaterialTheme.colorScheme.background
 
     val plColors = rememberAlbumColors(uri = accentUri, isDark = isDark)
     val rawColor = plColors[0]
-    val dominantColor by animateColorAsState(targetValue = rawColor, animationSpec = SPRING_COLOR_SLOW, label = "plColor")
-    val hasColor = dominantColor != Color.Transparent
+    val hasColor = rawColor != Color.Transparent
 
-    val plNameColor = remember(dominantColor, isDark) { getDetailNameColor(dominantColor, isDark) }
-    val accentColor = rememberAdaptedAccentColor(dominantColor, isDark)
+    val targetImmersiveBg = remember(rawColor, isDark, baseBackground) {
+        getImmersiveBackgroundColor(rawColor, isDark, baseBackground)
+    }
+    val immersiveBgState = animateColorAsState(
+        targetValue = targetImmersiveBg,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "playlistImmersiveBg"
+    )
+
+    val plNameColor = remember(rawColor, isDark) { getDetailNameColor(rawColor, isDark) }
+    val accentColor = rememberAdaptedAccentColor(rawColor, isDark)
     val actionColor = if (hasColor) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
 
     var headerHeightPx by remember { mutableIntStateOf(0) }
+    val configuration = LocalConfiguration.current
+    val fallbackHeaderHeightPx = remember(configuration, density) {
+        with(density) { (configuration.screenWidthDp.dp / 0.88f + 132.dp).roundToPx() }
+    }
+    val effectiveHeaderHeightPx = if (headerHeightPx > 0) headerHeightPx else fallbackHeaderHeightPx
     val statusBarHeightPx = WindowInsets.statusBars.getTop(density).toFloat()
     val topBarHeightPx = statusBarHeightPx + with(density) { 56.dp.toPx() }
 
@@ -115,14 +251,10 @@ fun PlaylistDetailScreen(
         }
     }
 
-    val backIconOnImage = remember(dominantColor) {
-        if (dominantColor == Color.Transparent || dominantColor.luminance() < 0.4f) Color.White else Color.Black
-    }
-
     var overscrollPx by remember { mutableFloatStateOf(0f) }
-    val maxOverscrollPx = with(density) { 140.dp.toPx() }
+    val maxOverscrollPx = remember(density) { with(density) { 140.dp.toPx() } }
 
-    val elasticScroll = remember {
+    val elasticScroll = remember(maxOverscrollPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (overscrollPx <= 0f || available.y >= 0f) return Offset.Zero
@@ -142,42 +274,143 @@ fun PlaylistDetailScreen(
         }
     }
 
-    var showPlaylistOptions by remember { mutableStateOf(false) }
+    val downloadKey = remember(playlist.id) { "playlist:${playlist.id}" }
+    val downloadProgressFlow = remember(viewModel, downloadKey) {
+        viewModel.activeDownloads.map { it[downloadKey] }.distinctUntilChanged()
+    }
+    val downloadProgress by downloadProgressFlow.collectAsStateWithLifecycle(initialValue = null)
+
+    val cachedEntryFlow = remember(viewModel, downloadKey) {
+        viewModel.downloadedContent.map { list -> list.firstOrNull { it.key == downloadKey } }.distinctUntilChanged()
+    }
+    val cachedEntry by cachedEntryFlow.collectAsStateWithLifecycle(initialValue = null)
+
+    var showTransferSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
     var showEditSheet by remember { mutableStateOf(false) }
+    var showDeletePlaylistDialog by remember { mutableStateOf(false) }
+    var isDeletingPlaylist by remember { mutableStateOf(false) }
     var selectedFormat by remember { mutableStateOf("m3u") }
+
+    val headerOptions: List<DetailHeaderOption> = buildList {
+        add(
+            DetailHeaderOption(
+                icon = if (searchActive) Icons.Rounded.Close else Icons.Rounded.Search,
+                label = if (searchActive) stringResource(R.string.menu_search_close) else stringResource(R.string.menu_search_in_list)
+            ) {
+                if (searchActive) {
+                    searchQuery = ""
+                    searchActive = false
+                } else {
+                    searchActive = true
+                }
+            }
+        )
+        add(DetailHeaderOption(Icons.Rounded.PlayArrow, stringResource(R.string.quick_action_play_next)) { playbackViewModel.playNext(displaySongs) })
+        add(DetailHeaderOption(Icons.AutoMirrored.Rounded.QueueMusic, stringResource(R.string.quick_action_in_queue)) { playbackViewModel.addToQueue(displaySongs) })
+        if (playlist.isAutoGenerated) {
+            add(
+                DetailHeaderOption(Icons.AutoMirrored.Rounded.PlaylistAddCheck, stringResource(R.string.menu_save_as_playlist)) {
+                    scope.launch {
+                        viewModel.createPlaylistWithSongs(
+                            name = playlist.name,
+                            artworkSourceUri = accentUri,
+                            songIds = displaySongs.map { it.id }
+                        )
+                    }
+                }
+            )
+        }
+        if (!playlist.isAutoGenerated && (!isReallyCloud || isLocalCloudPlaylist)) {
+            add(DetailHeaderOption(Icons.Rounded.Edit, stringResource(R.string.menu_edit)) { showEditSheet = true })
+        }
+        add(DetailHeaderOption(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.menu_transfer_playlist)) { showTransferSheet = true })
+        add(
+            when {
+                downloadProgress != null -> DetailHeaderOption(
+                    icon = Icons.Rounded.Close,
+                    label = stringResource(
+                        R.string.quick_action_download_progress,
+                        downloadProgress!!.overallPercent
+                    ),
+                    progress = downloadProgress!!.overallPercent / 100f
+                ) {
+                    viewModel.cancelDownload(downloadKey)
+                }
+                cachedEntry != null && (cachedEntry!!.isComplete || cachedEntry!!.isLocal) ->
+                    DetailHeaderOption(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = stringResource(R.string.quick_action_remove_download)
+                    ) {
+                        viewModel.removeDownload(downloadKey)
+                    }
+                else -> DetailHeaderOption(Icons.Rounded.Download, stringResource(R.string.quick_action_download)) {
+                    viewModel.downloadPlaylist(
+                        playlistId = playlist.id,
+                        title = playlist.name,
+                        owner = ownerName,
+                        artworkUrl = playlist.artworkUri?.toString() ?: "",
+                        isCloud = isReallyCloud
+                    )
+                }
+            }
+        )
+        add(DetailHeaderOption(Icons.Rounded.IosShare, stringResource(R.string.menu_export_playlist)) { showExportSheet = true })
+        if (canDeletePlaylist) {
+            add(
+                DetailHeaderOption(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = stringResource(R.string.menu_delete_playlist),
+                    isDestructive = true
+                ) {
+                    showDeletePlaylistDialog = true
+                }
+            )
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*"),
         onResult = { uri ->
             if (uri != null) {
-                viewModel.exportPlaylist(uri, songs, selectedFormat)
+                viewModel.exportPlaylist(uri, displaySongs, selectedFormat)
             }
         }
     )
 
-    val navStackHeight = com.soundly.ui.componentes.LocalNavStackHeight.current
-    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-    val contentWidth = with(density) { windowInfo.containerSize.width.toDp() }
+    val navStackHeight = LocalNavStackHeight.current
 
-    Box(modifier = Modifier.fillMaxSize().nestedScroll(elasticScroll).graphicsLayer { translationY = overscrollPx }) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(immersiveBgState.value) }
+            .nestedScroll(elasticScroll)
+            .graphicsLayer { translationY = overscrollPx }
+    ) {
         DetailBackgroundHeader(
             artUri = accentUri,
-            colors = plColors,
-            hasColor = hasColor,
-            isDark = isDark,
-            backgroundColor = MaterialTheme.colorScheme.background,
+            backgroundColorProvider = { immersiveBgState.value },
             scrollProgress = scrollProgressLambda,
-            headerHeightPx = headerHeightPx,
-            isLandscape = false
+            headerHeightPx = effectiveHeaderHeightPx,
         )
 
-        // --- TOAST DE EXPORTACIÓN ---
+        if (isCloudLoading && displaySongs.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = with(density) { effectiveHeaderHeightPx.toDp() }),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = actionColor)
+            }
+        }
+
         SoundlyToast(
             isVisible = exportState != PlaylistExportResult.Idle,
-            message = when (exportState) {
-                is PlaylistExportResult.Loading -> stringResource(R.string.toast_importing) 
+            message = when (val st = exportState) {
+                is PlaylistExportResult.Loading -> stringResource(R.string.toast_importing)
                 is PlaylistExportResult.Success -> stringResource(R.string.toast_export_success)
-                is PlaylistExportResult.Error -> (exportState as PlaylistExportResult.Error).message
+                is PlaylistExportResult.Error -> st.message
                 else -> ""
             },
             state = when (exportState) {
@@ -189,20 +422,41 @@ fun PlaylistDetailScreen(
             onDismiss = { viewModel.clearExportState() }
         )
 
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = navStackHeight + 16.dp)) {
-            item(key = "pl_header") {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = navStackHeight + 16.dp)
+        ) {
+            item(key = "pl_header", contentType = "header") {
                 Box(
-                    modifier = Modifier.fillMaxWidth().onGloballyPositioned { headerHeightPx = it.size.height }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { headerHeightPx = it.height }
                 ) {
-                    Spacer(modifier = Modifier.aspectRatio(0.95f).fillMaxWidth())
+                    Spacer(modifier = Modifier.aspectRatio(0.88f).fillMaxWidth())
 
                     Column(
-                        modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp).graphicsLayer {
-                            alpha = (1f - scrollProgressLambda() * 2.5f).coerceIn(0f, 1f)
-                        }
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .padding(bottom = 28.dp)
+                            .graphicsLayer {
+                                alpha = (1f - scrollProgressLambda() * 2.5f).coerceIn(0f, 1f)
+                            }
                     ) {
-                        // Dejamos un espacio proporcional al título que dibuja la TopBar
-                        Spacer(Modifier.height(32.dp))
+                        val plTitle = if (playlist.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID) stringResource(R.string.liked_songs_title) else playlist.name
+                        if (plTitle.isNotBlank()) {
+                            Text(
+                                text = plTitle,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = plNameColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                         Text(
                             text = playlistMeta,
                             style = MaterialTheme.typography.bodyMedium,
@@ -212,129 +466,184 @@ fun PlaylistDetailScreen(
                     }
                 }
             }
-            item(key = "pl_actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    IconButton(
-                        onClick = { /* Favorito de playlist no implementado o usar otro ícono */ },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(actionColor.copy(alpha = 0.16f))
-                    ) {
-                        Icon(imageVector = Icons.Default.AddCircleOutline, contentDescription = null, tint = actionColor, modifier = Modifier.size(20.dp))
+            item(key = "pl_actions", contentType = "actions") {
+                DetailActionsRow(
+                    actionColor = actionColor,
+                    isSearchActive = searchActive,
+                    searchQuery = searchQuery,
+                    searchPlaceholder = stringResource(R.string.detail_search_hint),
+                    onSearchQueryChange = { searchQuery = it },
+                    onExitSearch = {
+                        searchQuery = ""
+                        searchActive = false
+                    },
+                    onPlay = { if (displaySongs.isNotEmpty()) onPlayCollection(displaySongs, false) },
+                    onShuffle = { if (displaySongs.isNotEmpty()) onPlayCollection(displaySongs, true) },
+                    leading = {
+                        IconButton(
+                            onClick = { },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(actionColor.copy(alpha = 0.16f))
+                        ) {
+                            Icon(imageVector = Icons.Default.AddCircleOutline, contentDescription = null, tint = actionColor, modifier = Modifier.size(20.dp))
+                        }
                     }
-
-                    Spacer(Modifier.width(24.dp))
-
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    Button(
-                        onClick = { if (songs.isNotEmpty()) onPlayCollection(songs, false) },
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier.height(48.dp).padding(horizontal = 4.dp)
-                    ) {
-                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Play", fontWeight = FontWeight.Bold)
-                    }
-
-                    Spacer(Modifier.width(24.dp))
-
-                    IconButton(
-                        onClick = { if (songs.isNotEmpty()) onPlayCollection(songs, true) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(actionColor.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shuffle,
-                            contentDescription = null,
-                            tint = actionColor,
-                            modifier = Modifier.size(20.dp)
+                )
+            }
+            itemsIndexed(
+                items = visibleSongs,
+                key = { index, s -> "playlist_song_${s.id}_$index" },
+                contentType = { _, _ -> "playlist_song" }
+            ) { index, s ->
+                val cancion = remember(s.title, s.artist, s.artworkUri) {
+                    Cancion(
+                        caratulaUri = s.artworkUri,
+                        titulo = s.title,
+                        artista = s.artist
+                    )
+                }
+                ItemCancionAlbum(
+                    cancion = cancion,
+                    trackNumber = index + 1,
+                    onClick = { onPlaySong(s, visibleSongs) },
+                    menuContent = {
+                        SongOverflowMenuButton(
+                            song = s,
+                            source = SongMenuSource.Playlist(playlist.id, playlist.isAutoGenerated),
+                            userPlaylists = userPlaylists,
+                            playlistIdsContainingSong = playlistMembershipBySong[s.id].orEmpty(),
+                            isFavorite = s.id in favoriteSongIds,
+                            onPlayNext = { playbackViewModel.playNext(s) },
+                            onAddToQueue = { playbackViewModel.addToQueue(s) },
+                            onOpenAlbum = { aId ->
+                                if (aId != 0L) onAlbumClick(aId)
+                                else if (s.album.isNotBlank()) onCloudAlbumClick("", s.album, s.artist, "")
+                            },
+                            onOpenArtist = { aId ->
+                                if (aId != 0L) onArtistClick(aId)
+                                else onCloudArtistClick("", s.artist, "", "")
+                            },
+                            onAddToPlaylist = { viewModel.addSongToPlaylist(it, s.id) },
+                            onRemoveFromPlaylist = { targetPlaylistId ->
+                                viewModel.removeSongFromPlaylist(targetPlaylistId, s.id) { removed ->
+                                    if (!removed) {
+                                        Toast.makeText(context, R.string.playlist_remove_song_error, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onToggleFavorite = { viewModel.toggleSongFavorite(s.id) },
+                            onDeleteSong = {
+                                if (canRemoveSongsFromThisPlaylist) {
+                                    viewModel.removeSongFromPlaylist(playlist.id, s.id) { removed ->
+                                        if (!removed) {
+                                            Toast.makeText(context, R.string.playlist_remove_song_error, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                            showDeleteOption = canRemoveSongsFromThisPlaylist,
+                            onViewQueue = onViewQueue
                         )
                     }
-                }
-            }
-            itemsIndexed(items = songs, key = { index, s -> "playlist_song_${s.id}_$index" }, contentType = { _, _ -> "playlist_song" }) { index, s ->
-                ItemCancionAlbum(cancion = Cancion(caratulaUri = albumArtProvider(s.albumId), titulo = s.title, artista = s.artist), trackNumber = index + 1, onClick = { onPlaySong(s, songs) }, menuContent = {
-                    SongOverflowMenuButton(song = s, source = SongMenuSource.Playlist(playlist.id, playlist.isAutoGenerated), userPlaylists = userPlaylists, playlistIdsContainingSong = playlistMembershipBySong[s.id].orEmpty(), isFavorite = s.id in favoriteSongIds, onPlayNext = { playbackViewModel.playNext(s) }, onAddToQueue = { playbackViewModel.addToQueue(s) }, onOpenAlbum = onAlbumClick, onOpenArtist = onArtistClick, onAddToPlaylist = { viewModel.addSongToPlaylist(it, s.id) }, onToggleFavorite = { viewModel.toggleSongFavorite(s.id) }, onDeleteSong = { viewModel.removeSongFromPlaylist(playlist.id, s.id) }, onViewQueue = onViewQueue)
-                })
+                )
             }
         }
-        
-        AnimatedDetailTopBar(
+
+        RegisterDetailHeader(
             title = if (playlist.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID) stringResource(R.string.liked_songs_title) else playlist.name,
             subtitle = ownerName.ifBlank { if (playlist.isAutoGenerated) stringResource(R.string.app_name) else stringResource(R.string.label_your_profile) },
-            backIconOnImage = backIconOnImage,
             scrollProgress = scrollProgressLambda,
-            headerHeightPx = headerHeightPx,
-            statusBarHeightPx = statusBarHeightPx,
-            titleColor = plNameColor,
             onBack = onBack,
-            onEdit = if (!playlist.isAutoGenerated) { { showEditSheet = true } } else null,
-            onMoreOptions = { showPlaylistOptions = true },
-            leadingSubtitle = {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(ownerImageUri ?: if (playlist.isAutoGenerated) R.drawable.logo_soundly else R.drawable.playlist_favicon)
-                        .crossfade(true)
-                        .allowHardware(true)
-                        .build(),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp).clip(CircleShape),
-                    contentScale = ContentScale.Crop
-                )
-            },
-            contentWidth = contentWidth,
-            isLandscape = false
+            options = headerOptions
         )
     }
 
-    if (showPlaylistOptions) {
-        com.soundly.ui.componentes.PlaylistOptionsSheet(
+    if (showTransferSheet) {
+        PlaylistTransferSheet(
             playlist = playlist,
-            songs = songs,
-            artUri = accentUri,
             userPlaylists = userPlaylists,
-            onDismissRequest = { showPlaylistOptions = false },
-            onPlayNext = { playbackViewModel.playNext(songs) },
-            onAddToQueue = { playbackViewModel.addToQueue(songs) },
+            onDismissRequest = { showTransferSheet = false },
             onTransferToPlaylist = { targetId ->
-                viewModel.addSongsToPlaylist(targetId, songs.map { it.id })
-            },
+                viewModel.addSongsToPlaylist(targetId, displaySongs.map { it.id })
+            }
+        )
+    }
+
+    if (showExportSheet) {
+        PlaylistExportSheet(
+            onDismissRequest = { showExportSheet = false },
             onExportClick = { format ->
                 selectedFormat = format
                 exportLauncher.launch("${playlist.name}.${format}")
-            },
-            onSaveAsPlaylist = {
-                scope.launch {
-                    viewModel.createPlaylistWithSongs(
-                        name = playlist.name,
-                        artworkSourceUri = accentUri,
-                        songIds = songs.map { it.id }
-                    )
-                }
             }
         )
     }
 
-    com.soundly.feature.biblioteca.CreatePlaylistBottomSheet(
-        visible = showEditSheet,
-        onDismiss = { showEditSheet = false },
-        onCreatePlaylist = { _, _ -> Result.success("") },
-        initialPlaylistId = playlist.id,
-        initialName = playlist.name,
-        initialArtworkUri = playlist.artworkUri,
-        onUpdatePlaylist = { id, name, uri ->
-            viewModel.updatePlaylist(id, name, uri)
-        }
-    )
+    if (showEditSheet) {
+        CreatePlaylistBottomSheet(
+            visible = true,
+            onDismiss = { showEditSheet = false },
+            onCreatePlaylist = { _, _ -> Result.success("") },
+            initialPlaylistId = playlist.id,
+            initialName = playlist.name,
+            initialArtworkUri = playlist.artworkUri,
+            onUpdatePlaylist = { id, name, uri ->
+                viewModel.updatePlaylist(id, name, uri)
+                Result.success(Unit)
+            }
+        )
+    }
+
+    if (showDeletePlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingPlaylist) showDeletePlaylistDialog = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.dialog_delete_playlist_title),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.dialog_delete_playlist_message, playlist.name),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                FilledTonalButton(
+                    enabled = !isDeletingPlaylist,
+                    onClick = {
+                        isDeletingPlaylist = true
+                        viewModel.deletePlaylist(playlist.id) { deleted ->
+                            isDeletingPlaylist = false
+                            showDeletePlaylistDialog = false
+                            if (deleted) {
+                                onBack()
+                            } else {
+                                Toast.makeText(context, R.string.playlist_delete_error, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                ) {
+                    Text(stringResource(R.string.button_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingPlaylist,
+                    onClick = { showDeletePlaylistDialog = false }
+                ) {
+                    Text(stringResource(R.string.button_cancel))
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp)
+        )
+    }
 }

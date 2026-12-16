@@ -1,6 +1,8 @@
 package com.soundly.ui.componentes.listas
 
 import android.net.Uri
+import com.soundly.feature.library.components.*
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -28,31 +30,42 @@ import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.soundly.R
 import com.soundly.data.model.Album
 import com.soundly.data.model.Artist
+import com.soundly.ui.componentes.rememberCargaPainter
 
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.toShape
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.soundly.ui.navigation.CircleCornerRadius
+import com.soundly.ui.navigation.containerTransformSource
+import com.soundly.ui.navigation.markContainerTransformTap
+import com.soundly.ui.navigation.recordContainerCacheKey
+import com.soundly.ui.navigation.recordCoverModelCacheKey
+import com.soundly.ui.navigation.rememberScopedContainerKey
+import com.soundly.ui.navigation.rememberStableCoverRequest
 
 /**
  * Representa una canción con opción de carátula real o drawable temporal.
  */
+@Immutable
 data class Cancion(
     val caratulaUri: Uri? = null, // Carátula real de MediaStore
     val caratulaRes: Int? = null, // Drawable temporal si no hay URI
@@ -60,22 +73,82 @@ data class Cancion(
     val artista: String
 )
 
+private val SongThumbShape = RoundedCornerShape(18.dp)
+private val AlbumCardShape = RoundedCornerShape(28.dp)
+private val ArtistListRowShape = RoundedCornerShape(24.dp)
+private val MiniCapsuleShape = RoundedCornerShape(50)
+
+@Volatile
+private var cachedCookie6Shape: androidx.compose.ui.graphics.Shape? = null
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun rememberCookie6Shape(): androidx.compose.ui.graphics.Shape {
+    cachedCookie6Shape?.let { return it }
+    val shape = MaterialShapes.Cookie6Sided.toShape()
+    cachedCookie6Shape = shape
+    return shape
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ItemCancion(
     cancion: Cancion,
     onClick: () -> Unit = {},
-    onLongClick: () -> Unit = {},
-    onMenuClick: () -> Unit = {},
+    onLongClick: (() -> Unit)? = null,
+    onMenuClick: (() -> Unit)? = null,
     menuContent: @Composable (() -> Unit)? = null,
-    index: Int? = null
+    index: Int? = null,
+    actionItem: Any = cancion,
+    onMenuAt: ((Rect?) -> Unit)? = null,
 ) {
+    val trigger = remember(cancion) { SongMenuTrigger(MediaPreviewBacking.Surface(20.dp)) }
+    val actions = LocalMediaActions.current
+    val prepareProfile = LocalMediaActionPreparation.current
+    val haptic = LocalHapticFeedback.current
+    val openActions: () -> Unit = remember(
+        trigger,
+        prepareProfile,
+        onLongClick,
+        onMenuClick,
+        onMenuAt,
+        actions,
+        actionItem,
+        onClick
+    ) {
+        {
+            val customOpen = trigger.open
+            if (customOpen != null) {
+                customOpen()
+            } else {
+                trigger.anchor.captureAndLaunch { origin ->
+                    prepareProfile {
+                        val callback = onLongClick ?: onMenuClick
+                        when {
+                            onMenuAt != null -> onMenuAt(origin)
+                            callback != null -> callback()
+                            else -> actions?.invoke(MediaActionRequest(actionItem, origin, onClick))
+                        }
+                    }
+                }
+            }
+            Unit
+        }
+    }
+    val onLongClickAction = remember(haptic, openActions) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            openActions()
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(trigger.anchor.modifier)
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = onLongClickAction,
             )
             .padding(vertical = 8.dp, horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -97,23 +170,22 @@ fun ItemCancion(
         // -----------------------------
         // Imagen de la canción
         // -----------------------------
-        val context = LocalContext.current
-        val imageRequest = remember(cancion.caratulaUri) {
-            ImageRequest.Builder(context)
-                .data(cancion.caratulaUri)
-                .crossfade(true)
-                .allowHardware(true)
-                .size(160)
-                .build()
-        }
+        val coverModel: Any = cancion.caratulaUri ?: R.drawable.carga
+        val imageRequest = rememberStableCoverRequest(
+            model = coverModel,
+            targetSizePx = 160
+        )
+        val hasCache = imageRequest.placeholderMemoryCacheKey != null
+        val placeholderPainter = rememberCargaPainter()
         AsyncImage(
             model = imageRequest,
-            placeholder = painterResource(id = R.drawable.carga),
-            error = painterResource(id = R.drawable.carga),
+            placeholder = if (hasCache) null else placeholderPainter,
+            error = placeholderPainter,
             contentDescription = stringResource(R.string.cd_song_artwork),
+            onSuccess = { recordCoverModelCacheKey(coverModel, it.result.memoryCacheKey) },
             modifier = Modifier
                 .size(60.dp)
-                .clip(RoundedCornerShape(18.dp)),
+                .clip(SongThumbShape),
             contentScale = ContentScale.Crop
         )
 
@@ -144,9 +216,9 @@ fun ItemCancion(
         // Menú lateral
         // -----------------------------
         if (menuContent != null) {
-            menuContent()
+            CompositionLocalProvider(LocalSongMenuTrigger provides trigger) { menuContent() }
         } else {
-            IconButton(onClick = { onMenuClick() }) {
+            IconButton(onClick = openActions) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -161,31 +233,51 @@ fun ItemCancion(
 fun ItemAlbum(
     album: Album,
     caratulaUri: Uri,
+    transitionKey: String? = null,
+    actionItem: Any = album.copy(artworkUri = caratulaUri),
     onClick: () -> Unit
 ) {
+    val resolvedKey = rememberScopedContainerKey(
+        explicitKey = transitionKey,
+        defaultEntityKey = "album-${album.id}-${album.name.hashCode()}",
+    )
+    val onAlbumClick = remember(resolvedKey, caratulaUri, onClick) {
+        {
+            markContainerTransformTap(resolvedKey, caratulaUri)
+            onClick()
+        }
+    }
     Column(
         modifier = Modifier
-            .clickable { onClick() }
+            .mediaItemClickable(actionItem, onClick = onAlbumClick)
             .padding(8.dp)
     ) {
-        val context = LocalContext.current
-        val imageRequest = remember(caratulaUri) {
-            ImageRequest.Builder(context)
-                .data(caratulaUri)
-                .crossfade(true)
-                .allowHardware(true)
-                .size(300)
-                .build()
-        }
+        val imageRequest = rememberStableCoverRequest(
+            model = caratulaUri,
+            containerKey = resolvedKey,
+            targetSizePx = 300
+        )
+        val hasCache = imageRequest.placeholderMemoryCacheKey != null
+        val fallbackPainter = rememberCargaPainter()
         AsyncImage(
             model = imageRequest,
-            placeholder = painterResource(id = R.drawable.carga),
-            error = painterResource(id = R.drawable.carga),
+            placeholder = if (hasCache) null else fallbackPainter,
+            error = fallbackPainter,
             contentDescription = stringResource(R.string.cd_album_artwork),
+            onSuccess = {
+                val key = it.result.memoryCacheKey
+                recordContainerCacheKey(resolvedKey, key)
+                recordCoverModelCacheKey(caratulaUri, key)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f) // <- Fuerza cuadrado
-                .clip(RoundedCornerShape(28.dp)),
+                .containerTransformSource(
+                    key = resolvedKey,
+                    cornerRadius = 28.dp,
+                    coverModel = caratulaUri,
+                )
+                .clip(AlbumCardShape),
             contentScale = ContentScale.Crop
         )
         Spacer(modifier = Modifier.height(4.dp))
@@ -230,32 +322,53 @@ fun ItemAlbum(
 fun ItemArtista(
     artist: Artist,
     caratulaUri: Uri?,
+    transitionKey: String? = null,
+    actionItem: Any = artist.copy(artworkUri = caratulaUri),
     onClick: () -> Unit
 ) {
+    val resolvedKey = rememberScopedContainerKey(
+        explicitKey = transitionKey,
+        defaultEntityKey = "artist-${artist.id}-${artist.name.hashCode()}",
+    )
+    val onArtistClick = remember(resolvedKey, caratulaUri, onClick) {
+        {
+            markContainerTransformTap(resolvedKey, caratulaUri)
+            onClick()
+        }
+    }
     Column(
         modifier = Modifier
-            .clickable { onClick() }
+            .mediaItemClickable(actionItem, onClick = onArtistClick)
             .padding(4.dp)
     ) {
-        val context = LocalContext.current
-        val imageRequest = remember(caratulaUri) {
-            ImageRequest.Builder(context)
-                .data(caratulaUri)
-                .crossfade(true)
-                .allowHardware(true)
-                .size(300)
-                .build()
-        }
+        val coverModel: Any = caratulaUri ?: R.drawable.carga
+        val imageRequest = rememberStableCoverRequest(
+            model = coverModel,
+            containerKey = resolvedKey,
+            targetSizePx = 300
+        )
+        val hasCache = imageRequest.placeholderMemoryCacheKey != null
+        val fallbackPainter = rememberCargaPainter()
 
         AsyncImage(
             model = imageRequest,
-            placeholder = painterResource(id = R.drawable.carga),
-            error = painterResource(id = R.drawable.carga),
+            placeholder = if (hasCache) null else fallbackPainter,
+            error = fallbackPainter,
             contentDescription = stringResource(R.string.cd_artist_image),
+            onSuccess = {
+                val key = it.result.memoryCacheKey
+                recordContainerCacheKey(resolvedKey, key)
+                recordCoverModelCacheKey(coverModel, key)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(MaterialShapes.Cookie6Sided.toShape()), // 👈 FIX
+                .containerTransformSource(
+                    key = resolvedKey,
+                    cornerRadius = CircleCornerRadius,
+                    coverModel = caratulaUri,
+                )
+                .clip(rememberCookie6Shape()),
             contentScale = ContentScale.Crop
         )
 
@@ -299,33 +412,56 @@ fun ItemArtista(
 fun ItemArtistaList(
     artist: Artist,
     caratulaUri: Uri?,
+    transitionKey: String? = null,
+    actionItem: Any = artist.copy(artworkUri = caratulaUri),
     onClick: () -> Unit
 ) {
+    val resolvedKey = rememberScopedContainerKey(
+        explicitKey = transitionKey,
+        defaultEntityKey = "artist-list-${artist.id}-${artist.name.hashCode()}",
+    )
+    val onArtistListClick = remember(resolvedKey, caratulaUri, onClick) {
+        {
+            markContainerTransformTap(resolvedKey, caratulaUri)
+            onClick()
+        }
+    }
+    val artistRowAnchor = remember { MediaMenuAnchor(MediaPreviewBacking.Surface(24.dp)) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .clickable { onClick() }
+            .then(artistRowAnchor.modifier)
+            .clip(ArtistListRowShape)
+            .mediaItemClickable(actionItem, anchor = artistRowAnchor, onClick = onArtistListClick)
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val context = LocalContext.current
-        val imageRequest = remember(caratulaUri) {
-            ImageRequest.Builder(context)
-                .data(caratulaUri)
-                .crossfade(true)
-                .allowHardware(true)
-                .size(160)
-                .build()
-        }
+        val coverModel: Any = caratulaUri ?: R.drawable.carga
+        val imageRequest = rememberStableCoverRequest(
+            model = coverModel,
+            containerKey = resolvedKey,
+            targetSizePx = 160
+        )
+        val hasCache = imageRequest.placeholderMemoryCacheKey != null
+        val fallbackPainter = rememberCargaPainter()
         AsyncImage(
             model = imageRequest,
-            placeholder = painterResource(id = R.drawable.carga),
-            error = painterResource(id = R.drawable.carga),
+            placeholder = if (hasCache) null else fallbackPainter,
+            error = fallbackPainter,
             contentDescription = stringResource(R.string.cd_artist_image),
+            onSuccess = {
+                val key = it.result.memoryCacheKey
+                recordContainerCacheKey(resolvedKey, key)
+                recordCoverModelCacheKey(coverModel, key)
+            },
             modifier = Modifier
                 .size(68.dp)
-                .clip(MaterialShapes.Cookie6Sided.toShape()),
+                .containerTransformSource(
+                    key = resolvedKey,
+                    cornerRadius = CircleCornerRadius,
+                    coverModel = caratulaUri,
+                )
+                .clip(rememberCookie6Shape()),
             contentScale = ContentScale.Crop
         )
 
@@ -363,27 +499,56 @@ fun ItemArtistaList(
 @Composable
 fun ItemPlaylist(
     playlist: com.soundly.data.model.Playlist,
+    transitionKey: String? = null,
     onClick: () -> Unit
 ) {
+    val resolvedKey = rememberScopedContainerKey(
+        explicitKey = transitionKey,
+        defaultEntityKey = "playlist-${playlist.id}-${playlist.name.hashCode()}",
+    )
+    val onPlaylistClick = remember(resolvedKey, playlist.artworkUri, onClick) {
+        {
+            markContainerTransformTap(resolvedKey, playlist.artworkUri)
+            onClick()
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .mediaItemClickable(
+                playlist,
+                onClick = onPlaylistClick,
+                previewBacking = MediaPreviewBacking.Surface(18.dp),
+            )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val coverModel: Any = playlist.artworkUri ?: R.drawable.carga
+        val imageRequest = rememberStableCoverRequest(
+            model = coverModel,
+            containerKey = resolvedKey,
+            targetSizePx = 200
+        )
+        val hasCache = imageRequest.placeholderMemoryCacheKey != null
+        val fallbackPainter = rememberCargaPainter()
         AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(playlist.artworkUri)
-                .crossfade(true)
-                .allowHardware(true)
-                .build(),
-            placeholder = painterResource(id = R.drawable.carga),
-            error = painterResource(id = R.drawable.carga),
+            model = imageRequest,
+            placeholder = if (hasCache) null else fallbackPainter,
+            error = fallbackPainter,
             contentDescription = null,
+            onSuccess = {
+                val key = it.result.memoryCacheKey
+                recordContainerCacheKey(resolvedKey, key)
+                recordCoverModelCacheKey(coverModel, key)
+            },
             modifier = Modifier
                 .size(60.dp)
-                .clip(RoundedCornerShape(18.dp)),
+                .containerTransformSource(
+                    key = resolvedKey,
+                    cornerRadius = 18.dp,
+                    coverModel = playlist.artworkUri,
+                )
+                .clip(SongThumbShape),
             contentScale = ContentScale.Crop
         )
 
@@ -419,7 +584,7 @@ fun MiniCapsule(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(MiniCapsuleShape)
             .background(
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
             )
@@ -442,17 +607,48 @@ fun MiniCapsule(
     }
 }
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun ItemCancionAlbum(
     cancion: Cancion,
     trackNumber: Int? = null, // ← número opcional
     onClick: () -> Unit = {},
-    onMenuClick: () -> Unit = {},
+    onMenuClick: (() -> Unit)? = null,
     menuContent: @Composable (() -> Unit)? = null
 ) {
+    val trigger = remember(cancion) { SongMenuTrigger(MediaPreviewBacking.Surface(20.dp)) }
+    val actions = LocalMediaActions.current
+    val prepareProfile = LocalMediaActionPreparation.current
+    val haptic = LocalHapticFeedback.current
+    val openActions: () -> Unit = remember(trigger, prepareProfile, onMenuClick, actions, cancion, onClick) {
+        {
+            val customOpen = trigger.open
+            if (customOpen != null) {
+                customOpen()
+            } else {
+                trigger.anchor.captureAndLaunch { origin ->
+                    prepareProfile {
+                        if (onMenuClick != null) onMenuClick() else actions?.invoke(MediaActionRequest(cancion, origin, onClick))
+                    }
+                }
+            }
+            Unit
+        }
+    }
+    val onLongClickAction = remember(haptic, openActions) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            openActions()
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .then(trigger.anchor.modifier)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClickAction,
+            )
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -475,23 +671,22 @@ fun ItemCancionAlbum(
         // -----------------------------
         // Imagen de la canción
         // -----------------------------
-        val context = LocalContext.current
-        val imageRequest = remember(cancion.caratulaUri) {
-            ImageRequest.Builder(context)
-                .data(cancion.caratulaUri)
-                .crossfade(true)
-                .allowHardware(true)
-                .size(160)
-                .build()
-        }
+        val coverModel: Any = cancion.caratulaUri ?: R.drawable.carga
+        val imageRequest = rememberStableCoverRequest(
+            model = coverModel,
+            targetSizePx = 160
+        )
+        val hasCache = imageRequest.placeholderMemoryCacheKey != null
+        val placeholderPainter = rememberCargaPainter()
         AsyncImage(
             model = imageRequest,
-            placeholder = painterResource(id = R.drawable.carga),
-            error = painterResource(id = R.drawable.carga),
+            placeholder = if (hasCache) null else placeholderPainter,
+            error = placeholderPainter,
             contentDescription = stringResource(R.string.cd_song_artwork),
+            onSuccess = { recordCoverModelCacheKey(coverModel, it.result.memoryCacheKey) },
             modifier = Modifier
                 .size(60.dp)
-                .clip(RoundedCornerShape(18.dp)),
+                .clip(SongThumbShape),
             contentScale = ContentScale.Crop
         )
 
@@ -522,9 +717,9 @@ fun ItemCancionAlbum(
         // Menú lateral
         // -----------------------------
         if (menuContent != null) {
-            menuContent()
+            CompositionLocalProvider(LocalSongMenuTrigger provides trigger) { menuContent() }
         } else {
-            IconButton(onClick = { onMenuClick() }) {
+            IconButton(onClick = openActions) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -534,4 +729,3 @@ fun ItemCancionAlbum(
         }
     }
 }
-

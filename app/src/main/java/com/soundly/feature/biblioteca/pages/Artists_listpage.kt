@@ -1,5 +1,6 @@
 package com.soundly.feature.biblioteca.pages
 
+import androidx.compose.ui.geometry.Rect
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,14 +10,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,71 +49,127 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.soundly.R
 import com.soundly.data.model.Artist
+import com.soundly.feature.biblioteca.ShimmerBibliotecaListRows
+import com.soundly.feature.home.ShimmerItemOverlay
 import com.soundly.player.ArtistUiState
+import com.soundly.ui.componentes.MochiRefreshLazyColumn
+import com.soundly.ui.componentes.SoundlyStaggeredReveal
 import com.soundly.ui.componentes.listas.ItemBibliotecaArtistList
+import com.soundly.ui.componentes.rememberSoundlyRevealTracker
+import com.soundly.ui.componentes.soundlyAnimateItem
+import com.soundly.ui.navigation.WithContainerSection
+
+private val ArtistBioCardShape = RoundedCornerShape(24.dp)
 
 @Composable
 fun ArtistsListPage(
     artists: List<Artist>,
     artistArtProvider: (Long) -> Uri?,
     onArtistClick: (Long) -> Unit,
-    onArtistLongClick: (Artist) -> Unit = {},
+    onArtistLongClick: (Artist, Rect?) -> Unit = { _, _ -> },
     pinnedArtists: Set<String> = emptySet(),
-    featuredArtistInfo: ArtistUiState = ArtistUiState()
+    featuredArtistInfo: ArtistUiState = ArtistUiState(),
+    isLoading: Boolean = false,
+    onRefresh: (suspend () -> Unit)? = null,
+    headerContent: @Composable () -> Unit = {}
 ) {
     val navStackHeight = com.soundly.ui.componentes.LocalNavStackHeight.current
-    if (artists.isEmpty()) {
-        BibliotecaEmptyState(
-            title = stringResource(R.string.artists_empty_title),
-            message = stringResource(R.string.artists_empty_message)
-        )
-        return
+    val pinnedArtistLongs = remember(pinnedArtists) {
+        pinnedArtists.mapNotNullTo(HashSet(pinnedArtists.size)) { it.toLongOrNull() }
     }
+    val revealTracker = rememberSoundlyRevealTracker("bib_artists_ready_${artists.isNotEmpty()}")
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(bottom = navStackHeight + 16.dp)
-    ) {
-        items(artists, key = { it.id }) { artist ->
-            ItemBibliotecaArtistList(
-                artist = artist,
-                caratulaUri = artistArtProvider(artist.id),
-                onClick = { onArtistClick(artist.id) },
-                onLongClick = { onArtistLongClick(artist) },
-                isPinned = artist.id.toString() in pinnedArtists
-            )
-        }
+    WithContainerSection("bib_artists_tab") {
+        MochiRefreshLazyColumn(
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = navStackHeight + 24.dp),
+            indicatorModifier = Modifier
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 8.dp),
+        ) {
+            item(key = "header_content", contentType = "header") {
+                headerContent()
+            }
 
-        if (featuredArtistInfo.name.isNotBlank() && !featuredArtistInfo.isLoading) {
-            item {
-                Spacer(Modifier.height(32.dp))
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                )
-                Spacer(Modifier.height(24.dp))
-                
-                FullArtistBioView(info = featuredArtistInfo)
-                
-                Spacer(Modifier.height(48.dp))
+            if (isLoading && artists.isEmpty()) {
+                item(key = "artists_shimmer", contentType = "shimmer") {
+                    ShimmerBibliotecaListRows(
+                        count = 6,
+                        circularThumb = true,
+                        modifier = soundlyAnimateItem()
+                    )
+                }
+            } else if (artists.isEmpty()) {
+                item(key = "empty_state", contentType = "empty") {
+                    Box(modifier = soundlyAnimateItem()) {
+                        BibliotecaInlineEmptyState(
+                            title = stringResource(R.string.artists_empty_title),
+                            message = stringResource(R.string.artists_empty_message)
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(artists, key = { _, it -> it.id }, contentType = { _, _ -> "artist" }) { index, artist ->
+                    SoundlyStaggeredReveal(
+                        index = index,
+                        itemKey = "local_artist_${artist.id}",
+                        tracker = revealTracker,
+                        modifier = soundlyAnimateItem(),
+                    ) {
+                        ItemBibliotecaArtistList(
+                            artist = artist,
+                            caratulaUri = artistArtProvider(artist.id),
+                            onClick = { onArtistClick(artist.id) },
+                            onLongClick = { origin -> onArtistLongClick(artist, origin) },
+                            isPinned = artist.id in pinnedArtistLongs
+                        )
+                    }
+                }
+            }
+
+            if (featuredArtistInfo.name.isNotBlank() && !featuredArtistInfo.isLoading) {
+                item(key = "featured_artist_bio", contentType = "artist_bio") {
+                    Spacer(Modifier.height(32.dp))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    
+                    FullArtistBioView(info = featuredArtistInfo)
+                    
+                    Spacer(Modifier.height(48.dp))
+                }
             }
         }
     }
 }
 
 @Composable
-fun FullArtistBioView(info: ArtistUiState) {
+fun FullArtistBioView(
+    info: ArtistUiState,
+    fallbackImage: Any? = null
+) {
+    val context = LocalContext.current
     var isExpanded by remember { mutableStateOf(false) }
+    val imageModel = info.imageUrl.takeIf { it.isNotBlank() } ?: fallbackImage
+    val bioImageRequest = remember(context, imageModel) {
+        ImageRequest.Builder(context)
+            .data(imageModel)
+            .size(168)
+            .crossfade(true)
+            .allowHardware(true)
+            .build()
+    }
     
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(16.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(ArtistBioCardShape)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .padding(16.dp)
     ) {
@@ -118,6 +177,10 @@ fun FullArtistBioView(info: ArtistUiState) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
+            val hasBioCache = bioImageRequest.placeholderMemoryCacheKey != null
+            var isBioAvatarLoading by remember(bioImageRequest) {
+                mutableStateOf(!hasBioCache && imageModel != null)
+            }
             Box(
                 modifier = Modifier
                     .size(56.dp)
@@ -125,13 +188,17 @@ fun FullArtistBioView(info: ArtistUiState) {
                     .background(MaterialTheme.colorScheme.primaryContainer)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(info.imageUrl)
-                        .crossfade(true)
-                        .allowHardware(true)
-                        .build(),
+                    model = bioImageRequest,
                     contentDescription = info.name,
                     contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onLoading = { if (!hasBioCache && imageModel != null) isBioAvatarLoading = true },
+                    onError = { isBioAvatarLoading = false },
+                    onSuccess = { isBioAvatarLoading = false }
+                )
+                ShimmerItemOverlay(
+                    visible = isBioAvatarLoading,
+                    shape = CircleShape,
                     modifier = Modifier.fillMaxSize()
                 )
             }

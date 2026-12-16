@@ -1,627 +1,707 @@
 package com.soundly.feature.home
 
-import android.graphics.drawable.BitmapDrawable
-import android.net.Uri
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.ScrollableDefaults
-import com.soundly.ui.theme.LocalIsDarkTheme
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.carousel.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.*
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.soundly.R
+import com.soundly.cloud.CloudHomeItem
+import com.soundly.cloud.ResultType
+import com.soundly.cloud.Song as CloudSong
+import com.soundly.cloud.YouTubeProfile
 import com.soundly.data.model.Album
-import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
+import com.soundly.data.repository.HomeRecentsLayout
+import com.soundly.data.repository.HomeSectionStyle
 import com.soundly.data.repository.HomeSectionType
-import com.soundly.feature.library.LibraryViewModel
 import com.soundly.feature.biblioteca.CreatePlaylistBottomSheet
+import com.soundly.feature.library.LibraryViewModel
+import com.soundly.feature.library.components.LocalMediaActions
+import com.soundly.feature.library.components.MediaActionRequest
 import com.soundly.feature.library.components.SongMenuSource
 import com.soundly.feature.library.components.SongOverflowMenu
+import com.soundly.feature.search.SearchMode
 import com.soundly.player.PlaybackViewModel
-import com.soundly.ui.componentes.agslFrostedGlass
+import com.soundly.ui.componentes.CloudHomeCarouselSection
+import com.soundly.ui.componentes.CloudHomeSection
+import com.soundly.ui.componentes.CloudLibrarySection
+import com.soundly.ui.componentes.CloudMixedSection
+import com.soundly.ui.componentes.CloudTrendingCardSection
+import com.soundly.ui.componentes.HeaderMode
+import com.soundly.ui.componentes.LocalDetailHeaderHostActive
+import com.soundly.ui.componentes.LocalNavStackHeight
+import com.soundly.ui.componentes.MochiRefreshLazyColumn
+import com.soundly.ui.componentes.OptionPill
+import com.soundly.ui.componentes.SoundlyUserHeader
 import com.soundly.ui.componentes.edit.SongEditSheet
-import com.soundly.ui.componentes.listas.Cancion
-import com.soundly.ui.componentes.listas.HomeItemArtistaList
-import com.soundly.ui.componentes.listas.HomeItemCancion
-import com.soundly.ui.componentes.listas.HomeItemCreatePlaylist
-import com.soundly.ui.componentes.listas.ItemCancion
-import kotlinx.coroutines.launch
+import com.soundly.ui.componentes.isDirectPlayItem
+import com.soundly.ui.componentes.rememberCargaPainter
+import com.soundly.ui.componentes.soundlyAnimateItem
+import com.soundly.ui.navigation.LocalBackStackCoordinator
+import com.soundly.ui.navigation.WithContainerSection
+import com.soundly.ui.navigation.recordCoverModelCacheKey
+import com.soundly.ui.navigation.rememberStableCoverRequest
+import com.soundly.ui.theme.LocalIsDarkTheme
+import com.soundly.ui.theme.soundlyTopEdgeScrim
+import kotlinx.collections.immutable.ImmutableList
 
+/**
+ * Página principal del feed Home (modo nube y biblioteca local).
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HomePage(
-    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberLazyListState(),
     viewModel: HomeViewModel = hiltViewModel(),
     playbackViewModel: PlaybackViewModel = hiltViewModel(),
     libraryViewModel: LibraryViewModel = hiltViewModel(),
     onAlbumClick: (Long) -> Unit = {},
     onArtistClick: (Long) -> Unit = {},
+    onCloudAlbumClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onCloudArtistClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onCloudPlaylistClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onPlaylistClick: (String) -> Unit = {},
     onViewQueue: () -> Unit = {},
-    onSearchClick: (com.soundly.feature.search.SearchMode) -> Unit = {}
+    onMoodClick: (String, String, String) -> Unit = { _, _, _ -> },
+    onNewReleasesClick: () -> Unit = {},
+    onRankingsClick: () -> Unit = {},
+    onMoodsGenresClick: () -> Unit = {},
+    onPodcastsClick: () -> Unit = {},
+    onSearchClick: (SearchMode) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val carouselState = rememberCarouselState { uiState.discoverAlbums.size }
+    val hasTopPicksContent by viewModel.hasTopPicksContent.collectAsStateWithLifecycle()
+    val hostActive = LocalDetailHeaderHostActive.current
 
-    val userPlaylists by libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
-    val importState by libraryViewModel.importState.collectAsStateWithLifecycle()
-    val playlistMembership by libraryViewModel.playlistMembershipBySong.collectAsStateWithLifecycle()
-    val favoriteSongIds by libraryViewModel.favoriteSongIds.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onHomeVisible()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        viewModel.onHomeVisible()
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    val onAlbumClickStable = remember(onAlbumClick) { { id: Long -> onAlbumClick(id) } }
-    val onArtistClickStable = remember(onArtistClick) { { id: Long -> onArtistClick(id) } }
-    val onPlaylistClickStable = remember(onPlaylistClick) { { id: String -> onPlaylistClick(id) } }
-    val onViewQueueStable = remember(onViewQueue) { { onViewQueue() } }
+    val onAlbumClickStable = onAlbumClick
+    val onArtistClickStable = onArtistClick
+    val onCloudAlbumClickStable = onCloudAlbumClick
+    val onCloudArtistClickStable = onCloudArtistClick
+    val onCloudPlaylistClickStable = onCloudPlaylistClick
+    val onPlaylistClickStable = onPlaylistClick
+    val onMoodClickStable = onMoodClick
 
-    var menuSong by remember { mutableStateOf<Song?>(null) }
+    // Handler memoizado para items de la nube
+    val cloudItemClickHandler = remember(onCloudAlbumClickStable, onCloudArtistClickStable, onCloudPlaylistClickStable, viewModel, playbackViewModel) {
+        { item: CloudHomeItem ->
+            val isSong = item.isDirectPlayItem()
+            when {
+                isSong -> {
+                    val videoUrl = if (item.videoUrl.isNotEmpty()) item.videoUrl
+                    else "https://www.youtube.com/watch?v=${item.id}"
+                    val cloudSong = CloudSong(
+                        id = item.id,
+                        title = item.title,
+                        artist = item.subtitle,
+                        album = "",
+                        duration = "0:00",
+                        thumbnailUrl = item.thumbnailUrl,
+                        streamUrl = null,
+                        videoUrl = videoUrl
+                    )
+                    viewModel.playCloudSong(cloudSong, playbackViewModel)
+                }
+                item.type == ResultType.ALBUM || item.id.startsWith("MPREb_") || item.id.startsWith("OLAK5uy_") ->
+                    onCloudAlbumClickStable(item.id, item.title, item.subtitle, item.thumbnailUrl)
+                item.type == ResultType.ARTIST || item.id.startsWith("UC") ->
+                    onCloudArtistClickStable(item.id, item.title, item.thumbnailUrl, item.videoUrl)
+                else ->
+                    onCloudPlaylistClickStable(item.id, item.title, item.subtitle, item.thumbnailUrl)
+            }
+        }
+    }
+
+    var menuSong by remember { mutableStateOf<Pair<Song, Rect?>?>(null) }
     var showEditSheet by remember { mutableStateOf(false) }
     var songToEdit by remember { mutableStateOf<Song?>(null) }
     var showCreatePlaylistSheet by remember { mutableStateOf(false) }
-    
-    var overscrollOffsetValue by remember { mutableFloatStateOf(0f) }
 
-    val nestedScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: androidx.compose.ui.geometry.Offset,
-                available: androidx.compose.ui.geometry.Offset,
-                source: NestedScrollSource
-            ): androidx.compose.ui.geometry.Offset {
-                if (source == NestedScrollSource.UserInput && available.y != 0f) {
-                    overscrollOffsetValue = (overscrollOffsetValue + available.y * 0.4f).coerceIn(-150f, 150f)
-                    return androidx.compose.ui.geometry.Offset(0f, available.y)
-                }
-                return androidx.compose.ui.geometry.Offset.Zero
+    // "Recientes": usamos rememberUpdatedState para que onRecentsClick no se invalide cada vez que cambia uiState.recents.
+    val recentsQueue = remember(uiState.recents) { uiState.recents.mapNotNull { it.song } }
+    val latestRecentsQueue = rememberUpdatedState(recentsQueue)
+    val onRecentsClick = remember(cloudItemClickHandler, playbackViewModel) {
+        { item: HomeRecentItem ->
+            val song = item.song
+            if (song != null) {
+                playbackViewModel.play(song, latestRecentsQueue.value)
+            } else {
+                item.cloudItem?.let { cloudItemClickHandler(it) }
             }
+            Unit
+        }
+    }
+    val globalMediaActions = LocalMediaActions.current
+    val onRecentsLongClick = remember(globalMediaActions, onRecentsClick) {
+        { item: HomeRecentItem, origin: Rect? ->
+            when {
+                item.song != null -> menuSong = item.song to origin
+                item.cloudItem != null -> globalMediaActions?.invoke(
+                    MediaActionRequest(item.cloudItem, origin) { onRecentsClick(item) }
+                )
+            }
+            Unit
+        }
+    }
 
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (overscrollOffsetValue != 0f) {
-                    androidx.compose.animation.core.Animatable(overscrollOffsetValue).animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessLow
+    val recentsBelowCloudFeed =
+        uiState.isCloudEnabled &&
+            uiState.isGuestMode &&
+            !uiState.isOrderCustomized &&
+            uiState.cloudSectionsWithType.isNotEmpty() &&
+            HomeSectionType.RECENTS in uiState.sectionsOrder &&
+            HomeSectionType.CLOUD_RECOMMENDATIONS in uiState.sectionsOrder
+
+    val onSetRecentsLayout = remember(viewModel) { { layout: HomeRecentsLayout -> viewModel.setRecentsLayout(layout) } }
+    val onFetchArtistSongs = remember(viewModel) {
+        suspend { id: String, name: String, thumb: String -> viewModel.getArtistTopSongs(id, name, thumb) }
+    }
+    val onPlayCloudSongs = remember(viewModel, playbackViewModel) {
+        { songs: List<CloudSong>, shuffle: Boolean ->
+            viewModel.playCloudSongs(songs, playbackViewModel, shuffle)
+        }
+    }
+    val onCreatePlaylist = remember { { showCreatePlaylistSheet = true } }
+    val onSongMenuAt = remember { { song: Song, origin: Rect? -> menuSong = song to origin } }
+    val onTopPickClick = remember(viewModel, playbackViewModel, onCloudAlbumClickStable, onCloudPlaylistClickStable) {
+        { pick: TopPick, displayTitle: String ->
+            viewModel.onTopPickClick(
+                pick = pick,
+                displayTitle = displayTitle,
+                playbackViewModel = playbackViewModel,
+                onOpenAlbum = onCloudAlbumClickStable,
+                onOpenPlaylist = onCloudPlaylistClickStable,
+            )
+        }
+    }
+    val onPlayAlbum = remember(viewModel, playbackViewModel, onAlbumClickStable) {
+        { album: Album ->
+            val albumSongs = viewModel.getAlbumSongs(album.id)
+            if (albumSongs.isNotEmpty()) {
+                playbackViewModel.play(albumSongs.first(), albumSongs)
+            }
+            onAlbumClickStable(album.id)
+        }
+    }
+    val onRecapClick = remember(onPlaylistClickStable) {
+        { onPlaylistClickStable(com.soundly.data.repository.MusicRepository.TOP_MONTH_RECAP_ID) }
+    }
+
+    val recentsSection: @Composable (HomeSectionStyle) -> Unit = remember(
+        uiState.recents,
+        uiState.showSubtitles,
+        uiState.isCloudEnabled,
+        onRecentsClick,
+        onRecentsLongClick,
+        onSetRecentsLayout,
+        viewModel,
+        playbackViewModel,
+    ) {
+        { style ->
+            HomeRecentsSection(
+                items = uiState.recents,
+                title = stringResource(HomeSectionType.RECENTS.titleRes),
+                subtitle = if (uiState.showSubtitles) {
+                    stringResource(R.string.home_section_recents_desc)
+                } else {
+                    null
+                },
+                layoutFlow = viewModel.recentsLayout,
+                onSetLayout = onSetRecentsLayout,
+                nowPlayingKeyFlow = playbackViewModel.nowPlayingKey,
+                onClick = onRecentsClick,
+                onLongClick = onRecentsLongClick,
+                sectionStyle = style,
+                isCloudShowcase = uiState.isCloudEnabled,
+            )
+        }
+    }
+
+    val cloudSectionContent: @Composable (CloudSectionDisplay, HomeSectionStyle) -> Unit = remember(
+        cloudItemClickHandler,
+        viewModel,
+        onCloudArtistClickStable,
+        onPlaylistClickStable,
+        onMoodClickStable,
+        onFetchArtistSongs,
+        onPlayCloudSongs,
+        onCreatePlaylist,
+        uiState.useLegacyAlbumDesigns,
+        uiState.homeParams,
+        uiState.userPlaylists,
+    ) {
+        { sectionDisplay, sectionStyle ->
+            val isStyledShelf = sectionStyle == HomeSectionStyle.CAROUSEL ||
+                sectionStyle == HomeSectionStyle.LIST ||
+                sectionStyle == HomeSectionStyle.GRID
+            if (sectionDisplay.section.isMyPlaylistsShelf()) {
+                CloudLibrarySection(
+                    section = sectionDisplay.section,
+                    viewModel = viewModel,
+                    onItemClick = cloudItemClickHandler,
+                    onPlaySongs = onPlayCloudSongs,
+                    homePlaylists = uiState.userPlaylists,
+                    renderPlaylistShelf = if (isStyledShelf) {
+                        { section -> StyledCloudShelfSection(section, sectionStyle, cloudItemClickHandler) }
+                    } else null,
+                )
+            } else if (isStyledShelf) {
+                StyledCloudShelfSection(sectionDisplay.section, sectionStyle, cloudItemClickHandler)
+            } else {
+                val effectiveLegacy = if (sectionStyle == HomeSectionStyle.CARDS) false else uiState.useLegacyAlbumDesigns
+                when (sectionDisplay.displayType) {
+                    CloudSectionDisplayType.TRENDING -> CloudTrendingCardSection(
+                        section = sectionDisplay.section,
+                        onItemClick = cloudItemClickHandler
+                    )
+                    CloudSectionDisplayType.QUICK_PICKS -> CloudHomeCarouselSection(
+                        section = sectionDisplay.section,
+                        viewModel = viewModel,
+                        onItemClick = cloudItemClickHandler
+                    )
+                    CloudSectionDisplayType.MIXED -> CloudMixedSection(
+                        section = sectionDisplay.section,
+                        viewModel = viewModel,
+                        onItemClick = cloudItemClickHandler,
+                        onSongClick = cloudItemClickHandler,
+                        onArtistClick = onCloudArtistClickStable,
+                        onFetchArtistSongs = onFetchArtistSongs,
+                        onPlayArtistSongs = onPlayCloudSongs,
+                        userPlaylists = uiState.userPlaylists,
+                        onPlaylistClick = onPlaylistClickStable,
+                        onCreatePlaylist = onCreatePlaylist,
+                        useLegacyAlbumDesigns = effectiveLegacy,
+                        showUserPlaylists = uiState.homeParams != null,
+                    )
+                    CloudSectionDisplayType.STANDARD -> CloudHomeSection(
+                        section = sectionDisplay.section,
+                        viewModel = viewModel,
+                        onItemClick = cloudItemClickHandler,
+                        onMoodClick = onMoodClickStable,
+                        onSongClick = cloudItemClickHandler,
+                        onArtistClick = onCloudArtistClickStable,
+                        onPlaySongs = onPlayCloudSongs,
+                        useLegacyAlbumDesigns = effectiveLegacy
+                    )
+                }
+            }
+        }
+    }
+
+    val shimmerClockActive = uiState.isLoading || uiState.isCloudLoading || uiState.isInfiniteLoading
+    val shimmerHostVisible = hostActive && !LocalBackStackCoordinator.current.isOverlayActive
+    val isDark = LocalIsDarkTheme.current
+
+    val onRefreshHome: suspend () -> Unit = remember(viewModel) {
+        { viewModel.refresh() }
+    }
+    val isHomeScrolled by remember(listState) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        }
+    }
+    val topEdgeAlpha by animateFloatAsState(
+        targetValue = if (isHomeScrolled) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "home_top_scrim_alpha",
+    )
+
+    ProvideSharedShimmerClock(active = shimmerClockActive, hostVisible = shimmerHostVisible) {
+        MochiRefreshLazyColumn(
+            onRefresh = onRefreshHome,
+            listState = listState,
+            modifier = Modifier.fillMaxSize().testTag("home_page_list"),
+            contentPadding = PaddingValues(top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+            scrollEdgeBlurTop = 88.dp,
+            scrollEdgeBlurAlpha = { topEdgeAlpha },
+            indicatorModifier = Modifier
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 8.dp),
+            overlayContent = {
+                HomeTopScrollScrim(
+                    visible = isHomeScrolled || topEdgeAlpha > 0.001f,
+                    alpha = { topEdgeAlpha },
+                    isDark = isDark,
+                )
+            }
+        ) {
+            item(
+                key = "home_user_header",
+                contentType = "home_user_header"
+            ) {
+                Crossfade(
+                    targetState = uiState.isLoading,
+                    animationSpec = tween(durationMillis = 300),
+                    label = "home_user_header_fade"
+                ) { loading ->
+                    if (loading) {
+                        ShimmerUserHeader(
+                            modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
                         )
-                    ) {
-                        overscrollOffsetValue = value
+                    } else {
+                        val headerStyle = MaterialTheme.typography.headlineMedium
+                        val scaledHeaderStyle = remember(headerStyle) {
+                            val scale = 1.1f
+                            val fontSize = headerStyle.fontSize
+                            val lineHeight = headerStyle.lineHeight
+                            headerStyle.copy(
+                                fontSize = if (fontSize.isSpecified) fontSize * scale else fontSize,
+                                lineHeight = if (lineHeight.isSpecified) lineHeight * scale else lineHeight,
+                            )
+                        }
+                        SoundlyUserHeader(
+                            mode = HeaderMode.HOME,
+                            useStatusBarsPadding = true,
+                            horizontalPadding = 20.dp,
+                            titleStyle = scaledHeaderStyle,
+                            modifier = Modifier.padding(bottom = 15.dp)
+                        )
                     }
                 }
-                return Velocity.Zero
             }
-        }
-    }
 
-    val horizontalScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(
-                available: androidx.compose.ui.geometry.Offset,
-                source: NestedScrollSource
-            ): androidx.compose.ui.geometry.Offset {
-                return if (Math.abs(available.y) > Math.abs(available.x)) {
-                    androidx.compose.ui.geometry.Offset.Zero
-                } else {
-                    super.onPreScroll(available, source)
+            // Barra de vistas del Home
+            if (uiState.isCloudEnabled || !uiState.isLoading) {
+                item(
+                    key = "home_filter_chips",
+                    contentType = "home_filter_chips"
+                ) {
+                    Crossfade(
+                        targetState = uiState.isLoading,
+                        animationSpec = tween(durationMillis = 300),
+                        label = "home_filter_chips_fade"
+                    ) { loading ->
+                        if (loading) {
+                            ShimmerChipRow(modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                        } else {
+                            HomeFilterChipRow(
+                                chips = uiState.homeFilterChips,
+                                selectedParams = uiState.homeParams,
+                                onSelect = viewModel::setHomeParams
+                            )
+                        }
+                    }
                 }
             }
-        }
-    }
 
-    if (uiState.isLoading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            LoadingIndicator()
-        }
-    } else {
-        val isScrolledProvider = remember {
-            derivedStateOf {
-                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            if (uiState.isLoading && !uiState.isCloudEnabled) {
+                item(key = "local_shimmer_recents", contentType = "home_shimmer_recents") {
+                    ShimmerRecentsSection(modifier = soundlyAnimateItem())
+                }
+                item(key = "local_shimmer_playlists", contentType = "home_shimmer_playlists") {
+                    ShimmerPlaylistGridSection(modifier = soundlyAnimateItem())
+                }
+                item(key = "local_shimmer_albums", contentType = "home_shimmer_albums") {
+                    ShimmerAlbumCarouselSection(modifier = soundlyAnimateItem())
+                }
+                item(key = "local_shimmer_artists", contentType = "home_shimmer_artists") {
+                    ShimmerArtistCardsSection(modifier = soundlyAnimateItem())
+                }
             }
-        }
-        val navStackHeight = com.soundly.ui.componentes.LocalNavStackHeight.current
 
-        Box(modifier = Modifier
-            .fillMaxSize()
-            .nestedScroll(nestedScrollConnection)
-            .graphicsLayer { translationY = overscrollOffsetValue }
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().testTag("home_page_list"),
-                contentPadding = PaddingValues(
-                    top = 16.dp,
-                    bottom = navStackHeight + 70.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-                flingBehavior = ScrollableDefaults.flingBehavior()
-            ) {
-                items(
-                    items = uiState.sectionsOrder,
-                    key = { it.name },
-                    contentType = { it.name }
-                ) { sectionType ->
+            if (!uiState.isLoading) {
+                uiState.sectionsOrder.forEach { sectionType ->
+                    val sectionStyle = uiState.sectionStyles[sectionType] ?: HomeSectionStyle.DEFAULT
+
+                    if (recentsBelowCloudFeed && sectionType == HomeSectionType.RECENTS) {
+                        return@forEach
+                    }
+
                     when (sectionType) {
-                        HomeSectionType.DISCOVER_ALBUMS -> {
-                            if (uiState.discoverAlbums.isNotEmpty()) {
-                                Column {
-                                    HomeSectionTitle(stringResource(sectionType.titleRes))
-                                    if (uiState.showSubtitles) {
-                                        HomeSectionSubtitle(stringResource(R.string.home_section_discover_albums_desc))
-                                    } else {
-                                        Spacer(Modifier.height(12.dp))
-                                    }
-                                    Box(modifier = Modifier.fillMaxWidth().height(220.dp)) {
-                                        val carouselSpacing = 10.dp
-                                        val onPlayClick = remember {
-                                            { album: com.soundly.data.model.Album ->
-                                                val albumSongs = viewModel.getAlbumSongs(album.id)
-                                                if (albumSongs.isNotEmpty()) {
-                                                    playbackViewModel.play(albumSongs.first(), albumSongs)
-                                                }
-                                                onAlbumClickStable(album.id)
-                                            }
-                                        }
-
-                                        HorizontalMultiBrowseCarousel(
-                                            state = carouselState,
-                                            preferredItemWidth = 220.dp,
-                                            itemSpacing = carouselSpacing,
-                                            contentPadding = PaddingValues(
-                                                start = 24.dp,
-                                                end = 24.dp
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .nestedScroll(horizontalScrollConnection)
-                                        ) { index ->
-                                            val album = uiState.discoverAlbums[index]
-                                            val artUri = remember(album.id) { viewModel.getAlbumArtUri(album.id) }
-                                            HomeAlbumCarouselItem(
-                                                album = album,
-                                                artUri = artUri,
-                                                viewModel = viewModel,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .padding(horizontal = 2.dp)
-                                                    .clickable { onAlbumClickStable(album.id) },
-                                                onPlayClick = { onPlayClick(album) },
-                                                selectedIndex = carouselState.currentItem,
-                                                currentIndex = index
+                        HomeSectionType.USER_PLAYLISTS -> {
+                            if (uiState.isCloudEnabled) {
+                                val showCloudPlaylists = uiState.homeParams == null && uiState.userPlaylists.isNotEmpty()
+                                if (showCloudPlaylists) {
+                                    item(
+                                        key = "home_cloud_user_playlists",
+                                        contentType = "home_cloud_user_playlists"
+                                    ) {
+                                        Box(modifier = soundlyAnimateItem()) {
+                                            StyledUserPlaylistsSection(
+                                                playlists = uiState.userPlaylists,
+                                                style = sectionStyle,
+                                                showHeader = sectionStyle != HomeSectionStyle.DEFAULT && sectionStyle != HomeSectionStyle.GRID,
+                                                title = stringResource(sectionType.titleRes),
+                                                subtitle = if (uiState.showSubtitles) stringResource(R.string.home_section_user_playlists_desc) else null,
+                                                onPlaylistClick = onPlaylistClickStable,
+                                                onCreatePlaylist = onCreatePlaylist,
+                                                isCloud = true,
                                             )
                                         }
                                     }
-                                    Spacer(Modifier.height(24.dp))
+                                }
+                            } else if (uiState.userPlaylists.any { it.showOnHome } || uiState.userPlaylists.isEmpty()) {
+                                item(key = sectionType.name, contentType = sectionType.name) {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        StyledUserPlaylistsSection(
+                                            playlists = uiState.userPlaylists,
+                                            style = sectionStyle,
+                                            showHeader = true,
+                                            title = stringResource(sectionType.titleRes),
+                                            subtitle = if (uiState.showSubtitles) stringResource(R.string.home_section_user_playlists_desc) else null,
+                                            onPlaylistClick = onPlaylistClickStable,
+                                            onCreatePlaylist = onCreatePlaylist,
+                                            isCloud = false,
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        HomeSectionType.RECENTLY_PLAYED -> {
-                            if (uiState.recentlyPlayed.isNotEmpty()) {
-                                Column {
-                                    HomeSectionTitle(stringResource(sectionType.titleRes))
-                                    if (uiState.showSubtitles) {
-                                        HomeSectionSubtitle(stringResource(R.string.home_section_recently_played_desc))
-                                    } else {
-                                        Spacer(Modifier.height(12.dp))
+                        HomeSectionType.TOP_PICKS -> {
+                            if (uiState.isCloudEnabled && uiState.homeParams == null && hasTopPicksContent) {
+                                item(key = "home_top_picks", contentType = "home_top_picks") {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        HomeTopPicksHost(
+                                            viewModel = viewModel,
+                                            fallbackUserName = uiState.userProfile?.name,
+                                            sectionStyle = sectionStyle,
+                                            onPickClick = onTopPickClick,
+                                        )
                                     }
-                                    Box(modifier = Modifier.fillMaxWidth().height(80.dp)) {
-                                        val windowInfo = LocalWindowInfo.current
-                                        val density = LocalDensity.current
-                                        val itemWidth = remember(windowInfo, density) {
-                                            val screenWidth = with(density) { windowInfo.containerSize.width.toDp() }
-                                            (screenWidth - 40.dp) / 2
+                                }
+                            }
+                        }
+
+                        HomeSectionType.CLOUD_RECOMMENDATIONS -> {
+                            if (uiState.isCloudEnabled) {
+                                val cloudSections = uiState.cloudSectionsWithType
+                                if (cloudSections.isNotEmpty()) {
+                                    val firstDisplay = cloudSections[0]
+                                    item(
+                                        key = "cloud_${firstDisplay.section.pageName}_${firstDisplay.section.title}",
+                                        contentType = "cloud_${firstDisplay.displayType.name}"
+                                    ) {
+                                        Box(modifier = soundlyAnimateItem()) {
+                                            WithContainerSection(prefix = "home_cloud_${firstDisplay.section.pageName}_${firstDisplay.section.title}") {
+                                                cloudSectionContent(firstDisplay, sectionStyle)
+                                            }
                                         }
+                                    }
 
-                                        val currentPlaylist = rememberUpdatedState(uiState.recentlyPlayed)
+                                    if (recentsBelowCloudFeed && uiState.recents.isNotEmpty()) {
+                                        val recentsStyle = uiState.sectionStyles[HomeSectionType.RECENTS] ?: HomeSectionStyle.DEFAULT
+                                        item(key = HomeSectionType.RECENTS.name, contentType = HomeSectionType.RECENTS.name) {
+                                            Box(modifier = soundlyAnimateItem()) {
+                                                recentsSection(recentsStyle)
+                                            }
+                                        }
+                                    }
 
-                                        LazyRow(
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            contentPadding = PaddingValues(start = 24.dp, end = 16.dp),
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .nestedScroll(horizontalScrollConnection)
-                                        ) {
-                                            items(
-                                                items = uiState.recentlyPlayed,
-                                                key = { it.id },
-                                                contentType = { "home_song_item" }
-                                            ) { song ->
-                                                val artUri = remember(song.albumId) { viewModel.getAlbumArtUri(song.albumId) }
-                                                val onClick = remember(song) { { playbackViewModel.play(song, currentPlaylist.value) } }
-                                                val onLongClick = remember(song) { { menuSong = song } }
-
-                                                val cancion = remember(artUri, song.title, song.artist) {
-                                                    com.soundly.ui.componentes.listas.Cancion(
-                                                        caratulaUri = artUri,
-                                                        titulo = song.title,
-                                                        artista = song.artist
-                                                    )
-                                                }
-
-                                                Box(modifier = Modifier.width(itemWidth)) {
-                                                    HomeItemCancion(
-                                                        cancion = cancion,
-                                                        onClick = onClick,
-                                                        onLongClick = onLongClick
-                                                    )
+                                    if (cloudSections.size > 1) {
+                                        items(
+                                            count = cloudSections.size - 1,
+                                            key = { idx ->
+                                                val section = cloudSections[idx + 1].section
+                                                "cloud_${section.pageName}_${section.title}"
+                                            },
+                                            contentType = { idx -> "cloud_${cloudSections[idx + 1].displayType.name}" }
+                                        ) { idx ->
+                                            val sectionDisplay = cloudSections[idx + 1]
+                                            Box(modifier = soundlyAnimateItem()) {
+                                                WithContainerSection(prefix = "home_cloud_${sectionDisplay.section.pageName}_${sectionDisplay.section.title}") {
+                                                    cloudSectionContent(sectionDisplay, sectionStyle)
                                                 }
                                             }
                                         }
                                     }
-                                    Spacer(Modifier.height(24.dp))
+                                }
+
+                                if (uiState.isCloudLoading) {
+                                    val expectedCloudShelves = 5
+                                    val remainingCount = (expectedCloudShelves - cloudSections.size).coerceAtLeast(1)
+                                    val showCloudTop = HomeSectionType.USER_PLAYLISTS !in uiState.hiddenSections &&
+                                        uiState.homeParams == null &&
+                                        uiState.userPlaylists.isNotEmpty()
+                                    items(
+                                        count = remainingCount,
+                                        key = { offset -> "cloud_shimmer_${cloudSections.size + offset}" },
+                                        contentType = { offset -> "cloud_shimmer_slot_${(cloudSections.size + offset).coerceAtMost(4)}" }
+                                    ) { offset ->
+                                        val slotIndex = cloudSections.size + offset
+                                        Box(modifier = soundlyAnimateItem()) {
+                                            when (slotIndex) {
+                                                0 -> if (showCloudTop) {
+                                                    ShimmerSongColumnsSection()
+                                                } else {
+                                                    ShimmerPlaylistGrid(modifier = Modifier.padding(vertical = 12.dp))
+                                                }
+                                                1 -> ShimmerSongColumnsSection()
+                                                2 -> ShimmerAlbumCarouselSection()
+                                                3 -> ShimmerArtistCardsSection()
+                                                else -> ShimmerWideItemRowSection()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HomeSectionType.EXPLORE -> {
+                            if (uiState.isCloudEnabled) {
+                                item(key = "home_explore_grid", contentType = "home_explore_grid") {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        StyledExploreSection(
+                                            style = sectionStyle,
+                                            subtitle = if (uiState.showSubtitles) null else null,
+                                            onNewReleasesClick = onNewReleasesClick,
+                                            onRankingsClick = onRankingsClick,
+                                            onMoodsGenresClick = onMoodsGenresClick,
+                                            onPodcastsClick = onPodcastsClick,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HomeSectionType.RECENTS -> {
+                            if (uiState.recents.isNotEmpty()) {
+                                item(key = sectionType.name, contentType = sectionType.name) {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        recentsSection(sectionStyle)
+                                    }
+                                }
+                            }
+                        }
+
+                        HomeSectionType.DISCOVER_ALBUMS -> {
+                            if (uiState.discoverAlbums.isNotEmpty()) {
+                                item(key = sectionType.name, contentType = sectionType.name) {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        StyledDiscoverAlbumsSection(
+                                            albums = uiState.discoverAlbums,
+                                            style = sectionStyle,
+                                            title = stringResource(sectionType.titleRes),
+                                            subtitle = if (uiState.showSubtitles) stringResource(R.string.home_section_discover_albums_desc) else null,
+                                            useLegacyDesigns = uiState.useLegacyAlbumDesigns,
+                                            viewModel = viewModel,
+                                            onAlbumClick = onAlbumClickStable,
+                                            onPlayAlbum = onPlayAlbum,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HomeSectionType.RECENTLY_PLAYED,
+                        HomeSectionType.RECENTLY_ADDED,
+                        HomeSectionType.RECOMMENDED -> {
+                            val songs = when (sectionType) {
+                                HomeSectionType.RECENTLY_PLAYED -> uiState.recentlyPlayed
+                                HomeSectionType.RECENTLY_ADDED -> uiState.recentlyAdded
+                                else -> uiState.recommendedSongs
+                            }
+                            if (songs.isNotEmpty()) {
+                                val descRes = when (sectionType) {
+                                    HomeSectionType.RECENTLY_PLAYED -> R.string.home_section_recently_played_desc
+                                    HomeSectionType.RECENTLY_ADDED -> R.string.home_section_recently_added_desc
+                                    else -> R.string.home_section_recommended_desc
+                                }
+                                item(key = sectionType.name, contentType = sectionType.name) {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        StyledLocalSongsSection(
+                                            sectionType = sectionType,
+                                            songs = songs,
+                                            style = sectionStyle,
+                                            title = stringResource(sectionType.titleRes),
+                                            subtitle = if (uiState.showSubtitles) stringResource(descRes) else null,
+                                            viewModel = viewModel,
+                                            playbackViewModel = playbackViewModel,
+                                            onMenuAt = onSongMenuAt,
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         HomeSectionType.TOP_ARTISTS -> {
                             if (uiState.mostListenedArtists.isNotEmpty()) {
-                                Column {
-                                    HomeSectionTitle(stringResource(sectionType.titleRes))
-                                    if (uiState.showSubtitles) {
-                                        HomeSectionSubtitle(stringResource(R.string.home_section_top_artists_desc))
-                                    } else {
-                                        Spacer(Modifier.height(12.dp))
-                                    }
-                                    Box(modifier = Modifier.fillMaxWidth().height(180.dp)) {
-                                        val windowInfo = LocalWindowInfo.current
-                                        val density = LocalDensity.current
-
-                                        val itemWidth = remember(windowInfo.containerSize, density) {
-                                            val screenWidth = with(density) { windowInfo.containerSize.width.toDp() }
-                                            val horizontalPadding = 32.dp
-                                            val spacing = 12.dp
-                                            val availableWidth = screenWidth - horizontalPadding
-                                            val preferredItemWidth = 140.dp
-                                            val calculatedCount = ((availableWidth + spacing).value / (preferredItemWidth + spacing).value).toInt()
-                                            val itemsCount = maxOf(2, calculatedCount)
-                                            (availableWidth - (spacing * (itemsCount - 1))) / itemsCount
-                                        }
-
-                                        LazyRow(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .nestedScroll(horizontalScrollConnection),
-                                            contentPadding = PaddingValues(start = 24.dp, end = 16.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            items(
-                                                items = uiState.mostListenedArtists,
-                                                key = { it.id },
-                                                contentType = { "home_artist_item" }
-                                            ) { artist ->
-                                                val onClick = remember(artist.id) { { onArtistClickStable(artist.id) } }
-                                                HomeItemArtistaList(
-                                                    artist = artist,
-                                                    caratulaUri = artist.artworkUri,
-                                                    modifier = Modifier.width(itemWidth),
-                                                    onClick = onClick
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(24.dp))
-                                }
-                            }
-                        }
-
-                        HomeSectionType.RECENTLY_ADDED -> {
-                            if (uiState.recentlyAdded.isNotEmpty()) {
-                                Column {
-                                    HomeSectionTitle(stringResource(sectionType.titleRes))
-                                    if (uiState.showSubtitles) {
-                                        HomeSectionSubtitle(stringResource(R.string.home_section_recently_added_desc))
-                                    } else {
-                                        Spacer(Modifier.height(12.dp))
-                                    }
-                                    Box(modifier = Modifier.fillMaxWidth().height(220.dp)) {
-                                        LazyRow(
-                                            contentPadding = PaddingValues(start = 24.dp, end = 16.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .nestedScroll(horizontalScrollConnection)
-                                        ) {
-                                            items(
-                                                items = uiState.recentlyAdded,
-                                                key = { it.id },
-                                                contentType = { "home_song_card" }
-                                            ) { song ->
-                                                val artUri = remember(song.albumId) { viewModel.getAlbumArtUri(song.albumId) }
-                                                HomeSongCard(
-                                                    song = song,
-                                                    artUri = artUri,
-                                                    onClick = { playbackViewModel.play(song, uiState.recentlyAdded) },
-                                                    onLongClick = { menuSong = song }
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(24.dp))
-                                }
-                            }
-                        }
-
-                        HomeSectionType.RECOMMENDED -> {
-                            if (uiState.recommendedSongs.isNotEmpty()) {
-                                Column {
-                                    HomeSectionTitle(stringResource(sectionType.titleRes))
-                                    if (uiState.showSubtitles) {
-                                        HomeSectionSubtitle(stringResource(R.string.home_section_recommended_desc))
-                                    } else {
-                                        Spacer(Modifier.height(12.dp))
-                                    }
-                                    Box(modifier = Modifier.fillMaxWidth().height(160.dp)) {
-                                        val chunkedSongs = uiState.recommendedSongs.chunked(2)
-                                        val currentPlaylist = rememberUpdatedState(uiState.recommendedSongs)
-
-                                        LazyRow(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .nestedScroll(horizontalScrollConnection),
-                                            contentPadding = PaddingValues(start = 24.dp, end = 16.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            items(
-                                                items = chunkedSongs,
-                                                key = { chunk -> chunk.firstOrNull()?.id ?: 0L },
-                                                contentType = { "home_song_chunk" }
-                                            ) { chunk ->
-                                                Column(
-                                                    modifier = Modifier.width(320.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    chunk.forEach { song ->
-                                                        val artUri = remember(song.albumId) { viewModel.getAlbumArtUri(song.albumId) }
-                                                        val cancion = remember(artUri, song.title, song.artist) {
-                                                            com.soundly.ui.componentes.listas.Cancion(
-                                                                caratulaUri = artUri,
-                                                                titulo = song.title,
-                                                                artista = song.artist
-                                                            )
-                                                        }
-
-                                                        ItemCancion(
-                                                            cancion = cancion,
-                                                            onClick = { playbackViewModel.play(song, currentPlaylist.value) },
-                                                            onLongClick = { menuSong = song },
-                                                            onMenuClick = { menuSong = song }
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(24.dp))
-                                }
-                            }
-                        }
-
-                        HomeSectionType.CLOUD_RECOMMENDATIONS -> {
-                            if (uiState.cloudRecommendations.isNotEmpty()) {
-                                val context = LocalContext.current
-                                Column {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Cloud,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(24.dp)
+                                item(key = sectionType.name, contentType = sectionType.name) {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        StyledTopArtistsSection(
+                                            artists = uiState.mostListenedArtists,
+                                            style = sectionStyle,
+                                            title = stringResource(sectionType.titleRes),
+                                            subtitle = if (uiState.showSubtitles) stringResource(R.string.home_section_top_artists_desc) else null,
+                                            onArtistClick = onArtistClickStable,
                                         )
-                                        Spacer(Modifier.width(8.dp))
-                                        Column {
-                                            Text(
-                                                text = "Soundly Cloud",
-                                                style = MaterialTheme.typography.titleLarge.copy(
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 20.sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = stringResource(R.string.home_section_cloud_recommendations_desc),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
                                     }
-                                    
-                                    Spacer(Modifier.height(12.dp))
-                                    
-                                    Box(modifier = Modifier.fillMaxWidth().height(220.dp)) {
-                                        LazyRow(
-                                            contentPadding = PaddingValues(start = 24.dp, end = 24.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .nestedScroll(horizontalScrollConnection)
-                                        ) {
-                                            items(
-                                                items = uiState.cloudRecommendations,
-                                                key = { it.id },
-                                                contentType = { "home_cloud_recommendation" }
-                                            ) { cloudSong ->
-                                                val progress = uiState.downloadProgress[cloudSong.id]
-                                                HomeCloudDownloadItem(
-                                                    song = cloudSong,
-                                                    progress = progress,
-                                                    onDownloadClick = {
-                                                        viewModel.downloadCloudSong(context, cloudSong)
-                                                    },
-                                                    onTitleClick = {
-                                                        viewModel.playCloudSong(cloudSong, playbackViewModel)
-                                                    }
-                                                )
-                                            }
-                                            
-                                            // Último item: Buscar online
-                                            item(key = "cloud_search_more") {
-                                                HomeCloudSearchItem(
-                                                    onClick = { 
-                                                        onSearchClick(com.soundly.feature.search.SearchMode.ONLINE)
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(24.dp))
                                 }
                             }
                         }
 
                         HomeSectionType.MONTHLY_RECAP -> {
                             if (uiState.isRecapPeriod && uiState.monthlyRecapSongs.isNotEmpty()) {
-                                HomeMonthlyRecapBanner(
-                                    songs = uiState.monthlyRecapSongs,
-                                    onClick = { onPlaylistClickStable(com.soundly.data.repository.MusicRepository.TOP_MONTH_RECAP_ID) },
-                                    modifier = Modifier.padding(bottom = 24.dp)
-                                )
-                            }
-                        }
-
-                        HomeSectionType.USER_PLAYLISTS -> {
-                            val finalItems = uiState.userPlaylists
-                                .filter { it.showOnHome }
-                                .sortedWith(
-                                    compareByDescending<Playlist> { it.isAutoGenerated }
-                                        .thenByDescending { it.updatedAt }
-                                )
-                                .take(4)
-
-                            if (finalItems.isNotEmpty() || uiState.userPlaylists.isEmpty()) {
-                                Column {
-                                    HomeSectionTitle(stringResource(sectionType.titleRes))
-                                    if (uiState.showSubtitles) {
-                                        HomeSectionSubtitle(stringResource(R.string.home_section_user_playlists_desc))
-                                    } else {
-                                        Spacer(Modifier.height(12.dp))
+                                item(key = sectionType.name, contentType = sectionType.name) {
+                                    Box(modifier = soundlyAnimateItem()) {
+                                        StyledMonthlyRecapSection(
+                                            songs = uiState.monthlyRecapSongs,
+                                            style = sectionStyle,
+                                            onClick = onRecapClick,
+                                        )
                                     }
-                                    val windowInfo = LocalWindowInfo.current
-                                    val density = LocalDensity.current
-
-                                    val itemWidth = remember(windowInfo.containerSize, density) {
-                                        val screenWidth = with(density) { windowInfo.containerSize.width.toDp() }
-                                        (screenWidth - 60.dp) / 2
-                                    }
-
-                                    val context = LocalContext.current
-                                    val autoGeneratedArt = remember { Uri.parse("android.resource://${context.packageName}/${R.drawable.playlist_favicon}") }
-                                    val likedTitle = stringResource(R.string.liked_songs_title)
-                                    val autoGenSubtitle = stringResource(R.string.playlist_auto_generated)
-                                    val songsCountText = stringResource(R.string.songs_count)
-
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 24.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        val itemsWithCreate = remember(finalItems) {
-                                            if (finalItems.size < 4) {
-                                                finalItems + null
-                                            } else {
-                                                finalItems
-                                            }
-                                        }
-
-                                        val rows = remember(itemsWithCreate) { itemsWithCreate.chunked(2) }
-
-                                        rows.forEach { rowItems ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                rowItems.forEach { playlist ->
-                                                    val onClick = remember(playlist?.id) {
-                                                        if (playlist != null) {
-                                                            { onPlaylistClickStable(playlist.id) }
-                                                        } else {
-                                                            { showCreatePlaylistSheet = true }
-                                                        }
-                                                    }
-
-                                                    Box(modifier = Modifier.width(itemWidth)) {
-                                                        if (playlist != null) {
-                                                            val cancion = remember(playlist, likedTitle, autoGenSubtitle, songsCountText) {
-                                                                val playlistName = if (playlist.id == com.soundly.data.repository.MusicRepository.LIKED_SONGS_PLAYLIST_ID) {
-                                                                    likedTitle
-                                                                } else {
-                                                                    playlist.name
-                                                                }
-                                                                Cancion(
-                                                                    caratulaUri = if (playlist.isAutoGenerated) {
-                                                                        autoGeneratedArt
-                                                                    } else {
-                                                                        playlist.artworkUri
-                                                                    },
-                                                                    titulo = playlistName,
-                                                                    artista = if (playlist.isAutoGenerated) autoGenSubtitle else songsCountText.format(playlist.songCount)
-                                                                )
-                                                            }
-                                                            HomeItemCancion(
-                                                                cancion = cancion,
-                                                                onClick = onClick
-                                                            )
-                                                        } else {
-                                                            HomeItemCreatePlaylist(
-                                                                onClick = onClick
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                if (rowItems.size == 1) {
-                                                    Spacer(modifier = Modifier.width(itemWidth))
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(24.dp))
                                 }
                             }
                         }
@@ -629,56 +709,29 @@ fun HomePage(
                 }
             }
 
-            val isDark = LocalIsDarkTheme.current
-            val alphaProvider = remember(isScrolledProvider) {
-                { if (isScrolledProvider.value) 1f else 0f }
+            if (uiState.isInfiniteLoading && !uiState.isCloudLoading) {
+                item(key = "infinite_loading_indicator", contentType = "home_shimmer_section") {
+                    HomeShimmerSection(modifier = soundlyAnimateItem())
+                }
             }
 
-            if (isScrolledProvider.value) {
-                val tintColor = if (isDark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
-                val gradient = remember(tintColor) {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            tintColor.copy(alpha = 0.95f),
-                            tintColor.copy(alpha = 0.8f),
-                            Color.Transparent
-                        )
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp)
-                        .align(Alignment.TopCenter)
-                        .graphicsLayer {
-                            this.alpha = alphaProvider()
-                        }
-                        .drawBehind {
-                            drawRect(brush = gradient)
-                        }
-                )
+            item(key = "home_bottom_spacer", contentType = "home_bottom_spacer") {
+                val navStackHeight = LocalNavStackHeight.current
+                Spacer(modifier = Modifier.height(navStackHeight + 24.dp))
             }
         }
     }
 
-    menuSong?.let { song ->
-        SongOverflowMenu(
+    menuSong?.let { (song, origin) ->
+        HomeSongOverflowMenuHost(
             song = song,
-            source = SongMenuSource.Library,
-            userPlaylists = userPlaylists,
-            playlistIdsContainingSong = playlistMembership[song.id] ?: emptySet(),
-            isFavorite = song.id in favoriteSongIds,
-            showMenu = true,
-            onDismissRequest = { menuSong = null },
-            onPlayNext = { playbackViewModel.playNext(song) },
-            onAddToQueue = { playbackViewModel.addToQueue(song) },
-            onOpenAlbum = onAlbumClick,
-            onOpenArtist = onArtistClick,
-            onAddToPlaylist = { libraryViewModel.addSongToPlaylist(it, song.id) },
-            onToggleFavorite = { libraryViewModel.toggleSongFavorite(song.id) },
-            onDeleteSong = { libraryViewModel.hideSong(song.id) },
+            origin = origin,
+            libraryViewModel = libraryViewModel,
+            playbackViewModel = playbackViewModel,
+            onAlbumClick = onAlbumClick,
+            onArtistClick = onArtistClick,
             onViewQueue = onViewQueue,
+            onDismiss = { menuSong = null },
             onEditClick = {
                 songToEdit = song
                 showEditSheet = true
@@ -696,15 +749,171 @@ fun HomePage(
         )
     }
 
+    if (showCreatePlaylistSheet) {
+        HomeCreatePlaylistSheetHost(
+            libraryViewModel = libraryViewModel,
+            isYouTubeDestination = uiState.isCloudEnabled && !uiState.isGuestMode,
+            onDismiss = { showCreatePlaylistSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun HomeSongOverflowMenuHost(
+    song: Song,
+    origin: Rect?,
+    libraryViewModel: LibraryViewModel,
+    playbackViewModel: PlaybackViewModel,
+    onAlbumClick: (Long) -> Unit,
+    onArtistClick: (Long) -> Unit,
+    onViewQueue: () -> Unit,
+    onDismiss: () -> Unit,
+    onEditClick: () -> Unit,
+) {
+    val userPlaylists by libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
+    val playlistMembership by libraryViewModel.playlistMembershipBySong.collectAsStateWithLifecycle()
+    val favoriteSongIds by libraryViewModel.favoriteSongIds.collectAsStateWithLifecycle()
+    SongOverflowMenu(
+        song = song,
+        source = SongMenuSource.Library,
+        userPlaylists = userPlaylists,
+        playlistIdsContainingSong = playlistMembership[song.id] ?: emptySet(),
+        isFavorite = song.id in favoriteSongIds,
+        showMenu = true,
+        origin = origin,
+        onDismissRequest = onDismiss,
+        onPlayNext = { playbackViewModel.playNext(song) },
+        onAddToQueue = { playbackViewModel.addToQueue(song) },
+        onOpenAlbum = onAlbumClick,
+        onOpenArtist = onArtistClick,
+        onAddToPlaylist = { libraryViewModel.addSongToPlaylist(it, song.id) },
+        onToggleFavorite = { libraryViewModel.toggleSongFavorite(song.id) },
+        onDeleteSong = { libraryViewModel.hideSong(song.id) },
+        onViewQueue = onViewQueue,
+        onEditClick = onEditClick
+    )
+}
+
+@Composable
+private fun HomeCreatePlaylistSheetHost(
+    libraryViewModel: LibraryViewModel,
+    isYouTubeDestination: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val importState by libraryViewModel.importState.collectAsStateWithLifecycle()
     CreatePlaylistBottomSheet(
-        visible = showCreatePlaylistSheet,
-        onDismiss = { showCreatePlaylistSheet = false },
+        visible = true,
+        onDismiss = onDismiss,
         onCreatePlaylist = libraryViewModel::createPlaylist,
+        isYouTubeDestination = isYouTubeDestination,
         onImportPlaylist = libraryViewModel::importPlaylist,
         importState = importState,
         onClearImportState = libraryViewModel::clearImportState,
         onCreatePlaylistWithSongs = libraryViewModel::createPlaylistWithSongs
     )
+}
+
+@Composable
+private fun HomeTopPicksHost(
+    viewModel: HomeViewModel,
+    fallbackUserName: String?,
+    sectionStyle: HomeSectionStyle,
+    onPickClick: (TopPick, String) -> Unit,
+) {
+    val topPicks by viewModel.topPicks.collectAsStateWithLifecycle()
+    val isTopPicksLoading by viewModel.isTopPicksLoading.collectAsStateWithLifecycle()
+    val loadingTopPickId by viewModel.loadingTopPickId.collectAsStateWithLifecycle()
+    val topPicksUserName by viewModel.topPicksUserName.collectAsStateWithLifecycle()
+
+    TopPicksShelf(
+        picks = topPicks,
+        loadingPickId = loadingTopPickId,
+        isLoadingInitial = isTopPicksLoading,
+        userName = topPicksUserName ?: fallbackUserName,
+        onPickClick = onPickClick,
+        sectionStyle = sectionStyle,
+    )
+}
+
+@Composable
+private fun BoxScope.HomeTopScrollScrim(
+    visible: Boolean,
+    alpha: () -> Float,
+    isDark: Boolean,
+) {
+    if (!visible) return
+
+    val tintColor = if (isDark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(100.dp)
+            .align(Alignment.TopCenter)
+            .soundlyTopEdgeScrim(
+                pageBackground = tintColor,
+                extent = 28.dp,
+                alpha = alpha,
+            )
+    )
+}
+
+@Composable
+fun UserProfileHeader(profile: YouTubeProfile) {
+    val avatarModel: Any = profile.avatarUrl.ifEmpty { R.drawable.carga }
+    val avatarRequest = rememberStableCoverRequest(
+        model = avatarModel,
+        targetSizePx = 128
+    )
+    val avatarHasCache = profile.avatarUrl.isEmpty() || avatarRequest.placeholderMemoryCacheKey != null
+    val fallbackPainter = rememberCargaPainter()
+    var isAvatarLoading by remember(profile.avatarUrl) { mutableStateOf(!avatarHasCache) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            AsyncImage(
+                model = avatarRequest,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                placeholder = if (avatarHasCache) null else fallbackPainter,
+                error = fallbackPainter,
+                onLoading = { if (!avatarHasCache) isAvatarLoading = true },
+                onSuccess = {
+                    isAvatarLoading = false
+                    recordCoverModelCacheKey(avatarModel, it.result.memoryCacheKey)
+                },
+                onError = { isAvatarLoading = false }
+            )
+            ShimmerItemOverlay(
+                visible = isAvatarLoading,
+                shape = CircleShape,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Column {
+            Text(
+                text = "Hola,",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = profile.name,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
 }
 
 @Composable
@@ -716,7 +925,7 @@ fun HomeSectionTitle(title: String) {
             fontSize = 20.sp
         ),
         color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 4.dp)
+        modifier = Modifier.padding(horizontal = 24.dp)
     )
 }
 
@@ -726,428 +935,42 @@ fun HomeSectionSubtitle(subtitle: String) {
         text = subtitle,
         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 24.dp, end = 16.dp, bottom = 4.dp)
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp)
     )
     Spacer(Modifier.height(8.dp))
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * Fila de chips para cambiar la vista del Home (filtro por estado de ánimo). Cada chip envía
+ * sus `params` al ViewModel, que re-consulta YouTube Music (`FEmusic_home`) con ese filtro
+ * para obtener secciones personalizadas adicionales.
+ */
 @Composable
-fun CarouselItemScope.HomeAlbumCarouselItem(
-    album: Album,
-    artUri: Uri,
-    viewModel: HomeViewModel,
-    modifier: Modifier = Modifier,
-    onPlayClick: () -> Unit = {},
-    selectedIndex: Int = 0,
-    currentIndex: Int = 0
+fun HomeFilterChipRow(
+    chips: ImmutableList<HomeFilterChip>,
+    selectedParams: String?,
+    onSelect: (String?) -> Unit
 ) {
-    val context = LocalContext.current
-    var dominantColor by remember { mutableStateOf(Color.Black) }
-    val scope = rememberCoroutineScope()
-
-    val imageRequest = remember(artUri) {
-        ImageRequest.Builder(context)
-            .data(artUri)
-            .crossfade(true)
-            .allowHardware(true)
-            .size(600)
-            .build()
-    }
-
-    val isExpanded = currentIndex == selectedIndex
-
-    Box(
-        modifier = modifier
-            .maskClip(RoundedCornerShape(33.dp))
-            .background(Color.Black)
-            .fillMaxSize()
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-        ) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = null,
-                placeholder = painterResource(R.drawable.carga),
-                error = painterResource(R.drawable.carga),
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                onSuccess = { result ->
-                    val bitmap = (result.result.drawable as BitmapDrawable).bitmap
-                    scope.launch {
-                        dominantColor = viewModel.getDominantColor(album.id, bitmap)
-                    }
-                }
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val color = dominantColor
-                        val brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                color.copy(alpha = 0.2f),
-                                color.copy(alpha = 0.8f)
-                            )
-                        )
-                        onDrawBehind {
-                            drawRect(brush = brush)
-                        }
-                    }
-            )
-        }
-
-        Box(modifier = Modifier.fillMaxSize()) {
-            Icon(
-                imageVector = Icons.Default.Album,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(20.dp)
-                    .size(24.dp)
-            )
-
-            if (isExpanded) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val typo = MaterialTheme.typography
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = album.name,
-                            style = typo.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp
-                            ),
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = album.artist,
-                            style = typo.bodyMedium.copy(fontSize = 14.sp),
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(MaterialShapes.Square.toShape())
-                            .agslFrostedGlass(
-                                radius = 16f,
-                                tint = if (dominantColor == Color.Black) Color(0xFF666666).copy(alpha = 0.45f) else dominantColor.copy(alpha = 0.45f)
-                            )
-                            .clickable { onPlayClick() }
-                            .padding(8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-fun HomeSongCard(
-    song: Song,
-    artUri: Uri,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit = {}
-) {
-    val context = LocalContext.current
-    val imageRequest = remember(artUri) {
-        ImageRequest.Builder(context)
-            .data(artUri)
-            .crossfade(true)
-            .size(280) // Optimized size
-            .build()
-    }
-
-    Column(
+    LazyRow(
         modifier = Modifier
-            .width(160.dp)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-    ) {
-        AsyncImage(
-            model = imageRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(160.dp)
-                .clip(RoundedCornerShape(24.dp)),
-            placeholder = painterResource(R.drawable.carga),
-            error = painterResource(R.drawable.carga)
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = song.title,
-            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = song.artist,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-fun HomeCloudSearchItem(
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .width(160.dp)
-            .clickable(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(160.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(48.dp)
-                )
-            }
-        }
-        
-        Spacer(Modifier.height(12.dp))
-        
-        Text(
-            text = "Encuentra lo que buscas",
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
-            ),
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-fun HomeCloudDownloadItem(
-    song: com.soundly.cloud.Song,
-    progress: Int?,
-    onDownloadClick: () -> Unit,
-    onTitleClick: () -> Unit
-) {
-    val context = LocalContext.current
-    val imageRequest = remember(song.thumbnailUrl) {
-        ImageRequest.Builder(context)
-            .data(song.thumbnailUrl)
-            .crossfade(true)
-            .size(320)
-            .build()
-    }
-
-    Column(
-        modifier = Modifier.width(160.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(160.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .clickable(onClick = onDownloadClick),
-            contentAlignment = Alignment.Center
-        ) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                placeholder = painterResource(R.drawable.carga),
-                error = painterResource(R.drawable.carga)
-            )
-            
-            if (progress != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.5f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (progress == -1) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(40.dp),
-                            color = Color.White,
-                            strokeWidth = 3.dp
-                        )
-                    } else {
-                        Box(contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(
-                                progress = { progress / 100f },
-                                modifier = Modifier.size(56.dp),
-                                color = Color.White,
-                                strokeWidth = 4.dp,
-                                strokeCap = StrokeCap.Round
-                            )
-                            Text(
-                                text = "${progress}%",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-            } else {
-                // Indicador visual de que es descargable al tocar
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(28.dp),
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.4f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Cloud,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.padding(6.dp).size(16.dp)
-                    )
-                }
-            }
-        }
-        
-        Spacer(Modifier.height(8.dp))
-        
-        Column(
-            modifier = Modifier.clickable(onClick = onTitleClick)
-        ) {
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = song.artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-fun HomeMonthlyRecapBanner(
-    songs: List<Song>,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val calendar = java.util.Calendar.getInstance()
-    val monthName = remember {
-        calendar.getDisplayName(java.util.Calendar.MONTH, java.util.Calendar.LONG, java.util.Locale.getDefault()) ?: ""
-    }
-    
-    val artUris = remember(songs) {
-        songs.take(4).map { song ->
-            Uri.parse("content://media/external/audio/albumart/${song.albumId}")
-        }
-    }
-
-    Card(
-        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp)
-            .height(200.dp)
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(32.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
-        )
+            .padding(top = 4.dp, bottom = 12.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                artUris.forEach { uri ->
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(uri)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .alpha(0.3f)
-                            .graphicsLayer { renderEffect = if (android.os.Build.VERSION.SDK_INT >= 31) android.graphics.RenderEffect.createBlurEffect(20f, 20f, android.graphics.Shader.TileMode.CLAMP).asComposeRenderEffect() else null },
-                        contentScale = ContentScale.Crop
-                    )
-                }
+        items(chips, key = { it.label }, contentType = { "home_filter_chip" }) { chip ->
+            val selected = (chip.params ?: "") == (selectedParams ?: "")
+            val onChipClick = remember(selected, chip.params, onSelect) {
+                { onSelect(if (selected) null else chip.params) }
             }
-            
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.recap_banner_title, monthName),
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                Text(
-                    text = stringResource(R.string.recap_banner_desc, songs.size),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                )
-                Spacer(Modifier.height(16.dp))
-                Button(
-                    onClick = onClick,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.recap_explore_now))
-                }
-            }
+            // Mismo lenguaje visual que los OptionPill de la biblioteca: al tocar el chip
+            // activo se vuelve a la vista por defecto ("Todo").
+            OptionPill(
+                text = chip.label,
+                selected = selected,
+                onClick = onChipClick
+            )
         }
     }
 }

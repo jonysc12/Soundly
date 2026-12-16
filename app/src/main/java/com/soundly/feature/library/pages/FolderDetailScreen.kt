@@ -1,30 +1,49 @@
 package com.soundly.feature.library.pages
 
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material3.*
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.toShape
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,35 +51,38 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.lerp
-import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soundly.R
 import com.soundly.data.model.Song
-import com.soundly.feature.biblioteca.BibliotecaViewModel
-import com.soundly.feature.library.LibraryViewModel
+import com.soundly.feature.library.components.DetailActionsRow
+import com.soundly.feature.library.components.DetailBackgroundHeader
 import com.soundly.feature.library.components.SongMenuSource
 import com.soundly.feature.library.components.SongOverflowMenuButton
+import com.soundly.feature.library.utils.getDetailNameColor
+import com.soundly.feature.library.utils.getImmersiveBackgroundColor
+import com.soundly.feature.library.utils.rememberAdaptedAccentColor
+import com.soundly.feature.library.utils.rememberAlbumColors
 import com.soundly.player.PlaybackViewModel
+import com.soundly.ui.componentes.DetailHeaderOption
+import com.soundly.ui.componentes.LocalNavStackHeight
+import com.soundly.ui.componentes.RegisterDetailHeader
 import com.soundly.ui.componentes.listas.Cancion
 import com.soundly.ui.componentes.listas.ItemCancionAlbum
-import com.soundly.feature.library.components.*
-import com.soundly.feature.library.utils.*
-import com.soundly.ui.componentes.agslFrostedGlass
+import com.soundly.ui.navigation.LocalActiveContainerCover
 
 @Composable
 fun FolderDetailScreen(
     folderPath: String,
-    viewModel: BibliotecaViewModel,
-    libraryViewModel: LibraryViewModel,
+    viewModel: FolderDetailViewModel = hiltViewModel(),
     onAlbumClick: (Long) -> Unit = {},
     onArtistClick: (Long) -> Unit = {},
     onBack: () -> Unit = {},
@@ -70,29 +92,82 @@ fun FolderDetailScreen(
 ) {
     val playbackViewModel: PlaybackViewModel = hiltViewModel()
     val density = LocalDensity.current
-    val songs by viewModel.getSongsForFolder(folderPath).collectAsStateWithLifecycle(initialValue = emptyList())
-    val folderName = folderPath.substringAfterLast("/")
+    val songsFlow = remember(viewModel, folderPath) { viewModel.getSongsForFolder(folderPath) }
+    val songs by songsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val folderName = remember(folderPath) { folderPath.substringAfterLast("/") }
     val playlistMeta = stringResource(if (songs.size == 1) R.string.song_count_singular else R.string.songs_count, songs.size)
     val favoriteFolderPaths by viewModel.favoriteFolderPaths.collectAsStateWithLifecycle()
     val isFavoriteFolder = folderPath in favoriteFolderPaths
-    val favoriteSongIds by libraryViewModel.favoriteSongIds.collectAsStateWithLifecycle()
-    val userPlaylists by libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
-    val playlistMembershipBySong by libraryViewModel.playlistMembershipBySong.collectAsStateWithLifecycle()
-    val accentUri = remember(songs) { songs.firstOrNull()?.let { libraryViewModel.getAlbumArtUri(it.albumId) } }
-    
+    val favoriteSongIds by viewModel.favoriteSongIds.collectAsStateWithLifecycle()
+    val userPlaylists by viewModel.userPlaylists.collectAsStateWithLifecycle()
+    val playlistMembershipBySong by viewModel.playlistMembershipBySong.collectAsStateWithLifecycle()
+    val handedCover = LocalActiveContainerCover.current
+    val handedCoverUri = remember(handedCover) {
+        (handedCover as? Uri) ?: (handedCover as? String)?.let(Uri::parse)
+    }
+    val accentUri = remember(songs, handedCoverUri) {
+        handedCoverUri ?: songs.firstOrNull()?.let { viewModel.getAlbumArtUri(it.albumId) }
+    }
+
+    var searchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val visibleSongs = remember(songs, searchActive, searchQuery) {
+        if (searchActive && searchQuery.isNotBlank()) {
+            songs.filter {
+                it.title.contains(searchQuery, ignoreCase = true) ||
+                    it.artist.contains(searchQuery, ignoreCase = true) ||
+                    it.album.contains(searchQuery, ignoreCase = true)
+            }
+        } else {
+            songs
+        }
+    }
+
+    val searchCloseLabel = stringResource(R.string.menu_search_close)
+    val searchInListLabel = stringResource(R.string.menu_search_in_list)
+    val headerOptions = remember(searchActive, searchCloseLabel, searchInListLabel) {
+        listOf(
+            DetailHeaderOption(
+                icon = if (searchActive) Icons.Rounded.Close else Icons.Rounded.Search,
+                label = if (searchActive) searchCloseLabel else searchInListLabel
+            ) {
+                if (searchActive) {
+                    searchQuery = ""
+                    searchActive = false
+                } else {
+                    searchActive = true
+                }
+            }
+        )
+    }
+
     val listState = rememberLazyListState()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val baseBackground = MaterialTheme.colorScheme.background
 
     val folderColors = rememberAlbumColors(uri = accentUri, isDark = isDark)
     val rawColor = folderColors[0]
-    val dominantColor by animateColorAsState(targetValue = rawColor, animationSpec = SPRING_COLOR_SLOW, label = "domColor")
-    val hasColor = dominantColor != Color.Transparent
+    val hasColor = rawColor != Color.Transparent
 
-    val folderNameColor = remember(dominantColor, isDark) { getDetailNameColor(dominantColor, isDark) }
-    val accentColor = rememberAdaptedAccentColor(dominantColor, isDark)
+    val targetImmersiveBg = remember(rawColor, isDark, baseBackground) {
+        getImmersiveBackgroundColor(rawColor, isDark, baseBackground)
+    }
+    val immersiveBgState = animateColorAsState(
+        targetValue = targetImmersiveBg,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "folderImmersiveBg"
+    )
+
+    val folderNameColor = remember(rawColor, isDark) { getDetailNameColor(rawColor, isDark) }
+    val accentColor = rememberAdaptedAccentColor(rawColor, isDark)
     val actionColor = if (hasColor) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
 
     var headerHeightPx by remember { mutableIntStateOf(0) }
+    val configuration = LocalConfiguration.current
+    val fallbackHeaderHeightPx = remember(configuration, density) {
+        with(density) { (configuration.screenWidthDp.dp / 0.88f + 132.dp).roundToPx() }
+    }
+    val effectiveHeaderHeightPx = if (headerHeightPx > 0) headerHeightPx else fallbackHeaderHeightPx
     val statusBarHeightPx = WindowInsets.statusBars.getTop(density).toFloat()
     val topBarHeightPx = statusBarHeightPx + with(density) { 56.dp.toPx() }
 
@@ -110,20 +185,10 @@ fun FolderDetailScreen(
         }
     }
 
-    val backIconOnImage = remember(dominantColor) {
-        if (dominantColor == Color.Transparent || dominantColor.luminance() < 0.4f) Color.White else Color.Black
-    }
-
-    val backIconColor by animateColorAsState(
-        androidx.compose.ui.graphics.lerp(backIconOnImage, MaterialTheme.colorScheme.onSurface, scrollProgressLambda()),
-        spring(stiffness = Spring.StiffnessLow),
-        label = "backIconColor"
-    )
-
     var overscrollPx by remember { mutableFloatStateOf(0f) }
-    val maxOverscrollPx = with(density) { 140.dp.toPx() }
+    val maxOverscrollPx = remember(density) { with(density) { 140.dp.toPx() } }
 
-    val elasticScroll = remember {
+    val elasticScroll = remember(maxOverscrollPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (overscrollPx <= 0f || available.y >= 0f) return Offset.Zero
@@ -143,38 +208,56 @@ fun FolderDetailScreen(
         }
     }
 
-    val navStackHeight = com.soundly.ui.componentes.LocalNavStackHeight.current
-    var showFolderOptions by remember { mutableStateOf(false) }
+    val navStackHeight = LocalNavStackHeight.current
 
-    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-    val contentWidth = with(density) { windowInfo.containerSize.width.toDp() }
-
-    Box(modifier = Modifier.fillMaxSize().nestedScroll(elasticScroll).graphicsLayer { translationY = overscrollPx }) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(immersiveBgState.value) }
+            .nestedScroll(elasticScroll)
+            .graphicsLayer { translationY = overscrollPx }
+    ) {
         DetailBackgroundHeader(
             artUri = accentUri,
-            colors = folderColors,
-            hasColor = hasColor,
-            isDark = isDark,
-            backgroundColor = MaterialTheme.colorScheme.background,
+            backgroundColorProvider = { immersiveBgState.value },
             scrollProgress = scrollProgressLambda,
-            headerHeightPx = headerHeightPx,
-            isLandscape = false
+            headerHeightPx = effectiveHeaderHeightPx,
         )
 
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = navStackHeight + 16.dp)) {
-            item(key = "f_header") {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = navStackHeight + 16.dp)
+        ) {
+            item(key = "f_header", contentType = "header") {
                 Box(
-                    modifier = Modifier.fillMaxWidth().onGloballyPositioned { headerHeightPx = it.size.height }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { headerHeightPx = it.height }
                 ) {
-                    Spacer(modifier = Modifier.aspectRatio(0.95f).fillMaxWidth())
+                    Spacer(modifier = Modifier.aspectRatio(0.88f).fillMaxWidth())
 
                     Column(
-                        modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 28.dp).graphicsLayer {
-                            alpha = (1f - scrollProgressLambda() * 2.5f).coerceIn(0f, 1f)
-                        }
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .padding(bottom = 28.dp)
+                            .graphicsLayer {
+                                alpha = (1f - scrollProgressLambda() * 2.5f).coerceIn(0f, 1f)
+                            }
                     ) {
-                        // Dejamos un espacio proporcional al título que dibuja la TopBar
-                        Spacer(Modifier.height(32.dp))
+                        if (folderName.isNotBlank()) {
+                            Text(
+                                text = folderName,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = folderNameColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                         Text(
                             text = playlistMeta,
                             style = MaterialTheme.typography.bodyMedium,
@@ -184,101 +267,80 @@ fun FolderDetailScreen(
                     }
                 }
             }
-            item(key = "f_actions") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    IconButton(
-                        onClick = { viewModel.toggleFavoriteFolder(folderPath) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(actionColor.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            imageVector = if (isFavoriteFolder) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
-                            contentDescription = null,
-                            tint = if (isFavoriteFolder) MaterialTheme.colorScheme.primary else actionColor,
-                            modifier = Modifier.size(20.dp)
-                        )
+            item(key = "f_actions", contentType = "actions") {
+                DetailActionsRow(
+                    actionColor = actionColor,
+                    isSearchActive = searchActive,
+                    searchQuery = searchQuery,
+                    searchPlaceholder = stringResource(R.string.detail_search_hint),
+                    onSearchQueryChange = { searchQuery = it },
+                    onExitSearch = {
+                        searchQuery = ""
+                        searchActive = false
+                    },
+                    onPlay = { if (songs.isNotEmpty()) onPlayCollection(songs, false) },
+                    onShuffle = { if (songs.isNotEmpty()) onPlayCollection(songs, true) },
+                    leading = {
+                        IconButton(
+                            onClick = { viewModel.toggleFolderFavorite(folderPath) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(actionColor.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = if (isFavoriteFolder) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
+                                contentDescription = null,
+                                tint = if (isFavoriteFolder) accentColor else actionColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-
-                    Spacer(Modifier.width(24.dp))
-
-                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                    Button(
-                        onClick = { if (songs.isNotEmpty()) onPlayCollection(songs, false) },
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier.height(48.dp).padding(horizontal = 4.dp)
-                    ) {
-                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Play", fontWeight = FontWeight.Bold)
-                    }
-
-                    Spacer(Modifier.width(24.dp))
-
-                    IconButton(
-                        onClick = { if (songs.isNotEmpty()) onPlayCollection(songs, true) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(actionColor.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Shuffle,
-                            contentDescription = null,
-                            tint = actionColor,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
+                )
             }
-            itemsIndexed(items = songs, key = { index, s -> "f_song_${s.id}_$index" }, contentType = { _, _ -> "f_song" }) { index, s ->
-                ItemCancionAlbum(cancion = Cancion(caratulaUri = libraryViewModel.getAlbumArtUri(s.albumId), titulo = s.title, artista = s.artist), trackNumber = index + 1, onClick = { onPlaySong(s, songs) }, menuContent = {
-                    SongOverflowMenuButton(song = s, source = SongMenuSource.Library, userPlaylists = userPlaylists, playlistIdsContainingSong = playlistMembershipBySong[s.id].orEmpty(), isFavorite = s.id in favoriteSongIds, onPlayNext = { playbackViewModel.playNext(s) }, onAddToQueue = { playbackViewModel.addToQueue(s) }, onOpenAlbum = onAlbumClick, onOpenArtist = onArtistClick, onAddToPlaylist = { libraryViewModel.addSongToPlaylist(it, s.id) }, onToggleFavorite = { libraryViewModel.toggleSongFavorite(s.id) }, onDeleteSong = { libraryViewModel.hideSong(s.id) }, onViewQueue = onViewQueue)
-                })
+            itemsIndexed(
+                items = visibleSongs,
+                key = { _, s -> "folder_song_${s.id}" },
+                contentType = { _, _ -> "folder_song" }
+            ) { index, s ->
+                val cancion = remember(s.title, s.artist, s.albumId) {
+                    Cancion(
+                        caratulaUri = viewModel.getAlbumArtUri(s.albumId),
+                        titulo = s.title,
+                        artista = s.artist
+                    )
+                }
+                ItemCancionAlbum(
+                    cancion = cancion,
+                    trackNumber = index + 1,
+                    onClick = { onPlaySong(s, visibleSongs) },
+                    menuContent = {
+                        SongOverflowMenuButton(
+                            song = s,
+                            source = SongMenuSource.Library,
+                            userPlaylists = userPlaylists,
+                            playlistIdsContainingSong = playlistMembershipBySong[s.id].orEmpty(),
+                            isFavorite = s.id in favoriteSongIds,
+                            onPlayNext = { playbackViewModel.playNext(s) },
+                            onAddToQueue = { playbackViewModel.addToQueue(s) },
+                            onOpenAlbum = { aId -> if (aId != 0L) onAlbumClick(aId) },
+                            onOpenArtist = { aId -> if (aId != 0L) onArtistClick(aId) },
+                            onAddToPlaylist = { viewModel.addSongToPlaylist(it, s.id) },
+                            onToggleFavorite = { viewModel.toggleSongFavorite(s.id) },
+                            onDeleteSong = {},
+                            onViewQueue = onViewQueue
+                        )
+                    }
+                )
             }
         }
-        
-        AnimatedDetailTopBar(
+
+        RegisterDetailHeader(
             title = folderName,
             subtitle = folderPath,
-            backIconOnImage = backIconOnImage,
             scrollProgress = scrollProgressLambda,
-            headerHeightPx = headerHeightPx,
-            statusBarHeightPx = statusBarHeightPx,
-            titleColor = folderNameColor,
             onBack = onBack,
-            onMoreOptions = { showFolderOptions = true },
-            leadingSubtitle = {
-                Icon(
-                    imageVector = Icons.Default.Folder,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = backIconColor
-                )
-            },
-            contentWidth = contentWidth,
-            isLandscape = false
-        )
-    }
-
-    if (showFolderOptions) {
-        com.soundly.ui.componentes.FolderOptionsSheet(
-            folderName = folderName,
-            folderPath = folderPath,
-            onDismissRequest = { showFolderOptions = false },
-            onPlayNext = { playbackViewModel.playNext(songs) },
-            onAddToQueue = { playbackViewModel.addToQueue(songs) },
-            onToggleFavorite = { viewModel.toggleFavoriteFolder(folderPath) },
-            isFavorite = isFavoriteFolder
+            options = headerOptions
         )
     }
 }

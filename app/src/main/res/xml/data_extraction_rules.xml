@@ -1,19 +1,35 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="datastore/user_settings.preferences_pb" />
+        <exclude domain="file" path="datastore/playback_state.preferences_pb" />
+        <exclude domain="file" path="datastore/cache_downloads.preferences_pb" />
+        <exclude domain="sharedpref" path="soundly_theme_sync_cache.xml" />
+        <exclude domain="sharedpref" path="cloud_hires_providers.xml" />
+        <exclude domain="database" path="soundly_music_cache.db" />
+        <exclude domain="database" path="soundly_music_cache.db-wal" />
+        <exclude domain="database" path="soundly_music_cache.db-shm" />
+        <exclude domain="database" path="soundly_music_cache.db-journal" />
+        <exclude domain="file" path="vocal_models" />
+        <exclude domain="file" path="beat_this_final0_q8.onnx" />
+        <exclude domain="file" path="beat_this_final0_q8.onnx.part" />
+        <exclude domain="file" path="beat_this_int8.onnx" />
+        <exclude domain="file" path="beat_this_int8.onnx.part" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="datastore/user_settings.preferences_pb" />
+        <exclude domain="file" path="datastore/playback_state.preferences_pb" />
+        <exclude domain="file" path="datastore/cache_downloads.preferences_pb" />
+        <exclude domain="sharedpref" path="soundly_theme_sync_cache.xml" />
+        <exclude domain="sharedpref" path="cloud_hires_providers.xml" />
+        <exclude domain="database" path="soundly_music_cache.db" />
+        <exclude domain="database" path="soundly_music_cache.db-wal" />
+        <exclude domain="database" path="soundly_music_cache.db-shm" />
+        <exclude domain="database" path="soundly_music_cache.db-journal" />
+        <exclude domain="file" path="vocal_models" />
+        <exclude domain="file" path="beat_this_final0_q8.onnx" />
+        <exclude domain="file" path="beat_this_final0_q8.onnx.part" />
+        <exclude domain="file" path="beat_this_int8.onnx" />
+        <exclude domain="file" path="beat_this_int8.onnx.part" />
     </device-transfer>
-    -->
 </data-extraction-rules>

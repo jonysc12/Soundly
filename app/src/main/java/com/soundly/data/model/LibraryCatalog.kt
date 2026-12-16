@@ -1,5 +1,6 @@
 package com.soundly.data.model
 
+import android.content.ContentUris
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 
@@ -12,13 +13,25 @@ data class Playlist(
     val artworkUri: Uri? = null,
     val showOnHome: Boolean = false,
     val updatedAt: Long = 0L
-)
+) {
+    /**
+     * true para la playlist autogenerada "Me gusta" de YouTube Music, que es la
+     * única auto-generada de la nube que se muestra en la biblioteca. Su id
+     * real es "VLLM" (o "LM"); tras quitar el prefijo "VL" queda "LM".
+     */
+    val isLikesPlaylist: Boolean
+        get() {
+            val clean = if (id.startsWith("VL")) id.removePrefix("VL") else id
+            return clean == "LM"
+        }
+}
 
 @Immutable
 data class FolderSummary(
     val path: String,
     val name: String,
-    val songCount: Int
+    val songCount: Int,
+    val previewArtworkUris: List<Uri> = emptyList()
 )
 
 @Immutable
@@ -29,7 +42,9 @@ data class LibraryCatalog(
     val artistPrimaryAlbumId: Map<Long, Long>,
     val albums: List<Album>,
     val artists: List<Artist>,
-    val folders: List<FolderSummary>
+    val folders: List<FolderSummary>,
+    val songsByFolderPath: Map<String, List<Song>> = emptyMap(),
+    val artistsById: Map<Long, Artist> = emptyMap()
 )
 
 fun buildLibraryCatalog(songs: List<Song>): LibraryCatalog {
@@ -41,7 +56,9 @@ fun buildLibraryCatalog(songs: List<Song>): LibraryCatalog {
             artistPrimaryAlbumId = emptyMap(),
             albums = emptyList(),
             artists = emptyList(),
-            folders = emptyList()
+            folders = emptyList(),
+            songsByFolderPath = emptyMap(),
+            artistsById = emptyMap()
         )
     }
 
@@ -49,14 +66,14 @@ fun buildLibraryCatalog(songs: List<Song>): LibraryCatalog {
     val groupedByFolder = songs.groupBy { it.path.folderPath() }
 
     // Sistema inteligente de artistas: una canción puede pertenecer a varios artistas
-    val songsByArtistId = mutableMapOf<Long, MutableList<Song>>()
-    val artistNameMap = mutableMapOf<Long, String>()
+    val songsByArtistId = HashMap<Long, MutableList<Song>>()
+    val artistNameMap = HashMap<Long, String>()
 
     songs.forEach { song ->
         val names = song.artistNames
         names.forEach { name ->
             val id = generateArtistId(name)
-            songsByArtistId.getOrPut(id) { mutableListOf() }.add(song)
+            songsByArtistId.getOrPut(id) { ArrayList() }.add(song)
             artistNameMap[id] = name
         }
     }
@@ -69,45 +86,61 @@ fun buildLibraryCatalog(songs: List<Song>): LibraryCatalog {
                 id = first.albumId,
                 name = first.album,
                 artist = first.artist,
-                songCount = albumSongs.size
+                songCount = albumSongs.size,
+                artworkUri = if (first.albumId != 0L) {
+                    ContentUris.withAppendedId(ALBUM_ART_BASE_URI, first.albumId)
+                } else {
+                    first.thumbnailUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+                }
             )
         }
-        .sortedBy { it.name.lowercase() }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
+    val artistPrimaryAlbumId = HashMap<Long, Long>(songsByArtistId.size)
+    val artistsById = HashMap<Long, Artist>(songsByArtistId.size)
     val artists = songsByArtistId
         .map { (id, artistSongs) ->
             val artistName = artistNameMap[id] ?: "Unknown Artist"
             val primaryAlbumId = artistSongs.firstOrNull()?.albumId
+            if (primaryAlbumId != null) {
+                artistPrimaryAlbumId[id] = primaryAlbumId
+            }
+            val uniqueAlbumIds = HashSet<Long>(artistSongs.size)
+            for (song in artistSongs) {
+                uniqueAlbumIds.add(song.albumId)
+            }
             Artist(
                 id = id,
                 name = artistName,
                 songCount = artistSongs.size,
-                albumCount = artistSongs.map { it.albumId }.distinct().size,
+                albumCount = uniqueAlbumIds.size,
                 artworkUri = primaryAlbumId?.let { albumId ->
-                    android.content.ContentUris.withAppendedId(
-                        android.net.Uri.parse("content://media/external/audio/albumart"),
-                        albumId
-                    )
+                    ContentUris.withAppendedId(ALBUM_ART_BASE_URI, albumId)
                 }
-            )
+            ).also { artistsById[id] = it }
         }
-        .sortedBy { it.name.lowercase() }
-
-    val artistPrimaryAlbumId = songsByArtistId
-        .mapNotNull { (artistId, artistSongs) ->
-            artistSongs.firstOrNull()?.albumId?.let { artistId to it }
-        }
-        .toMap()
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
     val folders = groupedByFolder
         .map { (path, folderSongs) ->
+            val seenKeys = HashSet<Any>(5)
+            val previewUris = ArrayList<Uri>(5)
+            for (song in folderSongs) {
+                val uri = song.artworkUri
+                val key: Any = if (song.albumId != 0L) song.albumId else uri.toString()
+                if (seenKeys.add(key)) {
+                    previewUris.add(uri)
+                    if (previewUris.size >= 5) break
+                }
+            }
             FolderSummary(
                 path = path,
                 name = path.substringAfterLast('/').ifBlank { path },
-                songCount = folderSongs.size
+                songCount = folderSongs.size,
+                previewArtworkUris = previewUris
             )
         }
-        .sortedBy { it.name.lowercase() }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
     return LibraryCatalog(
         songs = songs,
@@ -116,7 +149,9 @@ fun buildLibraryCatalog(songs: List<Song>): LibraryCatalog {
         artistPrimaryAlbumId = artistPrimaryAlbumId,
         albums = albums,
         artists = artists,
-        folders = folders
+        folders = folders,
+        songsByFolderPath = groupedByFolder,
+        artistsById = artistsById
     )
 }
 

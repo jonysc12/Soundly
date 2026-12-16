@@ -1,10 +1,12 @@
 package com.soundly.ui.componentes
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,24 +30,44 @@ import com.soundly.data.repository.PlayerExpansionMode
 import androidx.compose.animation.core.FastOutSlowInEasing
 import com.soundly.ui.componentes.blendOnSurface
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.soundly.ui.theme.LocalVisualEffects
+import com.soundly.ui.theme.SoundlyMochiSurface
 import kotlinx.coroutines.launch
+import ui.feice.mochi.effect.glass.MochiBackdrop
 
 import kotlin.math.roundToInt
+import kotlin.math.ceil
 
 private const val OVERLAY_DRAG_SENSITIVITY = 0.30f
 
-private class ReusablePlayerShape : Shape {
-    var width = 0f
-    var height = 0f
-    var cornerRadius = 0f
-    
+private class DynamicPlayerShape(
+    val width: Float,
+    val height: Float,
+    val cornerRadius: Float
+) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val w = if (width > 0f) width else size.width
+        val h = if (height > 0f) height else size.height
+        val cr = cornerRadius.coerceAtLeast(0f)
         return Outline.Rounded(
             RoundRect(
-                rect = Rect(offset = Offset.Zero, size = Size(width, height)),
-                cornerRadius = CornerRadius(cornerRadius)
+                rect = Rect(offset = Offset.Zero, size = Size(w, h)),
+                cornerRadius = CornerRadius(cr)
             )
         )
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DynamicPlayerShape) return false
+        return width == other.width && height == other.height && cornerRadius == other.cornerRadius
+    }
+
+    override fun hashCode(): Int {
+        var result = width.hashCode()
+        result = 31 * result + height.hashCode()
+        result = 31 * result + cornerRadius.hashCode()
+        return result
     }
 }
 
@@ -72,6 +94,7 @@ fun FullPlayerOverlay(
     onToggleShuffle: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onVocalLevelChange: (Float) -> Unit = {},
     onSleepTimerSelected: (Int) -> Unit,
     onSleepTimerCancel: () -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -98,6 +121,7 @@ fun FullPlayerOverlay(
     isWideLayout: Boolean = false,
     onMiniTap: () -> Unit = {},
     modifier: Modifier = Modifier,
+    mochiBackdrop: MochiBackdrop? = null,
 ) {
     // REFACTOR: Recolectar todos los estados aquí
     val expansionMode by animationsViewModel.expansionMode.collectAsStateWithLifecycle()
@@ -117,7 +141,16 @@ fun FullPlayerOverlay(
     val textAlignCentered by animationsViewModel.textAlignCentered.collectAsStateWithLifecycle()
     val marqueeTextEnabled by animationsViewModel.marqueeTextEnabled.collectAsStateWithLifecycle()
     val carouselEnabled by animationsViewModel.carouselEnabled.collectAsStateWithLifecycle()
+    val showPlayerLyricsPreview by animationsViewModel.showPlayerLyricsPreview.collectAsStateWithLifecycle()
+    val modernFullBleedArtwork by animationsViewModel.modernFullBleedArtwork.collectAsStateWithLifecycle()
     val playerType by animationsViewModel.playerType.collectAsStateWithLifecycle()
+    val navBarStyle by animationsViewModel.navBarStyle.collectAsStateWithLifecycle()
+    val hideCollapsedMini = navBarStyle == com.soundly.data.repository.NavBarStyle.MOCHI
+    val isSoundlyBlur = !hideCollapsedMini &&
+        miniPlayerStyle == com.soundly.data.repository.MiniPlayerStyle.BLUR
+    val visualEffects = LocalVisualEffects.current
+    val miniBlurActive = isSoundlyBlur &&
+        (visualEffects?.isBlurActive ?: (Build.VERSION.SDK_INT >= 31))
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnFling by rememberUpdatedState(onFling)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
@@ -129,10 +162,11 @@ fun FullPlayerOverlay(
 
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val surfaceColor = MaterialTheme.colorScheme.surface
+    val surfaceContainerHigh = MaterialTheme.colorScheme.surfaceContainerHigh
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
     val rawDominant = if (accentColor != Color.Unspecified) accentColor else rememberDominantColor(fullPlayerState.artworkUri)
     
-    val colorParams = remember(rawDominant, isDarkTheme, surfaceColor, surfaceVariant, miniPlayerStyle, vividColors) {
+    val colorParams = remember(rawDominant, isDarkTheme, surfaceColor, surfaceVariant, miniPlayerStyle, vividColors, isSoundlyBlur) {
         val adaptedDominant = adaptDominantInstant(
             rawColor = rawDominant, 
             isDarkTheme = isDarkTheme, 
@@ -143,7 +177,7 @@ fun FullPlayerOverlay(
         if (!isDarkTheme && vividColors) {
             val baseColor = when(miniPlayerStyle) {
                 com.soundly.data.repository.MiniPlayerStyle.BLUR -> surfaceColor
-                com.soundly.data.repository.MiniPlayerStyle.TINTED -> adaptedDominant.copy(alpha = 0.15f)
+                com.soundly.data.repository.MiniPlayerStyle.TINTED -> blendOnSurface(adaptedDominant, surfaceColor, 0.15f)
                 else -> blendOnSurface(adaptedDominant, surfaceColor, 0.12f)
             }
             val fullColor = blendOnSurface(adaptedDominant, surfaceColor, 0.12f)
@@ -171,7 +205,14 @@ fun FullPlayerOverlay(
             // Determinar contraste basado en el fondo real
             val miniOnBase = if (baseColor.luminance() < 0.52f) Color.White else Color.Black
             
-            val pillColor = blendOnSurface(adaptedDominant, surfaceVariant, if (vividColors) 0.65f else 0.40f)
+            val pillColor = resolveSoundlyTintPillColor(
+                adaptedAccent = adaptedDominant,
+                surfaceVariant = surfaceVariant,
+                onBase = miniOnBase,
+                isDark = isDarkTheme,
+                vividColors = vividColors,
+                isBlur = isSoundlyBlur,
+            )
             val vividFactor = if (vividColors) 0.25f else 0.70f
             val miniAccentVibrant = blendOnSurface(adaptedDominant, miniOnBase, vividFactor)
             val miniSub = miniAccentVibrant.copy(alpha = if (vividColors) 0.85f else 0.82f)
@@ -193,26 +234,30 @@ fun FullPlayerOverlay(
     val dragSensitivityPx = remember(screenHeightPx) { (screenHeightPx * OVERLAY_DRAG_SENSITIVITY).coerceAtLeast(1f) }
     val maxCornerPx = miniHeightPx / 2f
 
-    val easedProgress by remember { derivedStateOf { ProgressiveEasing.transform(progressState.value) } }
-    val effectiveExpansionProgress by remember(expansionMode) {
+    val effectiveExpansionProgress: State<Float> = remember(expansionMode) {
         derivedStateOf {
+            val p = progressState.value
+            val t = ProgressiveEasing.transform(p)
             if (expansionMode == PlayerExpansionMode.ELEVATION) {
-                val startExpansionThreshold = 0.10f 
-                if (easedProgress < startExpansionThreshold) 0f 
-                else (easedProgress - startExpansionThreshold) / (1f - startExpansionThreshold)
+                val startExpansionThreshold = 0.10f
+                if (t < startExpansionThreshold) 0f
+                else (t - startExpansionThreshold) / (1f - startExpansionThreshold)
             } else {
-                easedProgress
+                t
             }
         }
     }
     
     val backHandlerEnabled by remember { derivedStateOf { progressState.value > 0.05f } }
-    val showMini by remember { derivedStateOf { effectiveExpansionProgress < 0.30f } }
-    val shouldComposeFull by remember { derivedStateOf { effectiveExpansionProgress > 0.30f } }
     val isAnimatingState = remember { derivedStateOf { progressState.value > 0f && progressState.value < 1f } }
     val isLayoutCollapsed by remember { derivedStateOf { progressState.value <= 0f } }
+    val isFullPlayerVisible by remember { derivedStateOf { progressState.value > 0.001f } }
 
     BackHandler(enabled = backHandlerEnabled) { onCollapse() }
+
+    // En modo Mochi (mini player integrado en la barra), mientras el reproductor completo está
+    // colapsado (progress <= 0.001f) no montamos ningún nodo de layout, GPU ni FullPlayerContent.
+    if (hideCollapsedMini && !isFullPlayerVisible) return
 
     val density = LocalDensity.current
     val targetWidthPx = remember(screenWidthPx, isWideLayout, density) {
@@ -222,25 +267,24 @@ fun FullPlayerOverlay(
             screenWidthPx
         }
     }
-    val reusableShape = remember { ReusablePlayerShape() }
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
-                .layout { measurable, _ ->
+                .layout { measurable, constraints ->
                     // OPTIMIZACIÓN SUPREMA: Estabilización de Layout
-                    // El nodo de layout solo tiene dos estados: Mini o Full.
-                    // Usamos un boolean derivado para que el layout solo se dispare al INICIO o al FINAL.
+                    // Cuando está colapsado solo medimos el tamaño del mini-player (sin medir FullPlayerContent).
                     val isCollapsed = isLayoutCollapsed
                     
-                    val fullW = targetWidthPx.roundToInt()
-                    val fullH = screenHeightPx.roundToInt()
+                    val fullW = if (isWideLayout) targetWidthPx.roundToInt() else constraints.maxWidth
+                    val fullH = if (constraints.hasBoundedHeight) constraints.maxHeight else screenHeightPx.roundToInt()
 
-                    val w = if (isCollapsed) miniWidthPx.roundToInt() else fullW
-                    val h = if (isCollapsed) miniHeightPx.roundToInt() else fullH
+                    val w = if (isCollapsed) (if (hideCollapsedMini) 0 else miniWidthPx.roundToInt()) else fullW
+                    val h = if (isCollapsed) (if (hideCollapsedMini) 0 else miniHeightPx.roundToInt()) else fullH
 
-                    // Siempre medimos el contenido al tamaño completo para que el árbol interno sea estable
-                    val placeable = measurable.measure(Constraints.fixed(fullW, fullH))
+                    val measureW = if (isCollapsed) w.coerceAtLeast(0) else fullW
+                    val measureH = if (isCollapsed) h.coerceAtLeast(0) else fullH
+                    val placeable = measurable.measure(Constraints.fixed(measureW, measureH))
                     layout(w, h) {
                         placeable.place(0, 0)
                     }
@@ -248,6 +292,18 @@ fun FullPlayerOverlay(
                 .graphicsLayer {
                     val p = progressState.value
                     val t = ProgressiveEasing.transform(p)
+
+                    // En estilos con mini player propio (p. ej. Mochi), cuando está colapsado
+                    // movemos este overlay fuera de pantalla y sin tamaño de clip para que
+                    // nunca intercepte toques ni bloquee el botón de play/pausa del mini player.
+                    if (hideCollapsedMini && p <= 0.005f) {
+                        translationX = -100_000f
+                        translationY = -100_000f
+                        this.shape = DynamicPlayerShape(0f, 0f, 0f)
+                        clip = true
+                        alpha = 0f
+                        return@graphicsLayer
+                    }
                     
                     // 1. Animación de Posición (GPU)
                     val targetXPx = 0f
@@ -276,32 +332,32 @@ fun FullPlayerOverlay(
                     translationY = y
 
                     // 2. Animación de Recorte (GPU Masking)
-                    val et = effectiveExpansionProgress
+                    val et = effectiveExpansionProgress.value
                     
-                    val currentW = lerpF(miniWidthPx, targetWidthPx, et)
+                    val currentW = if (et >= 1f) targetWidthPx else lerpF(miniWidthPx, targetWidthPx, et)
                     val currentH = lerpF(miniHeightPx, screenHeightPx, et)
                     
-                    val cornerPx = if (effectiveExpansionProgress < 0.95f) {
+                    val cornerPx = if (et < 0.95f) {
                         maxCornerPx
                     } else {
-                        val cornerT = (effectiveExpansionProgress - 0.95f) / 0.05f
+                        val cornerT = (et - 0.95f) / 0.05f
                         maxCornerPx * (1f - ProgressiveEasing.transform(cornerT))
                     }
 
                     // OPTIMIZACIÓN: Solo aplicar clip si es estrictamente necesario (ahorra GPU en estado expandido)
-                    val isFullyExpanded = effectiveExpansionProgress >= 1f
+                    val isFullyExpanded = et >= 1f
                     if (!isFullyExpanded) {
-                        reusableShape.width = currentW
-                        reusableShape.height = currentH
-                        reusableShape.cornerRadius = cornerPx
-                        this.shape = reusableShape
+                        this.shape = DynamicPlayerShape(currentW, currentH, cornerPx)
                         clip = true
                     } else {
+                        this.shape = RectangleShape
                         clip = false
                     }
 
                     // 3. Efecto de Descarte Lateral
-                    if (p < 0.05f && swipeToDismiss) {
+                    if (hideCollapsedMini) {
+                        alpha = if (p <= 0.005f) 0f else ((p - 0.005f) / 0.115f).coerceIn(0f, 1f)
+                    } else if (p < 0.05f && swipeToDismiss) {
                         val hOffsetAbs = kotlin.math.abs(horizontalOffset.value)
                         val dismissThreshold = miniWidthPx * 0.45f
                         val dismissProgress = (hOffsetAbs / dismissThreshold).coerceIn(0f, 1f)
@@ -313,28 +369,23 @@ fun FullPlayerOverlay(
                 }
                 .drawWithCache {
                     onDrawBehind {
-                        val p = progressState.value
-                        val t = ProgressiveEasing.transform(p)
-                        val effectiveExpansionProgress = if (expansionMode == PlayerExpansionMode.ELEVATION) {
-                            val startExpansionThreshold = 0.10f
-                            if (t < startExpansionThreshold) 0f else (t - startExpansionThreshold) / (1f - startExpansionThreshold)
-                        } else t
-
-                        val et = effectiveExpansionProgress
+                        val et = effectiveExpansionProgress.value
                         
-                        val bgColor = if (miniPlayerStyle == com.soundly.data.repository.MiniPlayerStyle.BLUR) {
-                            // En modo Blur, usamos un fundido desde el color de superficie al color del reproductor completo
-                            lerp(surfaceColor, colorParams.fullColor, et)
+                        val bgColor = if (hideCollapsedMini) {
+                            val mochiStart = if (!isDarkTheme) Color.White else surfaceContainerHigh
+                            lerp(mochiStart, colorParams.fullColor, et)
+                        } else if (miniBlurActive) {
+                            colorParams.fullColor.copy(alpha = (et / 0.35f).coerceIn(0f, 1f))
                         } else {
                             lerp(colorParams.miniColor, colorParams.fullColor, et)
                         }
                         
-                        val currentW = lerpF(miniWidthPx, targetWidthPx, et)
-                        val currentH = lerpF(miniHeightPx, screenHeightPx, et)
+                        val currentW = if (et >= 1f) size.width else lerpF(miniWidthPx, targetWidthPx, et)
+                        val currentH = if (et >= 1f) size.height else lerpF(miniHeightPx, screenHeightPx, et)
                         
-                        val cornerPx = if (effectiveExpansionProgress < 0.95f) maxCornerPx
+                        val cornerPx = if (et < 0.95f) maxCornerPx
                         else {
-                            val cornerT = (effectiveExpansionProgress - 0.95f) / 0.05f
+                            val cornerT = (et - 0.95f) / 0.05f
                             maxCornerPx * (1f - ProgressiveEasing.transform(cornerT))
                         }
                         
@@ -345,10 +396,11 @@ fun FullPlayerOverlay(
                         )
                     }
                 }
-                .pointerInput(screenHeightPx) {
+                .pointerInput(screenHeightPx, hideCollapsedMini) {
                     val velocityTracker = VelocityTracker()
                     detectDragGestures(
                         onDragEnd = {
+                            if (hideCollapsedMini && progressState.value <= 0.005f) return@detectDragGestures
                             val v = velocityTracker.calculateVelocity()
                             velocityTracker.resetTracking()
                             hasTriggeredHaptic = false
@@ -374,6 +426,7 @@ fun FullPlayerOverlay(
                             currentOnFling(v.y)
                         },
                         onDrag = { change, dragAmount ->
+                            if (hideCollapsedMini && progressState.value <= 0.005f) return@detectDragGestures
                             velocityTracker.addPointerInputChange(change)
                             val isMiniPlayer = progressState.value < 0.05f
                             
@@ -403,17 +456,114 @@ fun FullPlayerOverlay(
                 },
             contentAlignment = Alignment.TopStart, // ALINEACIÓN CRÍTICA: Los elementos deben empezar en 0,0 para el recorte GPU
         ) {
-            if (showMini) {
-                // Contenedor del Mini Player con tamaño ESTABLE para evitar tirones
+            val showMiniContent by remember { derivedStateOf { effectiveExpansionProgress.value < 0.35f } }
+            if (miniBlurActive && mochiBackdrop != null && showMiniContent) {
+                val miniHeightDp = with(density) { miniHeightPx.toDp() }
+                SoundlyMochiSurface(
+                    modifier = Modifier
+                        .size(
+                            width = with(density) { miniWidthPx.toDp() },
+                            height = miniHeightDp,
+                        )
+                        .graphicsLayer {
+                            alpha = 1f - (effectiveExpansionProgress.value / 0.35f).coerceIn(0f, 1f)
+                        },
+                    shape = CircleShape,
+                    cornerRadius = miniHeightDp / 2f,
+                    surfaceColor = surfaceColor,
+                    isDark = isDarkTheme,
+                    backdrop = mochiBackdrop,
+                    forceFrosted = false,
+                    tint = if (visualEffects?.isLiquidGlassActive == true) {
+                        surfaceColor.copy(alpha = if (isDarkTheme) 0.22f else 0.14f)
+                    } else {
+                        surfaceColor.copy(alpha = 0.57f)
+                    },
+                    shadowVisibility = { 0f },
+                ) {}
+            }
+
+            // 1. Contenedor del Full Player: solo se compone mientras se expande o está abierto
+            // (el fade-in visual no comienza hasta et > 0.18f, por lo que montar en progress > 0.001f
+            // conserva la animación intacta y elimina 100% de shaders/blurs/tickers ocultos en Home).
+            if (isFullPlayerVisible) {
+                val musicVideoPresented = remember(effectiveExpansionProgress) {
+                    { effectiveExpansionProgress.value >= 0.98f }
+                }
                 Box(
                     modifier = Modifier
-                        .width(with(LocalDensity.current) { miniWidthPx.toDp() })
-                        .height(with(LocalDensity.current) { miniHeightPx.toDp() })
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val et = effectiveExpansionProgress.value
+                            val alphaIn = if (et <= 0.18f) 0f else ((et - 0.18f) / 0.45f).coerceIn(0f, 1f)
+                            alpha = ProgressiveEasing.transform(alphaIn)
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
+                ) {
+                    CompositionLocalProvider(
+                        LocalMusicVideoPresented provides musicVideoPresented,
+                        LocalPlayerBackdropBlurEnabled provides true,
+                    ) {
+                        FullPlayerContent(
+                            state = fullPlayerState,
+                            onCollapse = onCollapse,
+                            onPlayPause = onPlayPause,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                            onSeek = onSeek,
+                            onToggleShuffle = onToggleShuffle,
+                            onToggleFavorite = onToggleFavorite,
+                            onCycleRepeat = onCycleRepeat,
+                            onVocalLevelChange = onVocalLevelChange,
+                            onSleepTimerSelected = onSleepTimerSelected,
+                            onSleepTimerCancel = onSleepTimerCancel,
+                            onMoveQueueItem = onMoveQueueItem,
+                            onPlaySong = onPlaySong,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onAddToPlaylist = onAddToPlaylist,
+                            onHideSong = onHideSong,
+                            onOpenAlbum = onOpenAlbum,
+                            onArtistClick = onArtistClick,
+                            userPlaylists = userPlaylists,
+                            playlistMembershipBySong = playlistMembershipBySong,
+                            isWideLayout = isWideLayout,
+                            progressBarType = progressBarType,
+                            showThumb = showThumb,
+                            progressBarThickness = progressBarThickness,
+                            artworkShape = artworkShape,
+                            vividColors = vividColors,
+                            lyricsExpansionSpeed = lyricsExpansionSpeed,
+                            useLyricsAgslAnimation = useLyricsAgslAnimation,
+                            textAlignCentered = textAlignCentered,
+                            marqueeTextEnabled = marqueeTextEnabled,
+                            carouselEnabled = carouselEnabled,
+                            showLyricsPreview = showPlayerLyricsPreview,
+                            fullBleedArtwork = modernFullBleedArtwork,
+                            playerType = playerType,
+                            accentColor = rawDominant
+                        )
+                    }
+                }
+            }
+
+            // 2. Contenedor del Mini Player: ENCIMA en Z-order cuando está colapsado para responder al toque
+            if (showMiniContent && !hideCollapsedMini) {
+                val miniDensity = LocalDensity.current
+                Box(
+                    modifier = Modifier
+                        .width(with(miniDensity) { miniWidthPx.toDp() })
+                        .height(with(miniDensity) { miniHeightPx.toDp() })
                         .graphicsLayer { 
-                            val alphaOut = ((0.30f - effectiveExpansionProgress) / 0.30f).coerceIn(0f, 1f)
+                            val et = effectiveExpansionProgress.value
+                            val alphaOut = if (et >= 0.32f) 0f else ((0.32f - et) / 0.32f)
                             alpha = ProgressiveEasing.transform(alphaOut)
                         }
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onMiniTap),
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() }, 
+                            indication = null, 
+                            onClick = onMiniTap
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     MiniPlayerBody(
@@ -432,54 +582,6 @@ fun FullPlayerOverlay(
                         miniProgressBarThickness = miniProgressBarThickness,
                         showPrevious = showMiniPrevious,
                         marqueeTextEnabled = marqueeTextEnabled,
-                    )
-                }
-            }
-
-            if (shouldComposeFull) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { 
-                            // El contenido aparece progresivamente desde el 30% hasta el 70%
-                            val alphaIn = ((effectiveExpansionProgress - 0.30f) / 0.40f).coerceIn(0f, 1f)
-                            alpha = ProgressiveEasing.transform(alphaIn)
-                        },
-                ) {
-                    FullPlayerContent(
-                        state = fullPlayerState,
-                        onCollapse = onCollapse,
-                        onPlayPause = onPlayPause,
-                        onNext = onNext,
-                        onPrevious = onPrevious,
-                        onSeek = onSeek,
-                        onToggleShuffle = onToggleShuffle,
-                        onToggleFavorite = onToggleFavorite,
-                        onCycleRepeat = onCycleRepeat,
-                        onSleepTimerSelected = onSleepTimerSelected,
-                        onSleepTimerCancel = onSleepTimerCancel,
-                        onMoveQueueItem = onMoveQueueItem,
-                        onPlaySong = onPlaySong,
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onAddToPlaylist = onAddToPlaylist,
-                        onHideSong = onHideSong,
-                        onOpenAlbum = onOpenAlbum,
-                        onArtistClick = onArtistClick,
-                        userPlaylists = userPlaylists,
-                        playlistMembershipBySong = playlistMembershipBySong,
-                        isWideLayout = isWideLayout,
-                        progressBarType = progressBarType,
-                        showThumb = showThumb,
-                        progressBarThickness = progressBarThickness,
-                        artworkShape = artworkShape,
-                        vividColors = vividColors,
-                        lyricsExpansionSpeed = lyricsExpansionSpeed,
-                        useLyricsAgslAnimation = useLyricsAgslAnimation,
-                        textAlignCentered = textAlignCentered,
-                        marqueeTextEnabled = marqueeTextEnabled,
-                        carouselEnabled = carouselEnabled,
-                        playerType = playerType
                     )
                 }
             }
@@ -505,6 +607,7 @@ fun FullPlayerOverlay(
     onToggleShuffle: () -> Unit,
     onToggleFavorite: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onVocalLevelChange: (Float) -> Unit = {},
     onSleepTimerSelected: (Int) -> Unit,
     onSleepTimerCancel: () -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
@@ -531,6 +634,7 @@ fun FullPlayerOverlay(
     isWideLayout: Boolean = false,
     onMiniTap: () -> Unit = {},
     modifier: Modifier = Modifier,
+    mochiBackdrop: MochiBackdrop? = null,
 ) {
     val progressState = rememberUpdatedState(progress)
     FullPlayerOverlay(
@@ -546,6 +650,7 @@ fun FullPlayerOverlay(
         onToggleShuffle = onToggleShuffle,
         onToggleFavorite = onToggleFavorite,
         onCycleRepeat = onCycleRepeat,
+        onVocalLevelChange = onVocalLevelChange,
         onSleepTimerSelected = onSleepTimerSelected,
         onSleepTimerCancel = onSleepTimerCancel,
         onMoveQueueItem = onMoveQueueItem,
@@ -572,6 +677,7 @@ fun FullPlayerOverlay(
         isWideLayout = isWideLayout,
         onMiniTap = onMiniTap,
         modifier = modifier,
+        mochiBackdrop = mochiBackdrop,
     )
 }
 

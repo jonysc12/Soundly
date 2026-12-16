@@ -8,9 +8,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.soundly.cloud.deriveSharedHttpClient
+import com.soundly.player.lyrics.AppleMusicTokenCache
+import com.soundly.player.lyrics.LyricsProviders
+import com.soundly.player.lyrics.LyricsSource
+import com.soundly.player.lyrics.toUiState
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -21,13 +27,15 @@ import java.nio.charset.StandardCharsets
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LyricsRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "LyricsRepository"
         private const val LRCLIB_BASE_URL = "https://lrclib.net/api"
-        private const val MAX_MEMORY_CACHE_SIZE = 24
+        private const val MAX_MEMORY_CACHE_SIZE = 64
+        internal const val MAX_EMBEDDED_LYRICS_BYTES = 4 * 1024 * 1024
         private val SUPPORTED_SIDECAR_EXTENSIONS = listOf("lrc", "elrc", "ttml", "txt")
         private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "mp4", "alac")
         private val TEXT_LYRICS_KEYS = listOf(
@@ -41,16 +49,309 @@ class LyricsRepository(private val context: Context) {
             "elrc",
             "karaoke"
         )
+        private val lineTimestampRegex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]""")
+        private val wordTimestampRegex = Regex("""<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>""")
+
+        internal data class EmbeddedLyricsPayload(
+            val content: String,
+            val formatHint: LyricsFormat,
+            val score: Int,
+        )
+
+        internal fun buildCacheKey(
+            audioFile: File?,
+            audioUri: Uri?,
+            videoId: String?,
+            title: String,
+            artist: String
+        ): String {
+            val normalizedTitle = title.trim().lowercase(Locale.ROOT)
+            val normalizedArtist = artist.trim().lowercase(Locale.ROOT)
+            val fileKey = audioFile?.absolutePath
+            val stableSourceKey = when {
+                fileKey != null -> "file:$fileKey"
+                !videoId.isNullOrBlank() -> "vid:${videoId.trim()}"
+                normalizedTitle.isNotBlank() || normalizedArtist.isNotBlank() -> null
+                else -> audioUri?.toString()?.let { "uri:$it" }
+            }
+            return listOfNotNull(stableSourceKey, normalizedTitle, normalizedArtist).joinToString("|")
+        }
+
+        internal fun extractEmbeddedLyricsFromStream(stream: InputStream): EmbeddedLyricsPayload? =
+            stream.use { input ->
+                val header = ByteArray(10)
+                if (!readFully(input, header, 0, header.size)) return@use null
+                if (!header.copyOfRange(0, 3).contentEquals(byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte()))) {
+                    return@use null
+                }
+
+                val version = header[3].toInt() and 0xFF
+                val flags = header[5].toInt() and 0xFF
+                val tagSize = decodeSynchsafeInt(header, 6)
+                if (tagSize <= 0 || tagSize > MAX_EMBEDDED_LYRICS_BYTES) {
+                    if (tagSize > MAX_EMBEDDED_LYRICS_BYTES) {
+                        runCatching { Log.w(TAG, "Omitiendo tag ID3 corrupto/sobredimensionado ($tagSize bytes)") }
+                    }
+                    return@use null
+                }
+
+                val tagData = ByteArray(tagSize)
+                if (!readFully(input, tagData, 0, tagSize)) return@use null
+
+                val normalizedTagData = if ((flags and 0x80) != 0) removeUnsynchronization(tagData) else tagData
+
+                var offset = skipExtendedHeader(normalizedTagData, version, flags)
+                var bestCandidate: EmbeddedLyricsPayload? = null
+                while (offset + 10 <= normalizedTagData.size) {
+                    val frameId = normalizedTagData.decodeToString(offset, offset + 4)
+                    if (frameId.all { it == '\u0000' }) break
+
+                    val frameSize = decodeFrameSize(normalizedTagData, offset + 4, version)
+                    if (frameSize <= 0 || frameSize > normalizedTagData.size - offset - 10) break
+                    val frameFlags = normalizedTagData.copyOfRange(offset + 8, offset + 10)
+                    val frameData = normalizedTagData.copyOfRange(offset + 10, offset + 10 + frameSize)
+                    val preparedFrameData = prepareFrameData(frameData, frameFlags, version)
+
+                    val candidate = when (frameId) {
+                        "USLT" -> parseUsltFrame(preparedFrameData)
+                        "SYLT" -> parseSyltFrame(preparedFrameData)
+                        "TXXX" -> parseTxxxFrame(preparedFrameData)
+                        "COMM" -> parseCommentFrame(preparedFrameData)
+                        else -> null
+                    }
+
+                    if (candidate != null && candidate.score > (bestCandidate?.score ?: Int.MIN_VALUE)) {
+                        bestCandidate = candidate
+                    }
+
+                    offset += 10 + frameSize
+                }
+                bestCandidate
+            }
+
+        private fun detectEmbeddedFormatHint(content: String): LyricsFormat = when {
+            content.contains("<tt", ignoreCase = true) -> LyricsFormat.TTML
+            lineTimestampRegex.containsMatchIn(content) && wordTimestampRegex.containsMatchIn(content) -> LyricsFormat.ELRC
+            lineTimestampRegex.containsMatchIn(content) -> LyricsFormat.LRC
+            else -> LyricsFormat.PLAIN
+        }
+
+        private fun parseUsltFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
+            if (frameData.size < 5) return null
+            val encoding = frameData[0].toInt() and 0xFF
+            val descriptorStart = 4
+            val descriptorEnd = findTerminator(frameData, descriptorStart, encoding) ?: return null
+            val lyricsStart = descriptorEnd + terminatorLength(encoding)
+            if (lyricsStart >= frameData.size) return null
+            val lyrics = decodeText(frameData, lyricsStart, frameData.size, encoding).trim()
+            if (lyrics.isBlank()) return null
+            return EmbeddedLyricsPayload(
+                content = lyrics,
+                formatHint = detectEmbeddedFormatHint(lyrics),
+                score = if (lineTimestampRegex.containsMatchIn(lyrics)) 3 else 2
+            )
+        }
+
+        private fun parseTxxxFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
+            if (frameData.isEmpty()) return null
+            val encoding = frameData[0].toInt() and 0xFF
+            val descriptionEnd = findTerminator(frameData, 1, encoding) ?: return null
+            val description = decodeText(frameData, 1, descriptionEnd, encoding).trim().lowercase(Locale.US)
+            val valueStart = descriptionEnd + terminatorLength(encoding)
+            if (valueStart >= frameData.size) return null
+            val value = decodeText(frameData, valueStart, frameData.size, encoding).trim()
+            if (value.isBlank()) return null
+            val looksLikeLyrics = description.contains("lyric") || description.contains("lrc") || description.contains("ttml")
+            if (!looksLikeLyrics) return null
+            return EmbeddedLyricsPayload(
+                content = value,
+                formatHint = detectEmbeddedFormatHint(value),
+                score = 1
+            )
+        }
+
+        private fun parseCommentFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
+            if (frameData.size < 5) return null
+            val encoding = frameData[0].toInt() and 0xFF
+            val descriptionStart = 4
+            val descriptionEnd = findTerminator(frameData, descriptionStart, encoding) ?: return null
+            val description = decodeText(frameData, descriptionStart, descriptionEnd, encoding).trim().lowercase(Locale.US)
+            val textStart = descriptionEnd + terminatorLength(encoding)
+            if (textStart >= frameData.size) return null
+            val text = decodeText(frameData, textStart, frameData.size, encoding).trim()
+            if (text.isBlank()) return null
+            val looksLikeLyrics = description.contains("lyric") || description.contains("karaoke") || lineTimestampRegex.containsMatchIn(text)
+            if (!looksLikeLyrics) return null
+            return EmbeddedLyricsPayload(
+                content = text,
+                formatHint = detectEmbeddedFormatHint(text),
+                score = if (lineTimestampRegex.containsMatchIn(text)) 2 else 1
+            )
+        }
+
+        private fun parseSyltFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
+            if (frameData.size < 7) return null
+            val encoding = frameData[0].toInt() and 0xFF
+            val timeStampFormat = frameData[4].toInt() and 0xFF
+            val contentType = frameData[5].toInt() and 0xFF
+            if (contentType != 1 && contentType != 0) return null
+
+            val descriptionEnd = findTerminator(frameData, 6, encoding) ?: return null
+            var cursor = descriptionEnd + terminatorLength(encoding)
+            val builder = StringBuilder()
+
+            while (cursor < frameData.size) {
+                val textEnd = findTerminator(frameData, cursor, encoding) ?: break
+                val chunk = decodeText(frameData, cursor, textEnd, encoding).trim()
+                val timeStart = textEnd + terminatorLength(encoding)
+                if (timeStart + 4 > frameData.size) break
+                val timestampRaw = ByteBuffer.wrap(frameData, timeStart, 4).order(ByteOrder.BIG_ENDIAN).int.toLong()
+                val timestampMs = when (timeStampFormat) {
+                    1 -> timestampRaw
+                    2 -> timestampRaw
+                    else -> timestampRaw
+                }
+                if (chunk.isNotBlank()) {
+                    if (builder.isNotEmpty()) builder.append('\n')
+                    builder.append(formatAsLrcTimestamp(timestampMs)).append(chunk)
+                }
+                cursor = timeStart + 4
+            }
+
+            val content = builder.toString().trim()
+            if (content.isBlank()) return null
+            return EmbeddedLyricsPayload(
+                content = content,
+                formatHint = LyricsFormat.LRC,
+                score = 4
+            )
+        }
+
+        private fun decodeSynchsafeInt(data: ByteArray, start: Int): Int =
+            ((data[start].toInt() and 0x7F) shl 21) or
+                ((data[start + 1].toInt() and 0x7F) shl 14) or
+                ((data[start + 2].toInt() and 0x7F) shl 7) or
+                (data[start + 3].toInt() and 0x7F)
+
+        private fun decodeFrameSize(data: ByteArray, start: Int, version: Int): Int =
+            if (version >= 4) {
+                decodeSynchsafeInt(data, start)
+            } else {
+                ByteBuffer.wrap(data, start, 4).order(ByteOrder.BIG_ENDIAN).int
+            }
+
+        private fun skipExtendedHeader(data: ByteArray, version: Int, flags: Int): Int {
+            val hasExtendedHeader = when (version) {
+                3 -> (flags and 0x40) != 0
+                4 -> (flags and 0x40) != 0
+                else -> false
+            }
+            if (!hasExtendedHeader || data.size < 4) return 0
+
+            val headerSize = if (version >= 4) {
+                decodeSynchsafeInt(data, 0)
+            } else {
+                ByteBuffer.wrap(data, 0, 4).order(ByteOrder.BIG_ENDIAN).int
+            }
+            return headerSize.coerceIn(0, data.size)
+        }
+
+        private fun prepareFrameData(frameData: ByteArray, frameFlags: ByteArray, version: Int): ByteArray {
+            if (version < 4 || frameFlags.size < 2) return frameData
+            val secondFlagByte = frameFlags[1].toInt() and 0xFF
+            val unsynchronised = (secondFlagByte and 0x02) != 0
+            return if (unsynchronised) removeUnsynchronization(frameData) else frameData
+        }
+
+        private fun removeUnsynchronization(data: ByteArray): ByteArray {
+            val result = ByteArray(data.size)
+            var writeIndex = 0
+            var index = 0
+            while (index < data.size) {
+                val current = data[index]
+                if (current == 0xFF.toByte() && index + 1 < data.size && data[index + 1] == 0x00.toByte()) {
+                    result[writeIndex++] = current
+                    index += 2
+                } else {
+                    result[writeIndex++] = current
+                    index += 1
+                }
+            }
+            return result.copyOf(writeIndex)
+        }
+
+        private fun findTerminator(data: ByteArray, start: Int, encoding: Int): Int? {
+            val terminatorLength = terminatorLength(encoding)
+            var index = start
+            while (index + terminatorLength <= data.size) {
+                val isTerminator = when (terminatorLength) {
+                    2 -> data[index] == 0.toByte() && data.getOrElse(index + 1) { 1.toByte() } == 0.toByte()
+                    else -> data[index] == 0.toByte()
+                }
+                if (isTerminator) return index
+                index += terminatorLength
+            }
+            return null
+        }
+
+        private fun terminatorLength(encoding: Int): Int =
+            if (encoding == 1 || encoding == 2) 2 else 1
+
+        private fun decodeText(data: ByteArray, start: Int, end: Int, encoding: Int): String {
+            val safeStart = start.coerceAtLeast(0)
+            val safeEnd = end.coerceAtMost(data.size)
+            if (safeStart >= safeEnd) return ""
+            val slice = data.copyOfRange(safeStart, safeEnd)
+            val charset: Charset = when (encoding) {
+                1 -> StandardCharsets.UTF_16
+                2 -> Charset.forName("UTF-16BE")
+                3 -> StandardCharsets.UTF_8
+                else -> StandardCharsets.ISO_8859_1
+            }
+            return slice.toString(charset).replace("\u0000", "")
+        }
+
+        private fun readFully(input: InputStream, buffer: ByteArray, offset: Int, length: Int): Boolean {
+            var totalRead = 0
+            while (totalRead < length) {
+                val read = input.read(buffer, offset + totalRead, length - totalRead)
+                if (read <= 0) return false
+                totalRead += read
+            }
+            return true
+        }
+
+        private fun formatAsLrcTimestamp(timestampMs: Long): String {
+            val safe = timestampMs.coerceAtLeast(0L)
+            val totalSeconds = safe / 1000
+            val minutes = totalSeconds / 60
+            val seconds = totalSeconds % 60
+            val centiseconds = (safe % 1000) / 10
+            return "[%02d:%02d.%02d]".format(minutes, seconds, centiseconds)
+        }
     }
 
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val cacheCleaned = AtomicBoolean(false)
 
-    private var cachedAppleToken: String? = null
-    private var appleTokenExpiry: Long = 0L
+    private fun cleanCorruptCacheOnce() {
+        if (!cacheCleaned.compareAndSet(false, true)) return
+        runCatching {
+            val dir = ensureLyricsDir()
+            dir.listFiles()?.forEach { file ->
+                val text = file.readText()
+                if (text.contains("Wob gopini") || text.contains("Tefe woxica") || text.contains("226291677") || !isPrintableText(text)) {
+                    Log.w(TAG, "Deleting bad/mock cached lyrics file: ${file.name}")
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private val okHttpClient: OkHttpClient = deriveSharedHttpClient {
+        connectTimeout(10, TimeUnit.SECONDS)
+        readTimeout(10, TimeUnit.SECONDS)
+        followRedirects(true)
+    }
 
     private val memoryCache = LinkedHashMap<String, LyricsUiState>(MAX_MEMORY_CACHE_SIZE, 0.75f, true)
     private val memoryCacheLock = Mutex()
@@ -61,33 +362,60 @@ class LyricsRepository(private val context: Context) {
         title: String,
         artist: String,
         album: String? = null,
-        duration: Long? = null
+        duration: Long? = null,
+        videoId: String? = null,
+        isrc: String? = null,
+        /** Fuentes habilitadas; null = todas las visibles. */
+        sources: Set<LyricsSource>? = null,
+        /** Prioridad de consulta; null = la de [LyricsSource.offered]. */
+        order: List<LyricsSource>? = null,
     ): LyricsUiState = withContext(Dispatchers.IO) {
-        val cacheKey = buildCacheKey(audioFile, audioUri, title, artist)
+        cleanCorruptCacheOnce()
+        val cacheKey = buildCacheKey(audioFile, audioUri, videoId, title, artist)
         memoryCacheLock.withLock {
             memoryCache[cacheKey]
         }?.let { return@withContext it }
 
+        val allowFallbackProviders = sources == null || sources.isNotEmpty()
         val lyrics = loadFromSeparateFile(audioFile, artist)
             ?: loadFromLocalCache(audioFile, title, artist)
             ?: loadFromEmbeddedAudio(audioFile, audioUri, artist)
-            ?: fetchFromAppleMusic(title, artist, album, duration)?.also { fetched ->
-                persistApiResult(audioFile, title, artist, fetched)
-            }
-            ?: fetchFromMusixmatch(title, artist, duration)?.also { fetched ->
-                persistApiResult(audioFile, title, artist, fetched)
-            }
-            ?: fetchFromLrclib(title, artist, album, duration)?.also { fetched ->
-                persistApiResult(audioFile, title, artist, fetched)
-            }
+            // La carrera de fuentes de [LyricsProviders]: todas a la vez, tomadas
+            // en orden, y una respuesta palabra a palabra gana de plano. Incluye
+            // también a Musixmatch respetando [sources] y [order].
+            ?: LyricsProviders.lyrics(
+                title = title,
+                artist = artist,
+                album = album,
+                durationMs = duration ?: 0L,
+                videoId = videoId,
+                isrc = isrc,
+                sources = sources ?: LyricsSource.offered.toSet(),
+                order = order ?: LyricsSource.offered,
+                musixmatchFetcher = { fetchFromMusixmatch(title, artist, duration) },
+            )?.toUiState()
+                ?.takeIf { !it.isEmpty && !isGarbageLyrics(it) }
+                ?.also { fetched ->
+                    persistApiResult(audioFile, title, artist, fetched)
+                }
+            // Última reserva cuando ninguna fuente de la carrera respondió.
+            ?: (if (allowFallbackProviders) {
+                fetchFromAppleMusic(title, artist, album, duration)?.also { fetched ->
+                    persistApiResult(audioFile, title, artist, fetched)
+                }
+            } else {
+                null
+            })
             ?: LyricsUiState()
 
-        memoryCacheLock.withLock {
-            memoryCache[cacheKey] = lyrics
-            trimMemoryCacheLocked()
+        if (!lyrics.isEmpty) {
+            memoryCacheLock.withLock {
+                memoryCache[cacheKey] = lyrics
+                trimMemoryCacheLocked()
+            }
         }
 
-        Log.d(TAG, "Lyrics loaded for '$title' - '$artist' via ${lyrics.retrievalMethod} (Provider: ${lyrics.provider ?: "None"})")
+        Log.d(TAG, "Lyrics loaded for '$title' - '$artist' via ${lyrics.retrievalMethod} (Provider: ${lyrics.provider ?: "None"}, lines=${lyrics.syncedLines.size})")
         lyrics
     }
 
@@ -105,157 +433,7 @@ class LyricsRepository(private val context: Context) {
         }
     }
 
-    private suspend fun getAppleDeveloperToken(): String? {
-        if (cachedAppleToken != null && System.currentTimeMillis() < appleTokenExpiry) {
-            return cachedAppleToken
-        }
-
-        return withContext(Dispatchers.IO) {
-            try {
-                Log.d(TAG, "Scraping fresh Apple Music Developer Token...")
-
-                val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-                // Probar tanto music.apple.com como beta
-                val homeUrls = listOf(
-                    "https://music.apple.com/us/browse",
-                    "https://music.apple.com",
-                    "https://beta.music.apple.com"
-                )
-
-                var html: String? = null
-                var baseUrl = "https://music.apple.com"
-
-                for (url in homeUrls) {
-                    val response = okHttpClient.newCall(
-                        Request.Builder()
-                            .url(url)
-                            .header("User-Agent", userAgent)
-                            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                            .header("Accept-Language", "en-US,en;q=0.9")
-                            .build()
-                    ).execute()
-
-                    if (response.isSuccessful) {
-                        html = response.body?.string()
-                        baseUrl = url.removeSuffix("/us/browse").removeSuffix("/")
-                        if (html != null) break
-                    }
-                }
-
-                if (html.isNullOrBlank()) {
-                    Log.e(TAG, "Failed to load any Apple Music homepage")
-                    return@withContext null
-                }
-
-                // 1) Token directo en HTML (raro, pero posible)
-                extractJwt(html)?.let { token ->
-                    Log.d(TAG, "Found Apple Token in HTML (len=${token.length})")
-                    cacheToken(token)
-                    return@withContext cachedAppleToken
-                }
-
-                // 2) Buscar TODOS los scripts de assets (no solo index)
-                val scriptPaths = mutableSetOf<String>()
-
-                // Patrones actuales usados por gamdl / freyr / Manzana
-                val scriptPatterns = listOf(
-                    Regex("""src=["'](/assets/index[~-][^"']+\.js)["']"""),
-                    Regex("""src=["'](/assets/index-legacy[~-][^"']+\.js)["']"""),
-                    Regex("""src=["'](/assets/[^"']*index[^"']*\.js)["']"""),
-                    Regex("""["'](/assets/index[~-][a-z0-9]+\.js)["']"""),
-                    Regex("""(/assets/index~[a-f0-9]+\.js)"""),
-                    Regex("""(/assets/index-legacy~[a-f0-9]+\.js)""")
-                )
-
-                for (pattern in scriptPatterns) {
-                    pattern.findAll(html).forEach { match ->
-                        val path = match.groupValues.getOrNull(1) ?: match.value
-                        if (path.startsWith("/assets/")) scriptPaths.add(path)
-                    }
-                }
-
-                // También buscar scripts type=module (como hace Manzana)
-                Regex("""<script[^>]+type=["']module["'][^>]+src=["']([^"']+)["']""")
-                    .findAll(html)
-                    .forEach { scriptPaths.add(it.groupValues[1]) }
-
-                Log.d(TAG, "Found ${scriptPaths.size} candidate scripts: $scriptPaths")
-
-                for (scriptPath in scriptPaths) {
-                    val fullUrl = if (scriptPath.startsWith("http")) scriptPath else "$baseUrl$scriptPath"
-                    Log.d(TAG, "Checking script: $fullUrl")
-
-                    val jsContent = try {
-                        okHttpClient.newCall(
-                            Request.Builder()
-                                .url(fullUrl)
-                                .header("User-Agent", userAgent)
-                                .header("Accept", "*/*")
-                                .header("Referer", "$baseUrl/")
-                                .build()
-                        ).execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                Log.w(TAG, "Script failed ${resp.code}: $fullUrl")
-                                null
-                            } else {
-                                resp.body?.string()
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Error downloading script $fullUrl: ${e.message}")
-                        null
-                    } ?: continue
-
-                    extractJwt(jsContent)?.let { token ->
-                        Log.d(TAG, "Successfully scraped Apple Token from $scriptPath (len=${token.length})")
-                        cacheToken(token)
-                        return@withContext cachedAppleToken
-                    }
-                }
-
-                Log.e(TAG, "JWT not found in HTML or any identified scripts")
-                null
-            } catch (e: Exception) {
-                Log.e(TAG, "Error scraping Apple Music token", e)
-                null
-            }
-        }
-    }
-
-    /** Extrae el JWT privilegiado de Apple Music (WebPlayKid) */
-    private fun extractJwt(content: String): String? {
-        // 1. El header exacto que usa Apple Music web (más fiable)
-        val privilegedHeader = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6IldlYlBsYXlLaWQifQ"
-        val privilegedRegex = Regex("""($privilegedHeader\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)""")
-        privilegedRegex.find(content)?.groupValues?.get(1)?.let { return it }
-
-        // 2. Cualquier JWT entre comillas (estilo gamdl actual)
-        val quotedJwt = Regex(""""(eyJ[A-Za-z0-9\-_]+\.eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)"""")
-        quotedJwt.find(content)?.groupValues?.get(1)?.let { token ->
-            if (token.length > 200) return token
-        }
-
-        // 3. JWT sin comillas (estilo Manzana / AppleMusicDecrypt)
-        val bareJwt = Regex("""(?=eyJh)(eyJ[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+)""")
-        bareJwt.findAll(content)
-            .map { it.groupValues[1] }
-            .filter { it.length > 300 }
-            .maxByOrNull { it.length }
-            ?.let { return it }
-
-        // 4. Fallback genérico
-        val generic = Regex("""eyJ[a-zA-Z0-9\-_]+\.eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+""")
-        return generic.findAll(content)
-            .map { it.value }
-            .filter { it.length > 300 }
-            .maxByOrNull { it.length }
-    }
-
-    private fun cacheToken(token: String) {
-        cachedAppleToken = if (token.startsWith("Bearer ")) token else "Bearer $token"
-        appleTokenExpiry = System.currentTimeMillis() + 3_600_000 // 1 hora
-    }
+    private suspend fun getAppleDeveloperToken(): String? = AppleMusicTokenCache.getBearerToken()
 
     suspend fun fetchFromAppleMusic(
         title: String,
@@ -264,10 +442,12 @@ class LyricsRepository(private val context: Context) {
         duration: Long? = null
     ): LyricsUiState? = withContext(Dispatchers.IO) {
         try {
+            val cleanArtist = sanitizeSearchTerm(artist).ifBlank { artist }
+            val cleanTitle = sanitizeSearchTerm(title).ifBlank { title }
             val token = getAppleDeveloperToken() ?: return@withContext null
-            Log.d(TAG, "Fetching from Apple Music: $artist - $title")
+            Log.d(TAG, "Fetching from Apple Music: $cleanArtist - $cleanTitle")
 
-            val query = "$artist $title"
+            val query = "$cleanArtist $cleanTitle"
             val searchUrl = "https://itunes.apple.com/search?term=${Uri.encode(query)}&media=music&limit=5"
 
             // Buscar varios resultados y elegir el mejor match
@@ -461,7 +641,9 @@ class LyricsRepository(private val context: Context) {
         durationMs: Long? = null
     ): LyricsUiState? = withContext(Dispatchers.IO) {
         try {
-            Log.d(TAG, "Fetching from Musixmatch (desktop API): $artist - $title")
+            val cleanArtist = sanitizeSearchTerm(artist).ifBlank { artist }
+            val cleanTitle = sanitizeSearchTerm(title).ifBlank { title }
+            Log.d(TAG, "Fetching from Musixmatch (desktop API): $cleanArtist - $cleanTitle")
 
             val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             val guid = java.util.UUID.randomUUID().toString()
@@ -506,8 +688,8 @@ class LyricsRepository(private val context: Context) {
                     "subtitle_format=lrc&" +
                     "optional_calls=track.richsync&" +
                     "part=track_performer_tagging,track_structure&" +
-                    "q_artist=${Uri.encode(artist)}&" +
-                    "q_track=${Uri.encode(title)}&" +
+                    "q_artist=${Uri.encode(cleanArtist)}&" +
+                    "q_track=${Uri.encode(cleanTitle)}&" +
                     "usertoken=${Uri.encode(userToken)}&" +
                     "app_id=web-desktop-app-v1.0&" +
                     "t=${System.currentTimeMillis()}" +
@@ -539,8 +721,16 @@ class LyricsRepository(private val context: Context) {
                 ?.optJSONObject("body")
                 ?.optJSONObject("track")
 
-            val trackId = trackObj?.optLong("track_id")?.takeIf { it > 0 }
-            val commontrackId = trackObj?.optLong("commontrack_id")?.takeIf { it > 0 }
+            val rawTrackId = trackObj?.optLong("track_id", 0) ?: 0L
+            val rawCommonTrackId = trackObj?.optLong("commontrack_id", 0) ?: 0L
+
+            if (rawTrackId == 226291677L || rawCommonTrackId == 124185591L) {
+                Log.w(TAG, "Musixmatch returned dummy/blocked track 226291677, ignoring")
+                return@withContext null
+            }
+
+            val trackId = rawTrackId.takeIf { it > 0 }
+            val commontrackId = rawCommonTrackId.takeIf { it > 0 }
             val hasRichsync = trackObj?.optInt("has_richsync", 0) == 1
 
             Log.d(TAG, "Musixmatch match: track_id=$trackId commontrack_id=$commontrackId has_richsync=$hasRichsync")
@@ -559,6 +749,7 @@ class LyricsRepository(private val context: Context) {
                 ?.optJSONObject("richsync")
                 ?.optString("richsync_body")
                 ?.takeIf { it.isNotBlank() }
+                ?.let { decryptMusixmatch(it) }
 
             if (richsyncBody.isNullOrBlank() && (trackId != null || commontrackId != null)) {
                 val idsToTry = mutableListOf<Long>()
@@ -586,11 +777,12 @@ class LyricsRepository(private val context: Context) {
                                 Log.d(TAG, "Musixmatch richsync ($idParam) status=$status")
                                 return@use null
                             }
-                            j.optJSONObject("message")
+                            val raw = j.optJSONObject("message")
                                 ?.optJSONObject("body")
                                 ?.optJSONObject("richsync")
                                 ?.optString("richsync_body")
                                 ?.takeIf { it.isNotBlank() }
+                            raw?.let { decryptMusixmatch(it) }
                         }
                     } catch (e: Exception) {
                         null
@@ -628,7 +820,7 @@ class LyricsRepository(private val context: Context) {
             }
 
             // ── 5. Fallback: LRC por línea ──
-            val subtitleBody = macroCalls
+            val rawSubtitle = macroCalls
                 .optJSONObject("track.subtitles.get")
                 ?.optJSONObject("message")
                 ?.optJSONObject("body")
@@ -637,6 +829,10 @@ class LyricsRepository(private val context: Context) {
                 ?.optJSONObject("subtitle")
                 ?.optString("subtitle_body")
                 ?.takeIf { it.isNotBlank() }
+
+            Log.d(TAG, "Musixmatch raw subtitleBody len=${rawSubtitle?.length}")
+            val subtitleBody = rawSubtitle?.let { decryptMusixmatch(it) }
+            Log.d(TAG, "Musixmatch decrypted subtitleBody:\n$subtitleBody")
 
             if (!subtitleBody.isNullOrBlank()) {
                 val lrcWithPerformers = if (performerMap.isNotEmpty()) {
@@ -675,6 +871,7 @@ class LyricsRepository(private val context: Context) {
                 ?.optJSONObject("lyrics")
                 ?.optString("lyrics_body")
                 ?.takeIf { it.isNotBlank() }
+                ?.let { decryptMusixmatch(it) }
 
             if (!plain.isNullOrBlank()) {
                 Log.i(TAG, "Successfully fetched plain lyrics from Musixmatch for $title")
@@ -858,10 +1055,12 @@ class LyricsRepository(private val context: Context) {
         duration: Long? = null
     ): LyricsUiState? = withContext(Dispatchers.IO) {
         try {
-            Log.d(TAG, "Fetching from LRCLIB: $artist - $title")
+            val cleanArtist = sanitizeSearchTerm(artist).ifBlank { artist }
+            val cleanTitle = sanitizeSearchTerm(title).ifBlank { title }
+            Log.d(TAG, "Fetching from LRCLIB: $cleanArtist - $cleanTitle")
             val params = buildList {
-                add("artist_name=${Uri.encode(artist)}")
-                add("track_name=${Uri.encode(title)}")
+                add("artist_name=${Uri.encode(cleanArtist)}")
+                add("track_name=${Uri.encode(cleanTitle)}")
                 album?.takeIf { it.isNotBlank() }?.let { add("album_name=${Uri.encode(it)}") }
                 duration?.takeIf { it > 0L }?.let { add("duration=${it / 1000.0}") }
             }.joinToString("&")
@@ -924,20 +1123,39 @@ class LyricsRepository(private val context: Context) {
 
     private suspend fun loadFromLocalCache(audioFile: File?, title: String, artist: String): LyricsUiState? {
         val lyricsDir = ensureLyricsDir()
-        val candidates = buildList {
-            audioFile?.let { file ->
-                addAll(findLyricsSidecarFiles(lyricsDir, file.nameWithoutExtension))
-            }
-            val normalizedArtist = sanitizeFileSegment(artist)
-            val normalizedTitle = sanitizeFileSegment(title)
-            if (normalizedArtist.isNotBlank() && normalizedTitle.isNotBlank()) {
-                addAll(findLyricsSidecarFiles(lyricsDir, "$normalizedArtist - $normalizedTitle"))
-            }
+        val cleanArtist = sanitizeFileSegment(artist)
+        val cleanTitle = sanitizeFileSegment(title)
+
+        val keysToTry = mutableListOf<String>()
+        if (cleanArtist.isNotBlank() && cleanTitle.isNotBlank()) {
+            keysToTry.add("$cleanArtist - $cleanTitle")
+            keysToTry.add(buildInternalCacheKey(artist, title, null))
+        } else if (cleanTitle.isNotBlank()) {
+            keysToTry.add(cleanTitle)
+            keysToTry.add(buildInternalCacheKey("", title, null))
+        }
+
+        if (audioFile != null && (cleanArtist.isBlank() || cleanTitle.isBlank())) {
+            keysToTry.add(buildInternalCacheKey("", "", audioFile))
+        }
+
+        val candidates = keysToTry.distinct().flatMap { key ->
+            findLyricsSidecarFiles(lyricsDir, key)
         }
 
         val artistList = getCleanArtistList(title, artist)
-        return candidates.firstOrNull { it.exists() && it.isFile && it.canRead() }
-            ?.let { parseLyricsFile(it, LyricsRetrievalMethod.CACHE, artistList) }
+        val candidate = candidates.firstOrNull { it.exists() && it.isFile && it.canRead() }
+            ?: return null
+
+        val result = parseLyricsFile(candidate, LyricsRetrievalMethod.CACHE, artistList)
+
+        if (result != null && isGarbageLyrics(result)) {
+            Log.w(TAG, "Deleting corrupt/invalid cached lyrics file: ${candidate.name}")
+            runCatching { candidate.delete() }
+            return null
+        }
+
+        return result
     }
 
     private suspend fun loadFromEmbeddedAudio(audioFile: File?, audioUri: Uri?, artist: String): LyricsUiState? {
@@ -956,168 +1174,79 @@ class LyricsRepository(private val context: Context) {
 
     private fun extractEmbeddedLyrics(audioFile: File): EmbeddedLyricsPayload? =
         runCatching {
-            extractEmbeddedLyricsFromStream(audioFile.inputStream())
-                ?: extractEmbeddedLyricsFromMp4(audioFile)
-                ?: extractEmbeddedLyricsFromFlac(audioFile)
-                ?: extractEmbeddedLyricsFromOgg(audioFile)
-                ?: extractEmbeddedLyricsFromRiff(audioFile)
-                ?: extractEmbeddedLyricsWithRetriever(file = audioFile, uri = null)
+            val header = ByteArray(12)
+            val headerRead = audioFile.inputStream().use { input ->
+                var total = 0
+                while (total < header.size) {
+                    val n = input.read(header, total, header.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                total
+            }
+            if (headerRead < 4) return null
+
+            val isId3 = header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() && header[2] == '3'.code.toByte()
+            val isFlac = header[0] == 'f'.code.toByte() && header[1] == 'L'.code.toByte() && header[2] == 'a'.code.toByte() && header[3] == 'C'.code.toByte()
+            val isOgg = header[0] == 'O'.code.toByte() && header[1] == 'g'.code.toByte() && header[2] == 'g'.code.toByte() && header[3] == 'S'.code.toByte()
+            val isRiff = headerRead >= 12 &&
+                header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() && header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() && header[9] == 'A'.code.toByte() && header[10] == 'V'.code.toByte() && header[11] == 'E'.code.toByte()
+            val isMp4 = headerRead >= 8 &&
+                header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() && header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte()
+
+            val parsed = when {
+                isId3 -> extractEmbeddedLyricsFromStream(audioFile.inputStream())
+                isMp4 -> extractEmbeddedLyricsFromMp4(audioFile)
+                isFlac -> extractEmbeddedLyricsFromFlac(audioFile)
+                isOgg -> extractEmbeddedLyricsFromOgg(audioFile)
+                isRiff -> extractEmbeddedLyricsFromRiff(audioFile)
+                else -> when (audioFile.extension.lowercase(Locale.ROOT)) {
+                    "m4a", "mp4", "aac", "alac" -> extractEmbeddedLyricsFromMp4(audioFile)
+                    "flac" -> extractEmbeddedLyricsFromFlac(audioFile)
+                    "ogg", "opus" -> extractEmbeddedLyricsFromOgg(audioFile)
+                    "wav" -> extractEmbeddedLyricsFromRiff(audioFile)
+                    else -> null
+                }
+            }
+            parsed ?: if (retrieverLyricKey != null) extractEmbeddedLyricsWithRetriever(file = audioFile, uri = null) else null
         }.onFailure { error ->
             Log.e(TAG, "Error leyendo lyrics incrustadas de archivo", error)
         }.getOrNull()
 
     private fun extractEmbeddedLyrics(audioUri: Uri): EmbeddedLyricsPayload? =
         runCatching {
-            val bytes = context.contentResolver.openInputStream(audioUri)?.use { it.readBytes() }
-            bytes?.inputStream()?.use(::extractEmbeddedLyricsFromStream)
-                ?: bytes?.let(::extractEmbeddedLyricsFromMp4)
-                ?: bytes?.let(::extractEmbeddedLyricsFromFlac)
-                ?: bytes?.let(::extractEmbeddedLyricsFromOgg)
-                ?: bytes?.let(::extractEmbeddedLyricsFromRiff)
-                ?: extractEmbeddedLyricsWithRetriever(file = null, uri = audioUri)
+            val scheme = audioUri.scheme?.lowercase(Locale.ROOT)
+            if (scheme == "http" || scheme == "https") return null
+            // Primero intentar cabecera ID3 por streaming acotado a MAX_EMBEDDED_LYRICS_BYTES (4 MB)
+            context.contentResolver.openInputStream(audioUri)?.use { stream ->
+                extractEmbeddedLyricsFromStream(stream)
+            }?.let { return it }
+
+            val bytes = context.contentResolver.openAssetFileDescriptor(audioUri, "r")?.use { afd ->
+                if (afd.length > MAX_EMBEDDED_LYRICS_BYTES.toLong()) {
+                    null
+                } else {
+                    afd.createInputStream().use { readBoundedBytes(it, MAX_EMBEDDED_LYRICS_BYTES) }
+                }
+            } ?: return if (retrieverLyricKey != null) extractEmbeddedLyricsWithRetriever(file = null, uri = audioUri) else null
+            extractEmbeddedLyricsFromMp4(bytes)
+                ?: extractEmbeddedLyricsFromFlac(bytes)
+                ?: extractEmbeddedLyricsFromOgg(bytes)
+                ?: extractEmbeddedLyricsFromRiff(bytes)
+                ?: if (retrieverLyricKey != null) extractEmbeddedLyricsWithRetriever(file = null, uri = audioUri) else null
         }.onFailure { error ->
             Log.e(TAG, "Error leyendo lyrics incrustadas de uri $audioUri", error)
         }.getOrNull()
 
-    private fun extractEmbeddedLyricsFromStream(stream: InputStream): EmbeddedLyricsPayload? =
-        stream.use { input ->
-            val header = ByteArray(10)
-            if (!readFully(input, header, 0, header.size)) return@use null
-            if (!header.copyOfRange(0, 3).contentEquals(byteArrayOf('I'.code.toByte(), 'D'.code.toByte(), '3'.code.toByte()))) {
-                return@use null
-            }
-
-            val version = header[3].toInt() and 0xFF
-            val flags = header[5].toInt() and 0xFF
-            val tagSize = decodeSynchsafeInt(header, 6)
-            if (tagSize <= 0) return@use null
-
-            val tagData = ByteArray(tagSize)
-            if (!readFully(input, tagData, 0, tagSize)) return@use null
-
-            val normalizedTagData = if ((flags and 0x80) != 0) removeUnsynchronization(tagData) else tagData
-
-            var offset = skipExtendedHeader(normalizedTagData, version, flags)
-            var bestCandidate: EmbeddedLyricsPayload? = null
-            while (offset + 10 <= normalizedTagData.size) {
-                val frameId = normalizedTagData.decodeToString(offset, offset + 4)
-                if (frameId.all { it == '\u0000' }) break
-
-                val frameSize = decodeFrameSize(normalizedTagData, offset + 4, version)
-                if (frameSize <= 0 || offset + 10 + frameSize > normalizedTagData.size) break
-                val frameFlags = normalizedTagData.copyOfRange(offset + 8, offset + 10)
-                val frameData = normalizedTagData.copyOfRange(offset + 10, offset + 10 + frameSize)
-                val preparedFrameData = prepareFrameData(frameData, frameFlags, version)
-
-                val candidate = when (frameId) {
-                    "USLT" -> parseUsltFrame(preparedFrameData)
-                    "SYLT" -> parseSyltFrame(preparedFrameData)
-                    "TXXX" -> parseTxxxFrame(preparedFrameData)
-                    "COMM" -> parseCommentFrame(preparedFrameData)
-                    else -> null
-                }
-
-                if (candidate != null && candidate.score > (bestCandidate?.score ?: Int.MIN_VALUE)) {
-                    bestCandidate = candidate
-                }
-
-                offset += 10 + frameSize
-            }
-            bestCandidate
-        }
-
-    private fun parseUsltFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
-        if (frameData.size < 5) return null
-        val encoding = frameData[0].toInt() and 0xFF
-        val descriptorStart = 4
-        val descriptorEnd = findTerminator(frameData, descriptorStart, encoding) ?: return null
-        val lyricsStart = descriptorEnd + terminatorLength(encoding)
-        if (lyricsStart >= frameData.size) return null
-        val lyrics = decodeText(frameData, lyricsStart, frameData.size, encoding).trim()
-        if (lyrics.isBlank()) return null
-        return EmbeddedLyricsPayload(
-            content = lyrics,
-            formatHint = detectEmbeddedFormatHint(lyrics),
-            score = if (lineTimestampRegex.containsMatchIn(lyrics)) 3 else 2
-        )
-    }
-
-    private fun parseTxxxFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
-        if (frameData.isEmpty()) return null
-        val encoding = frameData[0].toInt() and 0xFF
-        val descriptionEnd = findTerminator(frameData, 1, encoding) ?: return null
-        val description = decodeText(frameData, 1, descriptionEnd, encoding).trim().lowercase(Locale.US)
-        val valueStart = descriptionEnd + terminatorLength(encoding)
-        if (valueStart >= frameData.size) return null
-        val value = decodeText(frameData, valueStart, frameData.size, encoding).trim()
-        if (value.isBlank()) return null
-        val looksLikeLyrics = description.contains("lyric") || description.contains("lrc") || description.contains("ttml")
-        if (!looksLikeLyrics) return null
-        return EmbeddedLyricsPayload(
-            content = value,
-            formatHint = detectEmbeddedFormatHint(value),
-            score = 1
-        )
-    }
-
-    private fun parseCommentFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
-        if (frameData.size < 5) return null
-        val encoding = frameData[0].toInt() and 0xFF
-        val descriptionStart = 4
-        val descriptionEnd = findTerminator(frameData, descriptionStart, encoding) ?: return null
-        val description = decodeText(frameData, descriptionStart, descriptionEnd, encoding).trim().lowercase(Locale.US)
-        val textStart = descriptionEnd + terminatorLength(encoding)
-        if (textStart >= frameData.size) return null
-        val text = decodeText(frameData, textStart, frameData.size, encoding).trim()
-        if (text.isBlank()) return null
-        val looksLikeLyrics = description.contains("lyric") || description.contains("karaoke") || lineTimestampRegex.containsMatchIn(text)
-        if (!looksLikeLyrics) return null
-        return EmbeddedLyricsPayload(
-            content = text,
-            formatHint = detectEmbeddedFormatHint(text),
-            score = if (lineTimestampRegex.containsMatchIn(text)) 2 else 1
-        )
-    }
-
-    private fun parseSyltFrame(frameData: ByteArray): EmbeddedLyricsPayload? {
-        if (frameData.size < 7) return null
-        val encoding = frameData[0].toInt() and 0xFF
-        val timeStampFormat = frameData[4].toInt() and 0xFF
-        val contentType = frameData[5].toInt() and 0xFF
-        if (contentType != 1 && contentType != 0) return null
-
-        val descriptionEnd = findTerminator(frameData, 6, encoding) ?: return null
-        var cursor = descriptionEnd + terminatorLength(encoding)
-        val builder = StringBuilder()
-
-        while (cursor < frameData.size) {
-            val textEnd = findTerminator(frameData, cursor, encoding) ?: break
-            val chunk = decodeText(frameData, cursor, textEnd, encoding).trim()
-            val timeStart = textEnd + terminatorLength(encoding)
-            if (timeStart + 4 > frameData.size) break
-            val timestampRaw = ByteBuffer.wrap(frameData, timeStart, 4).order(ByteOrder.BIG_ENDIAN).int.toLong()
-            val timestampMs = when (timeStampFormat) {
-                1 -> timestampRaw
-                2 -> timestampRaw
-                else -> timestampRaw
-            }
-            if (chunk.isNotBlank()) {
-                if (builder.isNotEmpty()) builder.append('\n')
-                builder.append(formatAsLrcTimestamp(timestampMs)).append(chunk)
-            }
-            cursor = timeStart + 4
-        }
-
-        val content = builder.toString().trim()
-        if (content.isBlank()) return null
-        return EmbeddedLyricsPayload(
-            content = content,
-            formatHint = LyricsFormat.LRC,
-            score = 4
-        )
+    private val retrieverLyricKey: Int? by lazy {
+        runCatching {
+            MediaMetadataRetriever::class.java.getField("METADATA_KEY_LYRIC").getInt(null)
+        }.getOrNull()
     }
 
     private fun extractEmbeddedLyricsWithRetriever(file: File?, uri: Uri?): EmbeddedLyricsPayload? {
+        val lyricKey = retrieverLyricKey ?: return null
         val retriever = MediaMetadataRetriever()
         return runCatching {
             when {
@@ -1125,11 +1254,7 @@ class LyricsRepository(private val context: Context) {
                 uri != null -> retriever.setDataSource(context, uri)
                 else -> return null
             }
-            val lyricKey = runCatching {
-                MediaMetadataRetriever::class.java.getField("METADATA_KEY_LYRIC").getInt(null)
-            }.getOrNull()
-            val lyric = lyricKey
-                ?.let(retriever::extractMetadata)
+            val lyric = retriever.extractMetadata(lyricKey)
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
             if (lyric == null) {
@@ -1191,8 +1316,8 @@ class LyricsRepository(private val context: Context) {
                 ((header[2].toInt() and 0xFF) shl 8) or
                 (header[3].toInt() and 0xFF)
             val payloadStart = offset + 4
-            if (payloadStart + blockLength > totalSize) break
-            if (blockType == 4) {
+            if (blockLength < 0 || payloadStart + blockLength > totalSize) break
+            if (blockType == 4 && blockLength <= MAX_EMBEDDED_LYRICS_BYTES) {
                 val payload = readRange(payloadStart, blockLength)
                 parseVorbisCommentBlock(payload, "FLAC")?.let { return it }
             }
@@ -1335,15 +1460,19 @@ class LyricsRepository(private val context: Context) {
             if (atomSize < 8L || offset + atomSize > end) break
             val atomType = decodeMp4Type(header, 4)
             val contentStart = offset + 8
-            val contentSize = (atomSize - 8L).toInt()
-
-            val candidate = when (atomType) {
-                "©lyr" -> parseMp4LyricAtom(
-                    payload = readRange(contentStart, contentSize),
-                    atomType = atomType
-                )
-                "----" -> parseMp4FreeformAtom(readRange(contentStart, contentSize))
-                else -> null
+            val contentSizeLong = atomSize - 8L
+            val candidate = if (contentSizeLong in 1L..MAX_EMBEDDED_LYRICS_BYTES.toLong()) {
+                val contentSize = contentSizeLong.toInt()
+                when (atomType) {
+                    "©lyr" -> parseMp4LyricAtom(
+                        payload = readRange(contentStart, contentSize),
+                        atomType = atomType
+                    )
+                    "----" -> parseMp4FreeformAtom(readRange(contentStart, contentSize))
+                    else -> null
+                }
+            } else {
+                null
             }
 
             if (candidate != null && candidate.score > (bestCandidate?.score ?: Int.MIN_VALUE)) {
@@ -1488,13 +1617,6 @@ class LyricsRepository(private val context: Context) {
         return null
     }
 
-    private fun detectEmbeddedFormatHint(content: String): LyricsFormat = when {
-        content.contains("<tt", ignoreCase = true) -> LyricsFormat.TTML
-        lineTimestampRegex.containsMatchIn(content) && wordTimestampRegex.containsMatchIn(content) -> LyricsFormat.ELRC
-        lineTimestampRegex.containsMatchIn(content) -> LyricsFormat.LRC
-        else -> LyricsFormat.PLAIN
-    }
-
     private suspend fun parseLyricsFile(file: File, retrievalMethod: LyricsRetrievalMethod, artistList: List<String> = emptyList()): LyricsUiState? =
         runCatching {
             val content = file.readText()
@@ -1511,11 +1633,102 @@ class LyricsRepository(private val context: Context) {
         runCatching {
             val lyricsDir = ensureLyricsDir()
             val extension = extensionForFormat(lyrics.format)
-            val primaryName = audioFile?.nameWithoutExtension?.takeIf { it.isNotBlank() }
-                ?: "${sanitizeFileSegment(artist)} - ${sanitizeFileSegment(title)}"
+
+            val cleanArtist = sanitizeFileSegment(artist)
+            val cleanTitle = sanitizeFileSegment(title)
+
+            val primaryName = if (cleanArtist.isNotBlank() && cleanTitle.isNotBlank()) {
+                val combined = "$cleanArtist - $cleanTitle"
+                if (combined.length > 64) {
+                    buildInternalCacheKey(artist, title, null)
+                } else {
+                    combined
+                }
+            } else if (cleanTitle.isNotBlank()) {
+                if (cleanTitle.length > 64) {
+                    buildInternalCacheKey("", title, null)
+                } else {
+                    cleanTitle
+                }
+            } else if (audioFile != null) {
+                buildInternalCacheKey("", "", audioFile)
+            } else {
+                return
+            }
+
             File(lyricsDir, "$primaryName.$extension").writeText(content)
         }.onFailure { error ->
             Log.e(TAG, "No se pudo guardar lyrics en cache", error)
+        }
+    }
+
+    private fun decryptMusixmatch(input: String): String {
+        if (input.isBlank()) return input
+        val trimmed = input.trim()
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) return input
+
+        val key = "mUSiCmA7cH"
+        val sb = StringBuilder(input.length)
+        for (i in input.indices) {
+            val decryptedChar = (input[i].code xor key[i % key.length].code).toChar()
+            sb.append(decryptedChar)
+        }
+        val decrypted = sb.toString()
+        val decryptedTrimmed = decrypted.trim()
+
+        if (decryptedTrimmed.startsWith("[") || decryptedTrimmed.startsWith("{") || isPrintableText(decryptedTrimmed)) {
+            Log.d(TAG, "decryptMusixmatch SUCCESS: len=${decrypted.length}, preview=${decrypted.take(80).replace("\n", " ")}")
+            return decrypted
+        }
+
+        return input
+    }
+
+    private fun isPrintableText(text: String): Boolean {
+        if (text.isBlank()) return false
+        var printable = 0
+        for (c in text) {
+            if (c.isLetterOrDigit() || c.isWhitespace() || c in ".,!?'\":;-()[]{}<>/*+=_&$#@!~`^") {
+                printable++
+            }
+        }
+        return (printable.toDouble() / text.length) > 0.70
+    }
+
+    private fun isGarbageLyrics(state: LyricsUiState): Boolean {
+        val text = state.plainText ?: state.syncedLines.joinToString("\n") { it.text }
+        if (text.isBlank()) return false
+        return !isPrintableText(text) || text.contains("Wob gopini") || text.contains("Tefe woxica")
+    }
+
+    private fun sanitizeSearchTerm(text: String): String {
+        if (text.isBlank()) return ""
+        return text
+            .replace(Regex("""\s*[•·|].*$"""), "")
+            .replace(Regex(" -?\\s*Topic\\s*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^\\s*-\\s*"), "")
+            .replace(Regex("""(?i)\(.*?(video|audio|en vivo|live|lyric|oficial|visualizer|remaster).*?\)"""), "")
+            .replace(Regex("""(?i)\[.*?(video|audio|en vivo|live|lyric|oficial|visualizer|remaster).*?\]"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun buildInternalCacheKey(artist: String, title: String, audioFile: File?): String {
+        val cleanArtist = sanitizeFileSegment(artist)
+        val cleanTitle = sanitizeFileSegment(title)
+        val combined = if (cleanArtist.isNotBlank() && cleanTitle.isNotBlank()) {
+            "$cleanArtist - $cleanTitle"
+        } else if (cleanTitle.isNotBlank()) {
+            cleanTitle
+        } else {
+            audioFile?.absolutePath ?: "unknown"
+        }
+
+        return if (combined.length > 64 || combined.contains("?") || combined.contains("%")) {
+            val md5 = java.security.MessageDigest.getInstance("MD5")
+            md5.digest(combined.lowercase(Locale.US).toByteArray()).joinToString("") { "%02x".format(it) }
+        } else {
+            combined.lowercase(Locale.US)
         }
     }
 
@@ -1570,9 +1783,6 @@ class LyricsRepository(private val context: Context) {
         return prioritized + others
     }
 
-    private fun buildCacheKey(audioFile: File?, audioUri: Uri?, title: String, artist: String): String =
-        listOfNotNull(audioFile?.absolutePath, audioUri?.toString(), title, artist).joinToString("|")
-
     private fun trimMemoryCacheLocked() {
         while (memoryCache.size > MAX_MEMORY_CACHE_SIZE) {
             val eldestKey = memoryCache.entries.firstOrNull()?.key ?: return
@@ -1589,90 +1799,6 @@ class LyricsRepository(private val context: Context) {
         provider = provider,
         rawContent = rawContent
     )
-
-    private fun decodeSynchsafeInt(data: ByteArray, start: Int): Int =
-        ((data[start].toInt() and 0x7F) shl 21) or
-            ((data[start + 1].toInt() and 0x7F) shl 14) or
-            ((data[start + 2].toInt() and 0x7F) shl 7) or
-            (data[start + 3].toInt() and 0x7F)
-
-    private fun decodeFrameSize(data: ByteArray, start: Int, version: Int): Int =
-        if (version >= 4) {
-            decodeSynchsafeInt(data, start)
-        } else {
-            ByteBuffer.wrap(data, start, 4).order(ByteOrder.BIG_ENDIAN).int
-        }
-
-    private fun skipExtendedHeader(data: ByteArray, version: Int, flags: Int): Int {
-        val hasExtendedHeader = when (version) {
-            3 -> (flags and 0x40) != 0
-            4 -> (flags and 0x40) != 0
-            else -> false
-        }
-        if (!hasExtendedHeader || data.size < 4) return 0
-
-        val headerSize = if (version >= 4) {
-            decodeSynchsafeInt(data, 0)
-        } else {
-            ByteBuffer.wrap(data, 0, 4).order(ByteOrder.BIG_ENDIAN).int
-        }
-        return headerSize.coerceIn(0, data.size)
-    }
-
-    private fun prepareFrameData(frameData: ByteArray, frameFlags: ByteArray, version: Int): ByteArray {
-        if (version < 4 || frameFlags.size < 2) return frameData
-        val secondFlagByte = frameFlags[1].toInt() and 0xFF
-        val unsynchronised = (secondFlagByte and 0x02) != 0
-        return if (unsynchronised) removeUnsynchronization(frameData) else frameData
-    }
-
-    private fun removeUnsynchronization(data: ByteArray): ByteArray {
-        val result = ByteArray(data.size)
-        var writeIndex = 0
-        var index = 0
-        while (index < data.size) {
-            val current = data[index]
-            if (current == 0xFF.toByte() && index + 1 < data.size && data[index + 1] == 0x00.toByte()) {
-                result[writeIndex++] = current
-                index += 2
-            } else {
-                result[writeIndex++] = current
-                index += 1
-            }
-        }
-        return result.copyOf(writeIndex)
-    }
-
-    private fun findTerminator(data: ByteArray, start: Int, encoding: Int): Int? {
-        val terminatorLength = terminatorLength(encoding)
-        var index = start
-        while (index + terminatorLength <= data.size) {
-            val isTerminator = when (terminatorLength) {
-                2 -> data[index] == 0.toByte() && data.getOrElse(index + 1) { 1.toByte() } == 0.toByte()
-                else -> data[index] == 0.toByte()
-            }
-            if (isTerminator) return index
-            index += terminatorLength
-        }
-        return null
-    }
-
-    private fun terminatorLength(encoding: Int): Int =
-        if (encoding == 1 || encoding == 2) 2 else 1
-
-    private fun decodeText(data: ByteArray, start: Int, end: Int, encoding: Int): String {
-        val safeStart = start.coerceAtLeast(0)
-        val safeEnd = end.coerceAtMost(data.size)
-        if (safeStart >= safeEnd) return ""
-        val slice = data.copyOfRange(safeStart, safeEnd)
-        val charset: Charset = when (encoding) {
-            1 -> StandardCharsets.UTF_16
-            2 -> Charset.forName("UTF-16BE")
-            3 -> StandardCharsets.UTF_8
-            else -> StandardCharsets.ISO_8859_1
-        }
-        return slice.toString(charset).replace("\u0000", "")
-    }
 
     private fun findMp4AtomPath(
         totalSize: Long,
@@ -1753,38 +1879,25 @@ class LyricsRepository(private val context: Context) {
         return raw.toString(StandardCharsets.UTF_16).replace("\u0000", "").trim()
     }
 
-    private fun readFully(input: InputStream, buffer: ByteArray, offset: Int, length: Int): Boolean {
-        var totalRead = 0
-        while (totalRead < length) {
-            val read = input.read(buffer, offset + totalRead, length - totalRead)
-            if (read <= 0) return false
-            totalRead += read
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
         }
-        return true
+        return out.toByteArray()
     }
-
-    private fun formatAsLrcTimestamp(timestampMs: Long): String {
-        val safe = timestampMs.coerceAtLeast(0L)
-        val totalSeconds = safe / 1000
-        val minutes = totalSeconds / 60
-        val seconds = totalSeconds % 60
-        val centiseconds = (safe % 1000) / 10
-        return "[%02d:%02d.%02d]".format(minutes, seconds, centiseconds)
-    }
-
-    private data class EmbeddedLyricsPayload(
-        val content: String,
-        val formatHint: LyricsFormat,
-        val score: Int,
-    )
-
-    private val lineTimestampRegex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]""")
-    private val wordTimestampRegex = Regex("""<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>""")
 
     private data class Mp4AtomRange(
         val start: Long,
         val size: Long,
     )
+
     private fun getCleanArtistList(title: String, artist: String): List<String> {
         val combined = "$artist $title"
         // Regex para capturar nombres de artistas separados por delimitadores comunes

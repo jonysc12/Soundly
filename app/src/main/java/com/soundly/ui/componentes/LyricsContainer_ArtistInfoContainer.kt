@@ -35,6 +35,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -43,8 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,12 +59,25 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.carousel.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import androidx.compose.ui.res.stringResource
 import com.soundly.R
+import com.soundly.data.repository.LyricsStyle
 import com.soundly.player.ArtistUiState
+import com.soundly.ui.componentes.lyrics_constellation.SoundlyConstellationAdapter
+import com.soundly.ui.componentes.lyrics_constellation.SoundlyConstellationStage
+import com.soundly.ui.componentes.lyrics_line.SoundlyContinuousLineStage
+import com.soundly.ui.componentes.lyrics_line.SoundlyLineScriptAdapter
+import com.soundly.ui.screens.settings.pages.LyricsViewModel
 import com.soundly.player.LyricsUiState
+import com.soundly.ui.componentes.Lyrics_fullscreen.LyricAnchorMode
 import com.soundly.ui.componentes.Lyrics_fullscreen.LyricLineItem
+import com.soundly.ui.componentes.Lyrics_fullscreen.computeLyricScrollLead
+import com.soundly.ui.componentes.Lyrics_fullscreen.lyricJumpStagger
+import com.soundly.ui.componentes.Lyrics_fullscreen.rememberLyricClock
+import com.soundly.ui.componentes.Lyrics_fullscreen.rememberLyricJumpController
 import com.soundly.ui.componentes.Lyrics_fullscreen.resolveActiveLine
 import com.soundly.ui.componentes.Lyrics_fullscreen.toStructuredFallback
 import kotlin.math.abs
@@ -178,12 +196,16 @@ fun ArtistsCarouselContainer(
     onArtistClick: (String) -> Unit = {}
 ) {
     if (isLoading) {
+        val fallbackName = artists.firstOrNull()?.name.orEmpty()
         ArtistInfoContainer(
-            artistName = stringResource(R.string.loading),
+            artistName = fallbackName.ifBlank { stringResource(R.string.loading) },
             artistDescription = "",
-            imageUrl = "",
+            imageUrl = artists.firstOrNull()?.imageUrl.orEmpty(),
             onColor = onColor,
             isLoading = true,
+            onClick = {
+                if (fallbackName.isNotBlank()) onArtistClick(fallbackName)
+            },
             modifier = modifier
         )
         return
@@ -202,11 +224,9 @@ fun ArtistsCarouselContainer(
             modifier = modifier
         )
     } else {
-        val carouselState = rememberCarouselState { artists.size }
+        val carouselState = rememberSoundlyCarouselState { artists.size }
         
-        // Ajustamos el ancho preferido para forzar el efecto de "Grande, Mediano, Chico"
-        // 220.dp suele permitir ver el primero grande, el segundo mediano y el tercero asomando (chico) en la mayoría de pantallas.
-        HorizontalMultiBrowseCarousel(
+        SoundlyMultiBrowseCarousel(
             state = carouselState,
             preferredItemWidth = 240.dp,
             itemSpacing = 12.dp,
@@ -219,7 +239,7 @@ fun ArtistsCarouselContainer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .maskClip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(onColor.copy(alpha = 0.05f))
                     .clickable { onArtistClick(artist.name) },
                 contentAlignment = Alignment.Center
@@ -243,16 +263,43 @@ fun LyricsContainer(
     positionMs: Long,
     onColor: Color,
     modifier: Modifier = Modifier,
+    isPlaying: Boolean = false,
+    durationMs: Long = 0L,
+    trackKey: String = "",
+    title: String = "",
+    positionNow: (() -> Long)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     onExpand: () -> Unit = {}
 ) {
     val lines = remember(lyrics) { lyrics.structuredLines.ifEmpty { lyrics.toStructuredFallback() } }
+    val lyricsViewModel = if (androidx.compose.ui.platform.LocalInspectionMode.current) {
+        null
+    } else {
+        hiltViewModel<LyricsViewModel>()
+    }
+    val lyricsStyle = lyricsViewModel?.lyricsStyle?.collectAsStateWithLifecycle()?.value ?: LyricsStyle.STANDARD
+    val allowTranslation = lyricsViewModel?.lyricsTranslationEnabled?.collectAsStateWithLifecycle()?.value ?: true
+    val useContinuousLine = remember(lyricsStyle, lyrics, lines) {
+        lyricsStyle == LyricsStyle.MOCHI_WRITING && SoundlyLineScriptAdapter.canRender(lyrics, lines)
+    }
+    val useConstellations = remember(lyricsStyle, lyrics, lines) {
+        lyricsStyle == LyricsStyle.CONSTELLATION && SoundlyConstellationAdapter.canRender(lyrics, lines)
+    }
     val lyricsContentKey = remember(lyrics.rawContent, lyrics.plainText) {
         lyrics.rawContent ?: lyrics.plainText.orEmpty()
     }
     val listState = rememberLazyListState()
     val activeIndex = remember(lines, positionMs) { resolveActiveLine(lines, positionMs) }
+
+    // Un reloj por fotograma para el barrido de las palabras: las lecturas del
+    // reproductor llegan cada medio segundo y no alcanzan para animar. Ver
+    // `LyricsClock`.
+    val clock = rememberLyricClock(
+        key = lines,
+        positionMs = positionMs,
+        isPlaying = isPlaying,
+    )
 
     val room = 0.55f
     val viewportHeight = lerp(170.dp, 320.dp, room)
@@ -262,19 +309,28 @@ fun LyricsContainer(
 
     val topPaddingDp = 16.dp
     
-    var lastCenteredIndex by rememberSaveable { mutableIntStateOf(-1) }
-
     LaunchedEffect(lyricsContentKey) {
-        lastCenteredIndex = -1
-        listState.scrollToItem(0)
+        if (activeIndex < 0) {
+            listState.scrollToItem(0)
+        }
     }
 
-    LaunchedEffect(activeIndex, lines.size) {
-        if (activeIndex < 0 || lines.isEmpty()) return@LaunchedEffect
-        if (activeIndex == lastCenteredIndex) return@LaunchedEffect
-        listState.animateScrollToItem(index = activeIndex)
-        lastCenteredIndex = activeIndex
+    val leadIndex by remember(lines) {
+        derivedStateOf {
+            val now = clock.longValue
+            val lead = computeLyricScrollLead(lines, now)
+            resolveActiveLine(lines, now + lead).takeIf { it >= 0 } ?: activeIndex
+        }
     }
+    val jumpController = rememberLyricJumpController(
+        listState = listState,
+        lines = lines,
+        trackKey = lyricsContentKey,
+        targetIndex = leadIndex,
+        enabled = lines.isNotEmpty() && leadIndex >= 0,
+        anchorMode = LyricAnchorMode.CENTER,
+        positionMsProvider = { clock.longValue },
+    )
 
     val sharedModifier = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
         with(sharedTransitionScope) {
@@ -310,7 +366,7 @@ fun LyricsContainer(
                 Button(
                     onClick = onExpand,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = onColor.copy(alpha = 0.10f),
+                        containerColor = onColor.copy(alpha = 0.12f),
                         contentColor = onColor
                     ),
                     shape = RoundedCornerShape(999.dp),
@@ -339,7 +395,7 @@ fun LyricsContainer(
                     ) {
                         LoadingIndicator(color = onColor.copy(alpha = 0.7f))
                     }
-                } else if (lines.isNotEmpty()) {
+                } else if (useContinuousLine || useConstellations || lines.isNotEmpty()) {
                     val isTransitioning = animatedVisibilityScope?.transition?.let {
                         it.currentState != it.targetState
                     } ?: false
@@ -357,24 +413,93 @@ fun LyricsContainer(
                             .graphicsLayer { alpha = contentAlpha }
                     ) {
                         if (contentAlpha > 0f || !isTransitioning) {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = topPaddingDp, bottom = viewportHeight / 2),
-                                verticalArrangement = Arrangement.spacedBy(lineSpacing),
-                                userScrollEnabled = false
-                            ) {
-                                itemsIndexed(lines) { index, line ->
-                                    val distanceFromActive = if (activeIndex >= 0) abs(index - activeIndex) else Int.MAX_VALUE
-                                    LyricLineItem(
-                                        line = line,
-                                        positionMs = positionMs,
-                                        distanceFromActive = distanceFromActive,
-                                        onColor = onColor,
-                                        room = room,
-                                        sharedTransitionScope = sharedTransitionScope,
-                                        animatedVisibilityScope = animatedVisibilityScope
-                                    )
+                            if (useContinuousLine) {
+                                SoundlyContinuousLineStage(
+                                    lyrics = lyrics,
+                                    lines = lines,
+                                    allowTranslations = allowTranslation,
+                                    trackKey = trackKey.ifBlank { lyricsContentKey },
+                                    title = title,
+                                    durationMs = durationMs,
+                                    positionMs = positionMs,
+                                    isPlaying = isPlaying,
+                                    inkColor = onColor,
+                                    accentColor = onColor,
+                                    positionNow = positionNow,
+                                    compact = true,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                        .drawWithContent {
+                                            drawContent()
+                                            drawRect(
+                                                brush = Brush.verticalGradient(
+                                                    0f to Color.Transparent,
+                                                    0.12f to Color.Black,
+                                                    0.88f to Color.Black,
+                                                    1f to Color.Transparent,
+                                                ),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        },
+                                )
+                            } else if (useConstellations) {
+                                SoundlyConstellationStage(
+                                    lyrics = lyrics,
+                                    lines = lines,
+                                    allowTranslations = allowTranslation,
+                                    trackKey = trackKey.ifBlank { lyricsContentKey },
+                                    title = title,
+                                    durationMs = durationMs,
+                                    positionMs = positionMs,
+                                    isPlaying = isPlaying,
+                                    inkColor = onColor,
+                                    accentColor = onColor,
+                                    positionNow = positionNow,
+                                    compact = true,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                        .drawWithContent {
+                                            drawContent()
+                                            drawRect(
+                                                brush = Brush.verticalGradient(
+                                                    0f to Color.Transparent,
+                                                    0.12f to Color.Black,
+                                                    0.88f to Color.Black,
+                                                    1f to Color.Transparent,
+                                                ),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        },
+                                )
+                            } else {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(top = topPaddingDp, bottom = viewportHeight / 2),
+                                    verticalArrangement = Arrangement.spacedBy(lineSpacing),
+                                    userScrollEnabled = false
+                                ) {
+                                    itemsIndexed(
+                                        items = lines,
+                                        key = { index, line -> "${index}_${line.startMs}" },
+                                        contentType = { _, _ -> "lyric_line" },
+                                    ) { index, line ->
+                                        val distanceFromActive = if (activeIndex >= 0) abs(index - activeIndex) else Int.MAX_VALUE
+                                        LyricLineItem(
+                                            line = line,
+                                            positionMs = positionMs,
+                                            clock = clock,
+                                            distanceFromActive = distanceFromActive,
+                                            onColor = onColor,
+                                            room = room,
+                                            allowTranslation = allowTranslation,
+                                            sharedTransitionScope = sharedTransitionScope,
+                                            animatedVisibilityScope = animatedVisibilityScope,
+                                            modifier = Modifier.lyricJumpStagger(jumpController, index),
+                                        )
+                                    }
                                 }
                             }
                         }

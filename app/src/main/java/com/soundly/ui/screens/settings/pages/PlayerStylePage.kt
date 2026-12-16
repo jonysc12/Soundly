@@ -2,6 +2,7 @@ package com.soundly.ui.screens.settings.pages
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,12 +19,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -34,13 +31,24 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
-import coil.compose.AsyncImage
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
 import com.soundly.R
 import com.soundly.data.repository.ArtworkShape
 import com.soundly.data.repository.PlayerType
 import com.soundly.data.repository.ProgressBarType
-import com.soundly.player.PlayerUiState
+import com.soundly.ui.componentes.PlayerStylePreview
+import com.soundly.ui.componentes.CurrentLyricStrip
+import com.soundly.ui.componentes.previewLyricPlayerState
 import com.soundly.ui.screens.settings.SettingsLayout
+import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
+import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.effect.content.MochiCounterText
+import ui.feice.mochi.effect.content.mochiBounce
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import kotlinx.collections.immutable.persistentListOf
 
 import com.soundly.ui.theme.SoundlyTheme
 import com.soundly.ui.theme.rememberArtworkShape
@@ -60,14 +68,17 @@ fun PlayerStylePage(
     onBack: () -> Unit,
     viewModel: AnimationsViewModel = hiltViewModel()
 ) {
-    val progressBarType by viewModel.progressBarType.collectAsState()
-    val showThumb by viewModel.showThumb.collectAsState()
-    val thickness by viewModel.progressBarThickness.collectAsState()
-    val artworkShape by viewModel.artworkShape.collectAsState()
-    val textAlignCentered by viewModel.textAlignCentered.collectAsState()
-    val marqueeTextEnabled by viewModel.marqueeTextEnabled.collectAsState()
-    val carouselEnabled by viewModel.carouselEnabled.collectAsState()
-    val playerType by viewModel.playerType.collectAsState()
+    val progressBarType by viewModel.progressBarType.collectAsStateWithLifecycle()
+    val showThumb by viewModel.showThumb.collectAsStateWithLifecycle()
+    val thickness by viewModel.progressBarThickness.collectAsStateWithLifecycle()
+    val artworkShape by viewModel.artworkShape.collectAsStateWithLifecycle()
+    val textAlignCentered by viewModel.textAlignCentered.collectAsStateWithLifecycle()
+    val marqueeTextEnabled by viewModel.marqueeTextEnabled.collectAsStateWithLifecycle()
+    val carouselEnabled by viewModel.carouselEnabled.collectAsStateWithLifecycle()
+    val showLyricsPreview by viewModel.showPlayerLyricsPreview.collectAsStateWithLifecycle()
+    val fullBleedArtwork by viewModel.modernFullBleedArtwork.collectAsStateWithLifecycle()
+    val playerType by viewModel.playerType.collectAsStateWithLifecycle()
+    val videoAllowed by viewModel.playerVideoAllowed.collectAsStateWithLifecycle()
 
     PlayerStyleContent(
         progressBarType = progressBarType,
@@ -77,7 +88,10 @@ fun PlayerStylePage(
         textAlignCentered = textAlignCentered,
         marqueeTextEnabled = marqueeTextEnabled,
         carouselEnabled = carouselEnabled,
+        showLyricsPreview = showLyricsPreview,
+        fullBleedArtwork = fullBleedArtwork,
         playerType = playerType,
+        videoAllowed = videoAllowed,
         onBack = onBack,
         onTypeSelected = viewModel::setProgressBarType,
         onShowThumbChanged = viewModel::setShowThumb,
@@ -85,7 +99,9 @@ fun PlayerStylePage(
         onArtworkShapeSelected = viewModel::setArtworkShape,
         onTextAlignCenteredChanged = viewModel::setTextAlignCentered,
         onMarqueeTextEnabledChanged = viewModel::setMarqueeTextEnabled,
-        onCarouselEnabledChanged = viewModel::setCarouselEnabled
+        onCarouselEnabledChanged = viewModel::setCarouselEnabled,
+        onShowLyricsPreviewChanged = viewModel::setShowPlayerLyricsPreview,
+        onFullBleedArtworkChanged = viewModel::setModernFullBleedArtwork,
     )
 }
 
@@ -106,7 +122,12 @@ fun PlayerStyleContent(
     onArtworkShapeSelected: (ArtworkShape) -> Unit,
     onTextAlignCenteredChanged: (Boolean) -> Unit,
     onMarqueeTextEnabledChanged: (Boolean) -> Unit,
-    onCarouselEnabledChanged: (Boolean) -> Unit
+    onCarouselEnabledChanged: (Boolean) -> Unit,
+    showLyricsPreview: Boolean = true,
+    onShowLyricsPreviewChanged: (Boolean) -> Unit = {},
+    fullBleedArtwork: Boolean = true,
+    onFullBleedArtworkChanged: (Boolean) -> Unit = {},
+    videoAllowed: Boolean = true,
 ) {
     val isModern = playerType == PlayerType.MODERN
 
@@ -124,7 +145,11 @@ fun PlayerStyleContent(
                 thickness = thickness,
                 artworkShape = artworkShape,
                 textAlignCentered = textAlignCentered,
-                playerType = playerType
+                marqueeTextEnabled = marqueeTextEnabled,
+                showLyricsPreview = showLyricsPreview,
+                fullBleedArtwork = fullBleedArtwork,
+                playerType = playerType,
+                videoAllowed = videoAllowed,
             )
 
             // Options Section
@@ -132,52 +157,40 @@ fun PlayerStyleContent(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                var visible by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) { visible = true }
-
-                if (!isModern) {
-                    AnimatedVisibility(
-                        visible = visible,
-                        enter = slideInVertically(initialOffsetY = { 50 }) + fadeIn(tween(500, delayMillis = 100))
-                    ) {
-                        ProgressBarSelector(
-                            selectedType = progressBarType,
-                            onTypeSelected = onTypeSelected,
-                            showThumb = showThumb,
-                            onShowThumbChanged = onShowThumbChanged,
-                            thickness = thickness,
-                            onThicknessChanged = onThicknessChanged,
-                            isModern = isModern
-                        )
-                    }
-                }
-
-                if (!isModern) {
-                    AnimatedVisibility(
-                        visible = visible,
-                        enter = slideInVertically(initialOffsetY = { 50 }) + fadeIn(tween(500, delayMillis = 200))
-                    ) {
-                        ArtworkShapeSelector(
-                            selectedShape = artworkShape,
-                            onShapeSelected = onArtworkShapeSelected
-                        )
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = visible,
-                    enter = slideInVertically(initialOffsetY = { 50 }) + fadeIn(tween(500, delayMillis = 300))
-                ) {
-                    PlayerFunctionalitySettings(
-                        textAlignCentered = textAlignCentered,
-                        onTextAlignCenteredChanged = onTextAlignCenteredChanged,
-                        marqueeTextEnabled = marqueeTextEnabled,
-                        onMarqueeTextEnabledChanged = onMarqueeTextEnabledChanged,
-                        carouselEnabled = carouselEnabled,
-                        onCarouselEnabledChanged = onCarouselEnabledChanged,
+                if (playerType == PlayerType.CLASSIC) {
+                    ProgressBarSelector(
+                        selectedType = progressBarType,
+                        onTypeSelected = onTypeSelected,
+                        showThumb = showThumb,
+                        onShowThumbChanged = onShowThumbChanged,
+                        thickness = thickness,
+                        onThicknessChanged = onThicknessChanged,
                         isModern = isModern
                     )
                 }
+
+                if (playerType == PlayerType.CLASSIC) {
+                    ArtworkShapeSelector(
+                        selectedShape = artworkShape,
+                        onShapeSelected = onArtworkShapeSelected
+                    )
+                }
+
+                PlayerFunctionalitySettings(
+                    textAlignCentered = textAlignCentered,
+                    onTextAlignCenteredChanged = onTextAlignCenteredChanged,
+                    marqueeTextEnabled = marqueeTextEnabled,
+                    onMarqueeTextEnabledChanged = onMarqueeTextEnabledChanged,
+                    carouselEnabled = carouselEnabled,
+                    onCarouselEnabledChanged = onCarouselEnabledChanged,
+                    showCarousel = playerType == PlayerType.CLASSIC,
+                    showLyricsPreviewOption = true,
+                    showLyricsPreview = showLyricsPreview,
+                    onShowLyricsPreviewChanged = onShowLyricsPreviewChanged,
+                    fullBleedArtwork = fullBleedArtwork,
+                    onFullBleedArtworkChanged = onFullBleedArtworkChanged,
+                    isModern = isModern
+                )
             }
             
             Spacer(modifier = Modifier.height(32.dp))
@@ -193,7 +206,13 @@ private fun PlayerFunctionalitySettings(
     onMarqueeTextEnabledChanged: (Boolean) -> Unit,
     carouselEnabled: Boolean,
     onCarouselEnabledChanged: (Boolean) -> Unit,
-    isModern: Boolean = false
+    isModern: Boolean = false,
+    showCarousel: Boolean = true,
+    showLyricsPreviewOption: Boolean = false,
+    showLyricsPreview: Boolean = true,
+    onShowLyricsPreviewChanged: (Boolean) -> Unit = {},
+    fullBleedArtwork: Boolean = true,
+    onFullBleedArtworkChanged: (Boolean) -> Unit = {},
 ) {
     ElevatedCard(
         shape = MaterialTheme.shapes.extraLarge,
@@ -202,6 +221,25 @@ private fun PlayerFunctionalitySettings(
         )
     ) {
         Column(modifier = Modifier.padding(vertical = 8.dp)) {
+            if (isModern) {
+                ListItem(
+                    leadingContent = {
+                        Icon(Icons.Rounded.Fullscreen, null, tint = MaterialTheme.colorScheme.primary)
+                    },
+                    headlineContent = { Text(stringResource(R.string.settings_full_bleed_artwork_title)) },
+                    supportingContent = { Text(stringResource(R.string.settings_full_bleed_artwork_desc)) },
+                    trailingContent = {
+                        MochiSwitch(
+                            checked = fullBleedArtwork,
+                            onCheckedChange = onFullBleedArtworkChanged
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { onFullBleedArtworkChanged(!fullBleedArtwork) }
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
+
             if (!isModern) {
                 ListItem(
                     leadingContent = {
@@ -210,7 +248,7 @@ private fun PlayerFunctionalitySettings(
                     headlineContent = { Text(stringResource(R.string.settings_center_text_title)) },
                     supportingContent = { Text(stringResource(R.string.settings_center_text_desc)) },
                     trailingContent = {
-                        Switch(
+                        MochiSwitch(
                             checked = textAlignCentered,
                             onCheckedChange = onTextAlignCenteredChanged
                         )
@@ -228,7 +266,7 @@ private fun PlayerFunctionalitySettings(
                 headlineContent = { Text(stringResource(R.string.settings_marquee_title)) },
                 supportingContent = { Text(stringResource(R.string.settings_marquee_desc_player)) },
                 trailingContent = {
-                    Switch(
+                    MochiSwitch(
                         checked = marqueeTextEnabled,
                         onCheckedChange = onMarqueeTextEnabledChanged
                     )
@@ -237,7 +275,7 @@ private fun PlayerFunctionalitySettings(
                 modifier = Modifier.clickable { onMarqueeTextEnabledChanged(!marqueeTextEnabled) }
             )
 
-            if (!isModern) {
+            if (showCarousel) {
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ListItem(
                     leadingContent = {
@@ -246,13 +284,32 @@ private fun PlayerFunctionalitySettings(
                     headlineContent = { Text(stringResource(R.string.settings_carousel_title)) },
                     supportingContent = { Text(stringResource(R.string.settings_carousel_desc)) },
                     trailingContent = {
-                        Switch(
+                        MochiSwitch(
                             checked = carouselEnabled,
                             onCheckedChange = onCarouselEnabledChanged
                         )
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable { onCarouselEnabledChanged(!carouselEnabled) }
+                )
+            }
+
+            if (showLyricsPreviewOption) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ListItem(
+                    leadingContent = {
+                        Icon(Icons.Rounded.Lyrics, null, tint = MaterialTheme.colorScheme.primary)
+                    },
+                    headlineContent = { Text(stringResource(R.string.settings_show_lyrics_preview_title)) },
+                    supportingContent = { Text(stringResource(R.string.settings_show_lyrics_preview_desc)) },
+                    trailingContent = {
+                        MochiSwitch(
+                            checked = showLyricsPreview,
+                            onCheckedChange = onShowLyricsPreviewChanged
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { onShowLyricsPreviewChanged(!showLyricsPreview) }
                 )
             }
         }
@@ -267,7 +324,11 @@ private fun PlayerPreview(
     thickness: Float,
     artworkShape: ArtworkShape,
     textAlignCentered: Boolean,
-    playerType: PlayerType = PlayerType.CLASSIC
+    marqueeTextEnabled: Boolean,
+    showLyricsPreview: Boolean,
+    fullBleedArtwork: Boolean,
+    playerType: PlayerType,
+    videoAllowed: Boolean,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -283,216 +344,32 @@ private fun PlayerPreview(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 64.dp),
+                .padding(horizontal = if (playerType != PlayerType.CLASSIC) 44.dp else 64.dp),
             contentAlignment = Alignment.Center
         ) {
-            PlayerSkeleton(
-                progressBarType = progressBarType,
-                showThumb = showThumb,
-                thickness = thickness,
-                artworkShape = artworkShape,
-                textAlignCentered = textAlignCentered,
-                playerType = playerType
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlayerSkeleton(
-    progressBarType: ProgressBarType,
-    showThumb: Boolean,
-    thickness: Float,
-    artworkShape: ArtworkShape,
-    textAlignCentered: Boolean,
-    playerType: PlayerType = PlayerType.CLASSIC
-) {
-    if (playerType == PlayerType.MODERN) {
-        ModernPlayerSkeleton(thickness)
-    } else {
-        ClassicPlayerSkeleton(
-            progressBarType = progressBarType,
-            showThumb = showThumb,
-            thickness = thickness,
-            artworkShape = artworkShape,
-            textAlignCentered = textAlignCentered
-        )
-    }
-}
-
-@Composable
-private fun ModernPlayerSkeleton(thickness: Float) {
-    val bgColor = MaterialTheme.colorScheme.surfaceContainerHigh
-    val onColor = MaterialTheme.colorScheme.onSurface
-    val subColor = MaterialTheme.colorScheme.onSurfaceVariant
-    
-    Box(
-        modifier = Modifier
-            .width(280.dp)
-            .height(520.dp)
-            .clip(RoundedCornerShape(32.dp))
-            .background(bgColor)
-    ) {
-        // Artwork Background Effect
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.55f)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            listOf(Color.Black, Color.Transparent),
-                            startY = size.height * 0.5f,
-                            endY = size.height
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                }
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = subColor.copy(alpha = 0.3f),
-                modifier = Modifier.size(64.dp).align(Alignment.Center)
-            )
-        }
-
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Metadata Row
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Song Title", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = onColor)
-                    Text("Artist Name", style = MaterialTheme.typography.bodySmall, color = subColor)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(shape = CircleShape, color = onColor.copy(alpha = 0.08f), modifier = Modifier.size(36.dp)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.MoreVert, null, tint = onColor, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Surface(shape = CircleShape, color = onColor.copy(alpha = 0.08f), modifier = Modifier.size(36.dp)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.FavoriteBorder, null, tint = onColor, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
+            if (playerType != PlayerType.CLASSIC) {
+                PlayerStylePreview(
+                    videoAllowed = videoAllowed,
+                    vinyl = playerType == PlayerType.VINYL,
+                    fullBleedArtwork = fullBleedArtwork,
+                    progressBarType = progressBarType,
+                    showThumb = showThumb,
+                    thickness = thickness,
+                    textAlignCentered = textAlignCentered,
+                    marqueeTextEnabled = marqueeTextEnabled,
+                    showLyricsPreview = showLyricsPreview,
+                    modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth().clip(RoundedCornerShape(28.dp)),
+                )
+            } else {
+                ClassicPlayerSkeleton(
+                    progressBarType = progressBarType,
+                    showThumb = showThumb,
+                    thickness = thickness,
+                    artworkShape = artworkShape,
+                    textAlignCentered = textAlignCentered,
+                    showLyricsPreview = showLyricsPreview,
+                )
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Progress Bar (Forced Modern look: 11dp, plane, no thumb)
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(11.dp)
-                        .clip(CircleShape)
-                        .background(onColor.copy(alpha = 0.25f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.4f)
-                            .fillMaxHeight()
-                            .background(onColor)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("1:24", style = MaterialTheme.typography.labelSmall, color = subColor, fontSize = 8.sp)
-                    Text("3:45", style = MaterialTheme.typography.labelSmall, color = subColor, fontSize = 8.sp)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Controls
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Icon(Icons.Rounded.SkipPrevious, null, tint = onColor, modifier = Modifier.size(32.dp))
-                    Icon(Icons.Rounded.PlayArrow, null, tint = onColor, modifier = Modifier.size(44.dp))
-                    Icon(Icons.Rounded.SkipNext, null, tint = onColor, modifier = Modifier.size(32.dp))
-                }
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Extra Controls (Scaled down for preview)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // DISPOSITIVO
-                Row(
-                    modifier = Modifier
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(onColor.copy(alpha = 0.08f))
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.Speaker, null, tint = onColor, modifier = Modifier.size(12.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Phone", color = onColor, style = MaterialTheme.typography.labelSmall, fontSize = 8.sp)
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // SHARE
-                    Box(
-                        modifier = Modifier
-                            .size(width = 34.dp, height = 28.dp)
-                            .clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp, topEnd = 4.dp, bottomEnd = 4.dp))
-                            .background(onColor.copy(alpha = 0.08f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Share, null, tint = onColor, modifier = Modifier.size(12.dp))
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    // LYRICS
-                    Box(
-                        modifier = Modifier
-                            .size(width = 34.dp, height = 28.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(onColor.copy(alpha = 0.08f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Notes, null, tint = onColor, modifier = Modifier.size(12.dp))
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    // QUEUE
-                    Box(
-                        modifier = Modifier
-                            .size(width = 34.dp, height = 28.dp)
-                            .clip(RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 14.dp, bottomEnd = 14.dp))
-                            .background(onColor.copy(alpha = 0.08f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.QueueMusic, null, tint = onColor, modifier = Modifier.size(12.dp))
-                    }
-                }
-            }
-            
-            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
@@ -503,7 +380,8 @@ private fun ClassicPlayerSkeleton(
     showThumb: Boolean,
     thickness: Float,
     artworkShape: ArtworkShape,
-    textAlignCentered: Boolean
+    textAlignCentered: Boolean,
+    showLyricsPreview: Boolean = true,
 ) {
     val bgColor = MaterialTheme.colorScheme.surface
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -547,11 +425,11 @@ private fun ClassicPlayerSkeleton(
                 .background(surfaceColor),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
+            Image(
+                painter = painterResource(R.drawable.carga),
                 contentDescription = null,
-                tint = subColor.copy(alpha = 0.3f),
-                modifier = Modifier.size(48.dp)
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         }
         
@@ -578,20 +456,39 @@ private fun ClassicPlayerSkeleton(
             )
         }
 
+        if (showLyricsPreview) {
+            val lyric = stringResource(R.string.player_preview_lyric)
+            val previewState = remember(lyric) { previewLyricPlayerState(lyric) }
+            CurrentLyricStrip(
+                state = previewState,
+                playheadMs = previewState.positionMs,
+                isPlaying = false,
+                trackKey = previewState.currentSongId,
+                onClick = {},
+                preview = true,
+                compact = true,
+                color = onColor,
+                centerWhenFits = textAlignCentered,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 26.dp),
+            )
+        }
+
         // Progress Section
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (progressBarType == ProgressBarType.DEFAULT) {
-                Slider(
+                MochiSlider(
                     value = 0.4f,
                     onValueChange = {},
                     modifier = Modifier.fillMaxWidth().height(24.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = onColor,
-                        activeTrackColor = onColor,
-                        inactiveTrackColor = onColor.copy(alpha = 0.25f)
+                    colors = MochiSliderDefaults.colors(
+                        activeTrack = onColor,
+                        inactiveTrack = onColor.copy(alpha = 0.25f),
+                        thumb = onColor,
                     )
                 )
             } else {
@@ -698,31 +595,18 @@ private fun ProgressBarSelector(
             
             Spacer(modifier = Modifier.height(16.dp))
 
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                ProgressBarType.entries.forEachIndexed { index, type ->
-                    val label = when(type) {
-                        ProgressBarType.DEFAULT -> stringResource(R.string.pb_type_default).split(" ")[0]
-                        ProgressBarType.WAVE -> stringResource(R.string.pb_type_wave).split(" ")[0]
-                        ProgressBarType.PLANE -> stringResource(R.string.pb_type_plane).split(" ")[0]
-                    }
-                    SegmentedButton(
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = ProgressBarType.entries.size),
-                        onClick = { onTypeSelected(type) },
-                        selected = selectedType == type,
-                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        icon = {
-                            val icon = when(type) {
-                                ProgressBarType.DEFAULT -> Icons.Rounded.LinearScale
-                                ProgressBarType.WAVE -> Icons.Rounded.Waves
-                                ProgressBarType.PLANE -> Icons.Rounded.Maximize
-                            }
-                            Icon(icon, null, modifier = Modifier.size(18.dp))
-                        }
-                    )
-                }
+            val defaultPbLabel = stringResource(R.string.pb_type_default).split(" ")[0]
+            val wavePbLabel = stringResource(R.string.pb_type_wave).split(" ")[0]
+            val planePbLabel = stringResource(R.string.pb_type_plane).split(" ")[0]
+            val progressBarLabels = remember(defaultPbLabel, wavePbLabel, planePbLabel) {
+                persistentListOf(defaultPbLabel, wavePbLabel, planePbLabel)
             }
+            MochiSegmentedControl(
+                selectedIndex = ProgressBarType.entries.indexOf(selectedType).coerceAtLeast(0),
+                onSelect = { index -> onTypeSelected(ProgressBarType.entries[index]) },
+                items = progressBarLabels,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             AnimatedContent(
                 targetState = selectedType != ProgressBarType.DEFAULT,
@@ -751,13 +635,10 @@ private fun ProgressBarSelector(
                                 ) 
                             },
                             trailingContent = {
-                                Switch(
+                                MochiSwitch(
                                     checked = if (isThumbDisabled) false else showThumb,
                                     onCheckedChange = if (isThumbDisabled) null else onShowThumbChanged,
-                                    enabled = !isThumbDisabled,
-                                    thumbContent = if (showThumb && !isThumbDisabled) {
-                                        { Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize)) }
-                                    } else null
+                                    enabled = !isThumbDisabled
                                 )
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -768,6 +649,7 @@ private fun ProgressBarSelector(
                         if (!isModern) {
                             Spacer(modifier = Modifier.height(12.dp))
 
+                            var sliderThickness by remember(thickness) { mutableFloatStateOf(thickness) }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -793,23 +675,25 @@ private fun ProgressBarSelector(
                                         containerColor = MaterialTheme.colorScheme.primary,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ) {
-                                        Text("${thickness.toInt()}dp", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), fontWeight = FontWeight.Bold)
+                                        MochiCounterText(
+                                            value = sliderThickness.roundToInt().toLong(),
+                                            format = { "${it}dp" },
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
                                     }
                                 }
                                 
                                 Spacer(modifier = Modifier.height(8.dp))
                                 
-                                Slider(
-                                    value = thickness,
-                                    onValueChange = onThicknessChanged,
+                                MochiSlider(
+                                    value = sliderThickness,
+                                    onValueChange = { sliderThickness = it },
+                                    onValueChangeFinished = { onThicknessChanged(sliderThickness) },
                                     valueRange = 2f..12f,
-                                    steps = 9,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                                        inactiveTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                    )
+                                    steps = 10,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -912,6 +796,8 @@ private fun ShapeItem(
         border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = modifier
             .height(110.dp)
+            .mochiPressDeform(scale = 0.96f)
+            .mochiBounce(isSelected)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -923,17 +809,20 @@ private fun ShapeItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val tertiaryColor = MaterialTheme.colorScheme.tertiary
+            val selectedBrush = remember(primaryColor, tertiaryColor) {
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    colors = listOf(primaryColor, tertiaryColor)
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(shape)
-                    .background(contentColor)
                     .then(
-                        if (isSelected) Modifier.background(
-                            brush = androidx.compose.ui.graphics.Brush.linearGradient(
-                                colors = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)
-                            )
-                        ) else Modifier
+                        if (isSelected) Modifier.background(brush = selectedBrush)
+                        else Modifier.background(contentColor)
                     )
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -984,7 +873,7 @@ fun PlayerStylePageWavePreview() {
             onArtworkShapeSelected = {},
             onTextAlignCenteredChanged = {},
             onMarqueeTextEnabledChanged = {},
-            onCarouselEnabledChanged = {}
+            onCarouselEnabledChanged = {},
         )
     }
 }
@@ -1009,7 +898,18 @@ fun PlayerStylePageDefaultPreview() {
             onArtworkShapeSelected = {},
             onTextAlignCenteredChanged = {},
             onMarqueeTextEnabledChanged = {},
-            onCarouselEnabledChanged = {}
+            onCarouselEnabledChanged = {},
+        )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 393, heightDp = 750, name = "Modern player")
+@Composable
+private fun ModernPlayerStylePagePreview() {
+    SoundlyTheme {
+        PlayerStylePreview(
+            videoAllowed = true,
+            modifier = Modifier.width(280.dp).clip(RoundedCornerShape(28.dp)),
         )
     }
 }

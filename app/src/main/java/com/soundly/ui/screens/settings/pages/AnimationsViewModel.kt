@@ -7,14 +7,14 @@ import com.soundly.data.repository.ArtworkShape
 import com.soundly.data.repository.MiniPlayerStyle
 import com.soundly.data.repository.MiniProgressBarThickness
 import com.soundly.data.repository.MiniProgressBarType
+import com.soundly.data.repository.NavBarStyle
 import com.soundly.data.repository.PlayerExpansionMode
 import com.soundly.data.repository.PlayerType
 import com.soundly.data.repository.ProgressBarType
 import com.soundly.data.repository.UserSettingsRepository
+import com.soundly.ui.theme.VisualEffectsState
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -24,151 +24,65 @@ class AnimationsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val expansionMode: StateFlow<PlayerExpansionMode> = repository.playerExpansionModeFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = PlayerExpansionMode.EXPANSION
-        )
 
     val expansionSpeed: StateFlow<AnimationSpeed> = repository.expansionSpeedFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = AnimationSpeed.NORMAL
-        )
 
     val elevationSpeed: StateFlow<AnimationSpeed> = repository.elevationSpeedFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = AnimationSpeed.NORMAL
-        )
+
+    val appMode: StateFlow<com.soundly.data.repository.AppMode> = repository.appModeFlow
 
     val miniPlayerStyle: StateFlow<MiniPlayerStyle> = repository.miniPlayerStyleFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = MiniPlayerStyle.SOLID
-        )
+
+    val navBarStyle: StateFlow<NavBarStyle> = repository.navBarStyleFlow
+
+    val mochiNavBlurEnabled: StateFlow<Boolean> = repository.mochiNavBlurEnabledFlow
+
+    val mochiNavLiquidGlassEnabled: StateFlow<Boolean> = repository.mochiNavLiquidGlassEnabledFlow
+
+    val visualEffects: StateFlow<VisualEffectsState> = repository.visualEffectsFlow
 
     val progressBarType: StateFlow<ProgressBarType> = repository.progressBarTypeFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ProgressBarType.WAVE
-        )
 
     val showThumb: StateFlow<Boolean> = repository.showThumbFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = true
-        )
 
     val progressBarThickness: StateFlow<Float> = repository.progressBarThicknessFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 7f
-        )
 
     val artworkShape: StateFlow<ArtworkShape> = repository.artworkShapeFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ArtworkShape.DEFAULT
-        )
 
     val playerType: StateFlow<PlayerType> = repository.playerTypeFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = PlayerType.CLASSIC
-        )
 
     val miniArtworkShape: StateFlow<ArtworkShape> = repository.miniArtworkShapeFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ArtworkShape.DEFAULT
-        )
 
     val miniProgressBarType: StateFlow<MiniProgressBarType> = repository.miniProgressBarTypeFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = MiniProgressBarType.WAVE
-        )
 
     val miniProgressBarThickness: StateFlow<MiniProgressBarThickness> = repository.miniProgressBarThicknessFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = MiniProgressBarThickness.NORMAL
-        )
 
     val showMiniPrevious: StateFlow<Boolean> = repository.showMiniPreviousFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = false
-        )
 
     val swipeToDismiss: StateFlow<Boolean> = repository.swipeToDismissFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = true
-        )
 
     val vividColors: StateFlow<Boolean> = repository.vividColorsFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = true
-        )
 
     val lyricsExpansionSpeed: StateFlow<AnimationSpeed> = repository.lyricsExpansionSpeedFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = AnimationSpeed.NORMAL
-        )
 
     val useLyricsAgslAnimation: StateFlow<Boolean> = repository.useLyricsAgslAnimationFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = false
-        )
 
     val showHomePage: StateFlow<Boolean> = repository.showHomePageFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = true
-        )
 
     val textAlignCentered: StateFlow<Boolean> = repository.textAlignCenteredFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = false
-        )
 
     val marqueeTextEnabled: StateFlow<Boolean> = repository.marqueeTextEnabledFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = false
-        )
+
+    val playerVideoAllowed = repository.playerVideoAllowedFlow
+    val playerAnimatedArtwork = repository.playerAnimatedArtworkFlow
 
     val carouselEnabled: StateFlow<Boolean> = repository.carouselEnabledFlow
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = false
-        )
+
+    val showPlayerLyricsPreview: StateFlow<Boolean> = repository.showPlayerLyricsPreviewFlow
+
+    val modernFullBleedArtwork: StateFlow<Boolean> = repository.modernFullBleedArtworkFlow
+
+    val openPlayerOnSongClick: StateFlow<Boolean> = repository.openPlayerOnSongClickFlow
 
     fun setExpansionMode(mode: PlayerExpansionMode) {
         viewModelScope.launch {
@@ -185,12 +99,6 @@ class AnimationsViewModel @Inject constructor(
     fun setElevationSpeed(speed: AnimationSpeed) {
         viewModelScope.launch {
             repository.updateElevationSpeed(speed)
-        }
-    }
-
-    fun setMiniPlayerStyle(style: MiniPlayerStyle) {
-        viewModelScope.launch {
-            repository.updateMiniPlayerStyle(style)
         }
     }
 
@@ -283,9 +191,39 @@ class AnimationsViewModel @Inject constructor(
         }
     }
 
+    fun setPlayerVideoAllowed(allowed: Boolean) {
+        viewModelScope.launch {
+            repository.updatePlayerVideoAllowed(allowed)
+        }
+    }
+
+    fun setPlayerAnimatedArtwork(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updatePlayerAnimatedArtwork(enabled)
+        }
+    }
+
     fun setCarouselEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateCarouselEnabled(enabled)
+        }
+    }
+
+    fun setShowPlayerLyricsPreview(show: Boolean) {
+        viewModelScope.launch {
+            repository.updateShowPlayerLyricsPreview(show)
+        }
+    }
+
+    fun setModernFullBleedArtwork(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateModernFullBleedArtwork(enabled)
+        }
+    }
+
+    fun setOpenPlayerOnSongClick(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateOpenPlayerOnSongClick(enabled)
         }
     }
 }

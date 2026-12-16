@@ -1,4 +1,6 @@
-# NewPipeExtractor
+# Consumer ProGuard / R8 rules exported by :SoundlyCloud to :app.
+
+# NewPipeExtractor (service discovery & Mozilla Rhino / nanojson)
 -keep class org.schabi.newpipe.extractor.** { *; }
 -keep interface org.schabi.newpipe.extractor.** { *; }
 -keep class * extends org.schabi.newpipe.extractor.StreamingService { *; }
@@ -7,46 +9,27 @@
 -dontwarn org.schabi.newpipe.extractor.**
 -dontwarn com.grack.nanojson.**
 
-# youtubedl-android
--keepclasseswithmembernames class * {
+# youtubedl-android, embedded Python runtime, and Apache Commons Compress
+-keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
 -keep class com.yausername.** { *; }
 -dontwarn com.yausername.**
-
-# Python and native assets
 -keep class com.srplab.** { *; }
 -dontwarn com.srplab.**
-
-# Apache Commons Compress (Used by YoutubeDL-Android)
 -keep class org.apache.commons.compress.** { *; }
 -dontwarn org.apache.commons.compress.**
 
-# OkHttp
--keepattributes Signature
--keepattributes *Annotation*
--keep class okhttp3.** { *; }
--keep interface okhttp3.** { *; }
--dontwarn okhttp3.**
--dontwarn okio.**
--dontwarn javax.annotation.**
--dontwarn org.conscrypt.**
-
-# Coil
--keep class coil.** { *; }
--dontwarn coil.**
-
-# BlurView
--keep class eightbitlab.com.blurview.** { *; }
-
-# Jaudiotagger
+# Jaudiotagger (reflective tag/codec instantiation)
 -keep class org.jaudiotagger.** { *; }
 -dontwarn org.jaudiotagger.**
 
-# Soundly Cloud Internal Models
--keep class com.soundly.cloud.** { *; }
+# WebView JavaScript bridge used for YouTube PO token minting
+-keepclassmembers class com.soundly.cloud.potoken.PoTokenWebView {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
-# Missing classes referenced by dependencies in SoundlyCloud
+# Desktop/optional classes referenced by JVM dependencies in SoundlyCloud
 -dontwarn java.awt.**
 -dontwarn java.beans.**
 -dontwarn javax.imageio.**
@@ -54,3 +37,6 @@
 -dontwarn javax.swing.**
 -dontwarn jdk.dynalink.**
 -dontwarn org.tukaani.xz.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**

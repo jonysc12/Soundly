@@ -2,27 +2,37 @@ package com.soundly.ui.widgets
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
-import androidx.glance.ColorFilter
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.components.CircleIconButton
 import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
+import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -35,34 +45,17 @@ import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
+import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
-import androidx.core.graphics.ColorUtils
-import androidx.compose.ui.graphics.toArgb
-import com.soundly.R
-import com.soundly.player.PlayerUiState
-import com.soundly.data.model.Song
-import android.content.ContentUris
-import android.net.Uri
-import androidx.glance.appwidget.lazy.LazyColumn
-import androidx.glance.appwidget.lazy.items
-import androidx.glance.action.actionParametersOf
 import androidx.media3.common.util.UnstableApi
+import com.soundly.R
+import com.soundly.data.model.Song
+import com.soundly.player.PlayerUiState
 import dagger.hilt.android.EntryPointAccessors
-import androidx.glance.currentState
-import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.datastore.preferences.core.*
-import android.os.PowerManager
-import androidx.glance.appwidget.LinearProgressIndicator
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
-import androidx.core.graphics.drawable.toBitmap
-import androidx.glance.text.TextAlign
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @UnstableApi
 class MusicWidget : GlanceAppWidget() {
@@ -101,7 +94,7 @@ class MusicWidget : GlanceAppWidget() {
             // obtengamos los Bitmaps más recientes del PlaybackManager.
             // En Glance esto es seguro ya que las actualizaciones son manuales.
             @Suppress("StateFlowValueCalledInComposition")
-            val currentUiState = playbackManager.uiState.value
+            val currentUiState = playbackManager.currentLiveUiState()
             
             // Combinamos el estado persistente (metadatos/progreso) con el estado volátil (bitmaps)
             val uiState = currentUiState.copy(
@@ -229,7 +222,7 @@ class MusicWidget : GlanceAppWidget() {
                 contentScale = ContentScale.Crop
             )
             Spacer(GlanceModifier.width(16.dp))
-            Column(modifier = GlanceModifier.defaultWeight().padding(vertical = 4.dp)) {
+            Column(modifier = GlanceModifier.defaultWeight().padding(vertical = 2.dp)) {
                 Text(
                     text = uiState.title.ifBlank { context.getString(R.string.app_name) },
                     style = TextStyle(color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold),
@@ -241,23 +234,31 @@ class MusicWidget : GlanceAppWidget() {
                     maxLines = 1
 
                 )
-                Spacer(GlanceModifier.height(6.dp))
+                Spacer(GlanceModifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Previous Button
-                    Image(
-                        provider = ImageProvider(R.drawable.ic_skip_previous_rounded),
-                        contentDescription = context.getString(R.string.cd_previous),
-                        modifier = GlanceModifier.size(28.dp).clickable(actionRunCallback<PreviousAction>()),
-                        colorFilter = ColorFilter.tint(textColor)
-                    )
-                    Spacer(GlanceModifier.width(16.dp))
-                    
-                    // Play Button Adaptable
+                    // Previous Button (área táctil mínima 48.dp)
+                    Box(
+                        modifier = GlanceModifier
+                            .size(48.dp)
+                            .cornerRadius(24.dp)
+                            .clickable(actionRunCallback<PreviousAction>()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            provider = ImageProvider(R.drawable.ic_skip_previous_rounded),
+                            contentDescription = context.getString(R.string.cd_previous),
+                            modifier = GlanceModifier.size(28.dp),
+                            colorFilter = ColorFilter.tint(textColor)
+                        )
+                    }
+                    Spacer(GlanceModifier.width(4.dp))
+
+                    // Play Button Adaptable (área táctil mínima 48.dp)
                     Box(
                         modifier = GlanceModifier
                             .background(ColorProvider(textColorValue.copy(alpha = 0.2f)))
                             .cornerRadius(24.dp)
-                            .then(if (showButtonText) GlanceModifier.padding(horizontal = 14.dp, vertical = 6.dp) else GlanceModifier.size(42.dp))
+                            .then(if (showButtonText) GlanceModifier.height(48.dp).padding(horizontal = 14.dp) else GlanceModifier.size(48.dp))
                             .clickable(actionRunCallback<PlayPauseAction>()),
                         contentAlignment = Alignment.Center
                     ) {
@@ -265,7 +266,7 @@ class MusicWidget : GlanceAppWidget() {
                             Image(
                                 provider = ImageProvider(if (uiState.isPlaying) R.drawable.ic_pause_rounded else R.drawable.ic_play_rounded),
                                 contentDescription = context.getString(R.string.widget_play_pause_cd),
-                                modifier = GlanceModifier.size(if (showButtonText) 16.dp else 22.dp),
+                                modifier = GlanceModifier.size(if (showButtonText) 18.dp else 24.dp),
                                 colorFilter = ColorFilter.tint(textColor)
                             )
                             if (showButtonText) {
@@ -277,24 +278,40 @@ class MusicWidget : GlanceAppWidget() {
                             }
                         }
                     }
-                    Spacer(GlanceModifier.width(16.dp))
-                    // Next Button
-                    Image(
-                        provider = ImageProvider(R.drawable.ic_skip_next_rounded),
-                        contentDescription = context.getString(R.string.cd_next),
-                        modifier = GlanceModifier.size(28.dp).clickable(actionRunCallback<NextAction>()),
-                        colorFilter = ColorFilter.tint(textColor)
-                    )
-                    Spacer(GlanceModifier.width(16.dp))
-                    // Favorite Button
-                    Image(
-                        provider = ImageProvider(if (uiState.isCurrentSongFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border),
-                        contentDescription = context.getString(R.string.cd_favorite),
-                        modifier = GlanceModifier.size(24.dp).clickable(actionRunCallback<ToggleFavoriteAction>()),
-                        colorFilter = ColorFilter.tint(textColor)
-                    )
+                    Spacer(GlanceModifier.width(4.dp))
+                    // Next Button (área táctil mínima 48.dp)
+                    Box(
+                        modifier = GlanceModifier
+                            .size(48.dp)
+                            .cornerRadius(24.dp)
+                            .clickable(actionRunCallback<NextAction>()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            provider = ImageProvider(R.drawable.ic_skip_next_rounded),
+                            contentDescription = context.getString(R.string.cd_next),
+                            modifier = GlanceModifier.size(28.dp),
+                            colorFilter = ColorFilter.tint(textColor)
+                        )
+                    }
+                    Spacer(GlanceModifier.width(4.dp))
+                    // Favorite Button (área táctil mínima 48.dp)
+                    Box(
+                        modifier = GlanceModifier
+                            .size(48.dp)
+                            .cornerRadius(24.dp)
+                            .clickable(actionRunCallback<ToggleFavoriteAction>()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            provider = ImageProvider(if (uiState.isCurrentSongFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border),
+                            contentDescription = context.getString(R.string.cd_favorite),
+                            modifier = GlanceModifier.size(24.dp),
+                            colorFilter = ColorFilter.tint(textColor)
+                        )
+                    }
                 }
-                Spacer(GlanceModifier.height(10.dp))
+                Spacer(GlanceModifier.height(4.dp))
                 val progress = if (uiState.durationMs > 0) uiState.positionMs.toFloat() / uiState.durationMs.toFloat() else 0f
                 LinearProgressIndicator(
                     progress = progress.coerceIn(0f, 1f),
@@ -337,7 +354,7 @@ class MusicWidget : GlanceAppWidget() {
                         val nextSongs = uiState.queue.drop(uiState.currentSongIndex + 1).take(8)
                         Row(modifier = GlanceModifier.fillMaxWidth()) {
                             nextSongs.forEach { song ->
-                                QueueItemHorizontal(song, uiState.queueArtworks[song.id], textColor, textColorValue)
+                                QueueItemHorizontal(context, song, uiState.queueArtworks[song.id], textColor)
                             }
                         }
                         Spacer(GlanceModifier.height(0.dp))
@@ -350,10 +367,10 @@ class MusicWidget : GlanceAppWidget() {
     @Suppress("RestrictedApi")
     @Composable
     private fun QueueItemHorizontal(
+        context: Context,
         song: Song,
         artwork: Bitmap?,
         textColor: ColorProvider,
-        textColorValue: Color
     ) {
         Column(
             modifier = GlanceModifier
@@ -369,7 +386,7 @@ class MusicWidget : GlanceAppWidget() {
 
             Image(
                 provider = imageProvider,
-                contentDescription = null,
+                contentDescription = context.getString(R.string.widget_queue_item_cd, song.title),
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .defaultWeight() // Toma todo el alto sobrante de forma dinámica
