@@ -75,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.soundly.BuildConfig
 import com.soundly.R
 import com.soundly.data.repository.LyricsStyle
 import com.soundly.feature.home.TopPick
@@ -208,7 +209,7 @@ internal fun WelcomeLanguagesShowcasePage(
                     ),
             )
             Text(
-                text = "2.0",
+                text = BuildConfig.VERSION_NAME,
                 style = MaterialTheme.typography.displayLarge.copy(
                     fontSize = 68.sp,
                     lineHeight = 72.sp,
