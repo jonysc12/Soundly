@@ -7,6 +7,8 @@ import android.util.Log
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import com.soundly.R
+import com.soundly.ai.AiDiscoveryBalance
+import com.soundly.ai.SoundlyAiSettings
 import com.soundly.cloud.YouTubeProfile
 import com.soundly.player.lyrics.LyricsSource
 import com.soundly.ui.theme.VisualEffectsState
@@ -56,7 +58,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.userDataStore by preferencesDataStore(name = "user_settings")
+internal val Context.userDataStore by preferencesDataStore(name = "user_settings")
 
 /**
  * Versión del orden de secciones del Home.
@@ -354,7 +356,7 @@ class UserSettingsRepository @Inject constructor(
             ?: VisualGraphicsTier.HIGH
         val topBarStyle = prefs[PreferencesKeys.VISUAL_TOP_BAR_STYLE]
             ?.let { raw -> runCatching { VisualTopBarStyle.valueOf(raw) }.getOrNull() }
-            ?: VisualTopBarStyle.FROSTED
+            ?: VisualTopBarStyle.GRADIENT_BLUR
         val shadowsEnabled = prefs[PreferencesKeys.VISUAL_SHADOWS_ENABLED] ?: true
         val reduceMotion = prefs[PreferencesKeys.VISUAL_REDUCE_MOTION] ?: false
         return VisualEffectsState(
@@ -510,6 +512,21 @@ class UserSettingsRepository @Inject constructor(
         val VISUAL_TOP_BAR_STYLE = stringPreferencesKey("visual_top_bar_style")
         val VISUAL_SHADOWS_ENABLED = booleanPreferencesKey("visual_shadows_enabled")
         val VISUAL_REDUCE_MOTION = booleanPreferencesKey("visual_reduce_motion")
+
+        // Elise
+        val SOUNDLY_AI_ENABLED = booleanPreferencesKey("soundly_ai_enabled")
+        val SOUNDLY_AI_SHOW_HOME_CHIP = booleanPreferencesKey("soundly_ai_show_home_chip")
+        val SOUNDLY_AI_SHOW_SEARCH_ASSIST = booleanPreferencesKey("soundly_ai_show_search_assist")
+        val SOUNDLY_AI_SHOW_DIRECT_CARD = booleanPreferencesKey("soundly_ai_show_direct_card")
+        val SOUNDLY_AI_SPEAKS = booleanPreferencesKey("soundly_ai_speaks")
+        val SOUNDLY_AI_VOICE_NAME = stringPreferencesKey("soundly_ai_voice_name")
+        val SOUNDLY_AI_USE_TASTE_PROFILE = booleanPreferencesKey("soundly_ai_use_taste_profile")
+        val SOUNDLY_AI_AUTO_CROSSMIX_ARC = booleanPreferencesKey("soundly_ai_auto_crossmix_arc")
+        val SOUNDLY_AI_VOICE_INPUT_ENABLED = booleanPreferencesKey("soundly_ai_voice_input_enabled")
+        val SOUNDLY_AI_DISCOVERY_BALANCE = stringPreferencesKey("soundly_ai_discovery_balance")
+        val SOUNDLY_AI_LOVED = stringPreferencesKey("soundly_ai_loved")
+        val SOUNDLY_AI_AVOIDED = stringPreferencesKey("soundly_ai_avoided")
+        val SOUNDLY_AI_USER_NAME = stringPreferencesKey("soundly_ai_user_name")
     }
 
     val themeModeFlow: StateFlow<ThemeMode> = themeState
@@ -1671,6 +1688,43 @@ class UserSettingsRepository @Inject constructor(
                 preferences[PreferencesKeys.MOCHI_NAV_BLUR_ENABLED] = false
             }
         )
+    }
+
+    val soundlyAiSettingsFlow: StateFlow<SoundlyAiSettings> = prefState(SoundlyAiSettings()) { prefs ->
+        SoundlyAiSettings(
+            enabled = prefs[PreferencesKeys.SOUNDLY_AI_ENABLED] ?: true,
+            showHomeChip = prefs[PreferencesKeys.SOUNDLY_AI_SHOW_HOME_CHIP] ?: true,
+            showSearchAssist = prefs[PreferencesKeys.SOUNDLY_AI_SHOW_SEARCH_ASSIST] ?: true,
+            showDirectCard = prefs[PreferencesKeys.SOUNDLY_AI_SHOW_DIRECT_CARD] ?: true,
+            speaks = prefs[PreferencesKeys.SOUNDLY_AI_SPEAKS] ?: false,
+            voiceName = prefs[PreferencesKeys.SOUNDLY_AI_VOICE_NAME].orEmpty(),
+            useTasteProfile = prefs[PreferencesKeys.SOUNDLY_AI_USE_TASTE_PROFILE] ?: true,
+            autoCrossmixArc = prefs[PreferencesKeys.SOUNDLY_AI_AUTO_CROSSMIX_ARC] ?: true,
+            voiceInputEnabled = prefs[PreferencesKeys.SOUNDLY_AI_VOICE_INPUT_ENABLED] ?: true,
+            discoveryBalance = AiDiscoveryBalance.fromStorage(prefs[PreferencesKeys.SOUNDLY_AI_DISCOVERY_BALANCE]),
+            loved = prefs[PreferencesKeys.SOUNDLY_AI_LOVED].orEmpty().lines().filter { it.isNotBlank() },
+            avoided = prefs[PreferencesKeys.SOUNDLY_AI_AVOIDED].orEmpty().lines().filter { it.isNotBlank() },
+            userName = prefs[PreferencesKeys.SOUNDLY_AI_USER_NAME].orEmpty(),
+        )
+    }
+
+    suspend fun updateSoundlyAiSettings(transform: (SoundlyAiSettings) -> SoundlyAiSettings) {
+        val updated = transform(soundlyAiSettingsFlow.value)
+        context.userDataStore.edit { prefs ->
+            prefs[PreferencesKeys.SOUNDLY_AI_ENABLED] = updated.enabled
+            prefs[PreferencesKeys.SOUNDLY_AI_SHOW_HOME_CHIP] = updated.showHomeChip
+            prefs[PreferencesKeys.SOUNDLY_AI_SHOW_SEARCH_ASSIST] = updated.showSearchAssist
+            prefs[PreferencesKeys.SOUNDLY_AI_SHOW_DIRECT_CARD] = updated.showDirectCard
+            prefs[PreferencesKeys.SOUNDLY_AI_SPEAKS] = updated.speaks
+            prefs[PreferencesKeys.SOUNDLY_AI_VOICE_NAME] = updated.voiceName
+            prefs[PreferencesKeys.SOUNDLY_AI_USE_TASTE_PROFILE] = updated.useTasteProfile
+            prefs[PreferencesKeys.SOUNDLY_AI_AUTO_CROSSMIX_ARC] = updated.autoCrossmixArc
+            prefs[PreferencesKeys.SOUNDLY_AI_VOICE_INPUT_ENABLED] = updated.voiceInputEnabled
+            prefs[PreferencesKeys.SOUNDLY_AI_DISCOVERY_BALANCE] = updated.discoveryBalance.storageValue
+            prefs[PreferencesKeys.SOUNDLY_AI_LOVED] = updated.loved.joinToString("\n")
+            prefs[PreferencesKeys.SOUNDLY_AI_AVOIDED] = updated.avoided.joinToString("\n")
+            prefs[PreferencesKeys.SOUNDLY_AI_USER_NAME] = updated.userName
+        }
     }
 
     private object SensitiveStoreCrypto {

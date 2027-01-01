@@ -40,7 +40,27 @@ import kotlin.math.ceil
 
 private const val OVERLAY_DRAG_SENSITIVITY = 0.30f
 
-private class DynamicPlayerShape(
+/** Lo que espera el reproductor a prepararse tras un cambio de canción, para no coincidir con su portada y su letra. */
+private const val PLAYER_PREPARE_DELAY_MS = 250L
+
+/** El mini se vuelve a preparar cuando el reproductor ya terminó de abrirse. */
+private const val MINI_PREPARE_DELAY_MS = 900L
+
+private data class MiniStageInput(
+    val metadata: MiniPlayerMetadata,
+    val colors: PlayerColorParams,
+)
+
+/** Datos del reproductor completo. Se comparan por identidad: quien los crea ya sabe si cambiaron. */
+@Immutable
+private class PlayerStageInput(
+    val state: com.soundly.player.PlayerUiState,
+    val accentColor: Color,
+    val userPlaylists: List<com.soundly.data.model.Playlist>,
+    val playlistMembershipBySong: Map<Long, Set<String>>,
+)
+
+private data class DynamicPlayerShape(
     val width: Float,
     val height: Float,
     val cornerRadius: Float
@@ -55,19 +75,6 @@ private class DynamicPlayerShape(
                 cornerRadius = CornerRadius(cr)
             )
         )
-    }
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is DynamicPlayerShape) return false
-        return width == other.width && height == other.height && cornerRadius == other.cornerRadius
-    }
-
-    override fun hashCode(): Int {
-        var result = width.hashCode()
-        result = 31 * result + height.hashCode()
-        result = 31 * result + cornerRadius.hashCode()
-        return result
     }
 }
 
@@ -122,6 +129,7 @@ fun FullPlayerOverlay(
     onMiniTap: () -> Unit = {},
     modifier: Modifier = Modifier,
     mochiBackdrop: MochiBackdrop? = null,
+    prewarm: Boolean = false,
 ) {
     // REFACTOR: Recolectar todos los estados aquí
     val expansionMode by animationsViewModel.expansionMode.collectAsStateWithLifecycle()
@@ -249,15 +257,17 @@ fun FullPlayerOverlay(
     }
     
     val backHandlerEnabled by remember { derivedStateOf { progressState.value > 0.05f } }
-    val isAnimatingState = remember { derivedStateOf { progressState.value > 0f && progressState.value < 1f } }
+    val isMoving = remember { derivedStateOf { progressState.value > 0f && progressState.value < 1f } }
     val isLayoutCollapsed by remember { derivedStateOf { progressState.value <= 0f } }
     val isFullPlayerVisible by remember { derivedStateOf { progressState.value > 0.001f } }
 
-    BackHandler(enabled = backHandlerEnabled) { onCollapse() }
+    // Se registra al abrirse, no antes: el overlay puede llevar montado desde el arranque, y el último en
+    // registrarse es el que atiende el gesto de volver.
+    if (backHandlerEnabled) BackHandler { onCollapse() }
 
-    // En modo Mochi (mini player integrado en la barra), mientras el reproductor completo está
-    // colapsado (progress <= 0.001f) no montamos ningún nodo de layout, GPU ni FullPlayerContent.
-    if (hideCollapsedMini && !isFullPlayerVisible) return
+    // En modo Mochi (mini player integrado en la barra), colapsado y sin preparar el reproductor no hay nada que
+    // montar.
+    if (hideCollapsedMini && !isFullPlayerVisible && !prewarm) return
 
     val density = LocalDensity.current
     val targetWidthPx = remember(screenWidthPx, isWideLayout, density) {
@@ -267,6 +277,9 @@ fun FullPlayerOverlay(
             screenWidthPx
         }
     }
+
+    // Tamaño abierto, sabido desde antes de abrir. Se escribe al medir, pero solo cambia con la ventana.
+    var expandedSize by remember { mutableStateOf(IntSize.Zero) }
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
@@ -278,6 +291,7 @@ fun FullPlayerOverlay(
                     
                     val fullW = if (isWideLayout) targetWidthPx.roundToInt() else constraints.maxWidth
                     val fullH = if (constraints.hasBoundedHeight) constraints.maxHeight else screenHeightPx.roundToInt()
+                    expandedSize = IntSize(fullW, fullH)
 
                     val w = if (isCollapsed) (if (hideCollapsedMini) 0 else miniWidthPx.roundToInt()) else fullW
                     val h = if (isCollapsed) (if (hideCollapsedMini) 0 else miniHeightPx.roundToInt()) else fullH
@@ -483,13 +497,25 @@ fun FullPlayerOverlay(
                 ) {}
             }
 
-            // 1. Contenedor del Full Player: solo se compone mientras se expande o está abierto
-            // (el fade-in visual no comienza hasta et > 0.18f, por lo que montar en progress > 0.001f
-            // conserva la animación intacta y elimina 100% de shaders/blurs/tickers ocultos en Home).
-            if (isFullPlayerVisible) {
-                val musicVideoPresented = remember(effectiveExpansionProgress) {
-                    { effectiveExpansionProgress.value >= 0.98f }
-                }
+            // 1. Contenedor del Full Player: se compone por trozos mientras no se usa y al abrir solo se coloca
+            // (ver [StagedContent]). Oculto no se dibuja y sus relojes duermen (ver [LocalPlayerAwake]).
+            val musicVideoPresented = remember(effectiveExpansionProgress) {
+                { effectiveExpansionProgress.value >= 0.98f }
+            }
+            val playerAwake = remember(progressState) { { progressState.value > 0.001f } }
+            val stageInput = remember(fullPlayerState, rawDominant, userPlaylists, playlistMembershipBySong) {
+                PlayerStageInput(fullPlayerState, rawDominant, userPlaylists, playlistMembershipBySong)
+            }
+            StagedContent(
+                visible = { isFullPlayerVisible },
+                input = stageInput,
+                prepare = { prewarm && expandedSize != IntSize.Zero },
+                prepareDelayMs = PLAYER_PREPARE_DELAY_MS,
+                hiddenConstraints = if (expandedSize == IntSize.Zero) null
+                else Constraints(maxWidth = expandedSize.width, maxHeight = expandedSize.height),
+                arrivesLate = true,
+                moving = { isMoving.value },
+            ) { staged ->
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -503,9 +529,11 @@ fun FullPlayerOverlay(
                     CompositionLocalProvider(
                         LocalMusicVideoPresented provides musicVideoPresented,
                         LocalPlayerBackdropBlurEnabled provides true,
+                        LocalPlayerAwake provides playerAwake,
+                        LocalPlayerViewport provides expandedSize,
                     ) {
                         FullPlayerContent(
-                            state = fullPlayerState,
+                            state = staged.state,
                             onCollapse = onCollapse,
                             onPlayPause = onPlayPause,
                             onNext = onNext,
@@ -525,8 +553,8 @@ fun FullPlayerOverlay(
                             onHideSong = onHideSong,
                             onOpenAlbum = onOpenAlbum,
                             onArtistClick = onArtistClick,
-                            userPlaylists = userPlaylists,
-                            playlistMembershipBySong = playlistMembershipBySong,
+                            userPlaylists = staged.userPlaylists,
+                            playlistMembershipBySong = staged.playlistMembershipBySong,
                             isWideLayout = isWideLayout,
                             progressBarType = progressBarType,
                             showThumb = showThumb,
@@ -541,15 +569,22 @@ fun FullPlayerOverlay(
                             showLyricsPreview = showPlayerLyricsPreview,
                             fullBleedArtwork = modernFullBleedArtwork,
                             playerType = playerType,
-                            accentColor = rawDominant
+                            accentColor = staged.accentColor
                         )
                     }
                 }
             }
 
-            // 2. Contenedor del Mini Player: ENCIMA en Z-order cuando está colapsado para responder al toque
-            if (showMiniContent && !hideCollapsedMini) {
+            // 2. Contenedor del Mini Player: ENCIMA en Z-order cuando está colapsado para responder al toque.
+            // Se prepara con el reproductor abierto: al cerrarlo aparece a media animación, y componerlo ahí la corta.
+            if (!hideCollapsedMini) StagedContent(
+                visible = { showMiniContent },
+                input = MiniStageInput(miniPlayerMetadata, colorParams),
+                prepareDelayMs = MINI_PREPARE_DELAY_MS,
+            ) { mini ->
                 val miniDensity = LocalDensity.current
+                val miniAwake = remember { { showMiniContent } }
+                CompositionLocalProvider(LocalPlayerAwake provides miniAwake) {
                 Box(
                     modifier = Modifier
                         .width(with(miniDensity) { miniWidthPx.toDp() })
@@ -567,15 +602,15 @@ fun FullPlayerOverlay(
                     contentAlignment = Alignment.Center,
                 ) {
                     MiniPlayerBody(
-                        metadata = miniPlayerMetadata,
+                        metadata = mini.metadata,
                         onPlayPauseClick = onPlayPause,
                         onNextClick = onNext,
                         onPreviousClick = onPrevious,
                         modifier = Modifier.fillMaxSize(),
-                        textColor = colorParams.miniAccentVibrant,
-                        subTextColor = colorParams.miniSub,
-                        buttonBg = colorParams.miniBtnBg,
-                        buttonIconColor = colorParams.miniAccentVibrant,
+                        textColor = mini.colors.miniAccentVibrant,
+                        subTextColor = mini.colors.miniSub,
+                        buttonBg = mini.colors.miniBtnBg,
+                        buttonIconColor = mini.colors.miniAccentVibrant,
                         progress = miniPlayerProgress,
                         artworkShape = miniArtworkShape,
                         miniProgressBarType = miniProgressBarType,
@@ -584,10 +619,13 @@ fun FullPlayerOverlay(
                         marqueeTextEnabled = marqueeTextEnabled,
                     )
                 }
+                }
             }
 
-            if (isAnimatingState.value) {
-                Box(modifier = Modifier.fillMaxSize().clickable(enabled = false) {})
+            // Mientras se mueve, nada de lo que hay debajo recibe toques. Está siempre y solo cambia de tamaño:
+            // montarlo y quitarlo recomponía el overlay en el primer y el último fotograma.
+            Layout(modifier = Modifier.pointerInput(Unit) { }) { _, constraints ->
+                if (isMoving.value) layout(constraints.maxWidth, constraints.maxHeight) { } else layout(0, 0) { }
             }
         }
     }
@@ -635,6 +673,7 @@ fun FullPlayerOverlay(
     onMiniTap: () -> Unit = {},
     modifier: Modifier = Modifier,
     mochiBackdrop: MochiBackdrop? = null,
+    prewarm: Boolean = false,
 ) {
     val progressState = rememberUpdatedState(progress)
     FullPlayerOverlay(
@@ -678,6 +717,7 @@ fun FullPlayerOverlay(
         onMiniTap = onMiniTap,
         modifier = modifier,
         mochiBackdrop = mochiBackdrop,
+        prewarm = prewarm,
     )
 }
 

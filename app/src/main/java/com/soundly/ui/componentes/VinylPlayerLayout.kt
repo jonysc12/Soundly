@@ -27,12 +27,15 @@ import com.soundly.feature.library.components.MediaMenuPresentation
 import com.soundly.feature.library.components.SongOverflowMenu
 import com.soundly.player.PlaybackViewModel
 import com.soundly.player.PlayerUiState
+import com.soundly.ui.componentes.ai.LocalOpenSoundlyChat
 import com.soundly.ui.componentes.edit.SongEditSheet
 import com.soundly.ui.screens.settings.pages.LyricsViewModel
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
+
+private const val VINYL_TINT_FRAME_MS = 100L
 
 @Composable
 internal fun VinylPlayerLayout(
@@ -62,8 +65,7 @@ internal fun VinylPlayerLayout(
     marqueeTextEnabled: Boolean,
     showLyricsPreview: Boolean = true,
     colorScheme: PlayerColorScheme,
-    animatedContainerColor: Color,
-    animatedOnColor: Color,
+    containerColor: () -> Color,
     modifier: Modifier = Modifier,
 ) {
     var showSleepSheet by remember { mutableStateOf(false) }
@@ -80,7 +82,8 @@ internal fun VinylPlayerLayout(
 
     if (showSleepSheet) {
         SleepTimerSheet(
-            remainingMs = state.sleepRemainingMs,
+            endsAtMs = state.sleepTimerEndsAtMs,
+            durationMs = state.sleepTimerDurationMs,
             onSelect = onSleepTimerSelected,
             onCancelTimer = onSleepTimerCancel,
             onDismiss = { showSleepSheet = false }
@@ -105,6 +108,7 @@ internal fun VinylPlayerLayout(
             onDeleteSong = { onHideSong(currentSong.id) },
             onOpenSleepTimer = { showSleepSheet = true },
             onViewQueue = { showQueueSheet = true },
+            onOpenSoundlyAi = LocalOpenSoundlyChat.current,
             onEditClick = { showEditSheet = true },
             showDeleteOption = false,
             origin = menuOrigin,
@@ -131,7 +135,8 @@ internal fun VinylPlayerLayout(
 
     val playbackViewModel = hiltViewModel<PlaybackViewModel>()
 
-    if (showQueueSheet) {
+    val playhead = rememberPlayhead(state)
+    if (showQueueSheet) IsolatedScope {
         PlayerQueueSheet(
             isOpen = showQueueSheet,
             onDismiss = { showQueueSheet = false },
@@ -153,9 +158,9 @@ internal fun VinylPlayerLayout(
             artist = state.artist,
             artworkUri = state.artworkUri,
             durationMs = state.durationMs,
-            positionMs = state.positionMs,
-            containerColor = animatedContainerColor,
-            onColor = animatedOnColor,
+            position = playhead,
+            containerColor = containerColor(),
+            onColor = colorScheme.onColor,
             queueTiers = state.queueTiers,
             queueSourceTitle = state.queueSourceTitle,
             autoplayEnabled = state.autoplayEnabled,
@@ -165,8 +170,10 @@ internal fun VinylPlayerLayout(
             onRemoveItems = playbackViewModel::removeQueueItems,
             onClearUserQueue = playbackViewModel::clearUserQueue,
             onQueueTrack = playbackViewModel::queueTrackFromTimeline,
+            onQueueTracks = playbackViewModel::queueTracksFromTimeline,
             onToggleAutoplay = playbackViewModel::toggleAutoplay,
             onUndoQueueChange = playbackViewModel::undoQueueChange,
+            onDismissUndo = playbackViewModel::dismissQueueUndo,
             userPlaylists = userPlaylists,
             onAddSongsToPlaylist = { playlistId, songs ->
                 songs.forEach { song -> onAddToPlaylist(playlistId, song.id) }
@@ -221,7 +228,9 @@ internal fun VinylPlayerLayout(
     VinylPlayerBody(
         state = state,
         song = currentSong,
-        tint = animatedContainerColor,
+        // Solo tiñe un poco los textos: con pasos sueltos el fundido se ve igual y no recompone el plato sin parar.
+        tint = rememberSteppedColor(colorScheme.containerColor, frameMs = VINYL_TINT_FRAME_MS),
+        stageTint = containerColor,
         videoAllowed = videoAllowed,
         videoEnabled = videoEnabled,
         animateArtwork = animateArtwork,

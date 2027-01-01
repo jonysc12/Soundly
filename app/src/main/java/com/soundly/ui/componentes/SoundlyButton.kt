@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativePaint
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -102,7 +103,7 @@ fun Modifier.soundlyGlowEffect(
 ): Modifier = this.drawBehind {
     drawIntoCanvas { canvas ->
         val paint = Paint()
-        val frameworkPaint = paint.asFrameworkPaint()
+        val frameworkPaint = paint.nativePaint
         frameworkPaint.color = android.graphics.Color.TRANSPARENT
         frameworkPaint.setShadowLayer(
             glowRadius.toPx(),

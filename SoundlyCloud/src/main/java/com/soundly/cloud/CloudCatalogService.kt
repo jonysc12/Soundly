@@ -51,6 +51,7 @@ internal class CloudCatalogService(
     val homeContinuation: StateFlow<String?> = _homeContinuation.asStateFlow()
 
     private val audioVersionCache = ConcurrentHashMap<String, Song>()
+    private val songRadioCache = ConcurrentHashMap<String, Pair<List<Song>, Long>>()
 
     private fun localizedContext(): Context {
         val ctx = configClient.appContext
@@ -129,6 +130,55 @@ internal class CloudCatalogService(
         }
         android.util.Log.d("CloudCatalogService", "getAutoplayQueue: ${similars.size} similares para \"$title\" ($cleanArtist)")
         similars.values.toList()
+    }
+
+    /**
+     * Radio de YouTube Music de [videoId]: pistas afines a esa canción. Con sesión iniciada llega
+     * además ajustada a la cuenta. Devuelve una lista vacía si no hay respuesta.
+     */
+    suspend fun getSongRadio(videoId: String): List<Song> = withContext(Dispatchers.IO) {
+        if (videoId.isBlank()) return@withContext emptyList()
+        val now = System.currentTimeMillis()
+        songRadioCache[videoId]?.let { (cached, time) ->
+            if (now - time < SONG_RADIO_TTL_MS) return@withContext visibleTracks(cached)
+        }
+        try {
+            val apiKey = configClient.ensureInnerTubeConfig()
+            val body = JSONObject().apply {
+                put("videoId", videoId)
+                put("playlistId", "RDAMVM$videoId")
+                put("isAudioOnly", true)
+                put("enablePersistentPlaylistPanel", true)
+                put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+                put("context", buildWebRemixClientContext(includeUserBlock = true, includeDesktopUserAgent = true))
+            }.toString()
+            val request = org.schabi.newpipe.extractor.downloader.Request(
+                "POST",
+                configClient.buildInnerTubeUrl("next", apiKey),
+                configClient.buildWebRemixHeaders(includeAuthUser = true),
+                body.toByteArray(),
+                Localization.DEFAULT,
+                true,
+            )
+            val response = configClient.downloader.execute(request, allowNext = true)
+            if (response.responseCode() != 200) {
+                android.util.Log.w("CloudCatalogService", "Radio de canción sin respuesta: ${response.responseCode()}")
+                return@withContext emptyList()
+            }
+            val songs = SongRadioParser.parse(JSONObject(response.responseBody() ?: "{}"), videoId)
+            if (songs.isNotEmpty()) {
+                if (songRadioCache.size >= SONG_RADIO_MAX_ENTRIES) {
+                    songRadioCache.entries.minByOrNull { it.value.second }?.let { songRadioCache.remove(it.key) }
+                }
+                songRadioCache[videoId] = songs to now
+            }
+            visibleTracks(songs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("CloudCatalogService", "Radio de canción no disponible: ${e.message}")
+            emptyList()
+        }
     }
 
     fun tasteShelves(seeds: List<CloudHomeItem>): Flow<CloudHomeSection> = channelFlow {
@@ -1346,7 +1396,7 @@ internal class CloudCatalogService(
         onContinuation: ((String) -> Unit)? = null,
         onSectionFound: suspend (CloudHomeSection) -> Unit,
     ): Unit = withContext(Dispatchers.IO) {
-        val maxPages = if (browseId == "FEmusic_home" || browseId == "FEmusic_explore") 2 else 1
+        val maxPages = if (browseId == "FEmusic_explore") 2 else 1
         if (pageCount > maxPages) return@withContext
 
         try {
@@ -1539,6 +1589,7 @@ internal class CloudCatalogService(
             label: String,
             isUrl: Boolean = false,
             params: String? = null,
+            followContinuations: Boolean = true,
             onContinuation: ((String) -> Unit)? = null,
         ) {
             target.add(launch(Dispatchers.IO) {
@@ -1552,6 +1603,7 @@ internal class CloudCatalogService(
                             params = params,
                             continuation = null,
                             pageCount = 0,
+                            followContinuations = followContinuations,
                             onContinuation = onContinuation,
                         ) { emitSection(it) }
                     }
@@ -1568,6 +1620,7 @@ internal class CloudCatalogService(
             "FEmusic_home",
             "HOME_API",
             params = homeParams,
+            followContinuations = false,
             onContinuation = { token -> _homeContinuation.value = token },
         )
         if (includeExploreShelves) {
@@ -1581,6 +1634,14 @@ internal class CloudCatalogService(
         launch {
             try {
                 criticalJobs.joinAll()
+
+                if (finalSectionsForCache.isNotEmpty()) {
+                    val criticalSnapshot = synchronized(finalSectionsForCache) { finalSectionsForCache.toList() }
+                    diskCache.homeCache[cacheKey] = criticalSnapshot to System.currentTimeMillis()
+                    _homeContinuation.value?.let { diskCache.homeContinuationByCacheKey[cacheKey] = it }
+                    diskCache.persistHomeCacheAsync(cacheKey, criticalSnapshot)
+                }
+                val countAfterCritical = finalSectionsForCache.size
 
                 val secondaryJobs = mutableListOf<Job>()
                 if (includeExploreShelves) {
@@ -1596,8 +1657,8 @@ internal class CloudCatalogService(
                 }
                 secondaryJobs.joinAll()
 
-                if (finalSectionsForCache.isNotEmpty()) {
-                    val snapshot = finalSectionsForCache.toList()
+                if (finalSectionsForCache.size > countAfterCritical) {
+                    val snapshot = synchronized(finalSectionsForCache) { finalSectionsForCache.toList() }
                     diskCache.homeCache[cacheKey] = snapshot to System.currentTimeMillis()
                     _homeContinuation.value?.let { diskCache.homeContinuationByCacheKey[cacheKey] = it }
                     diskCache.persistHomeCacheAsync(cacheKey, snapshot)
@@ -2296,29 +2357,14 @@ internal class CloudCatalogService(
         try {
             when (obj) {
                 is JSONObject -> {
-                    val keys = listOf(
-                        "musicCarouselShelfRenderer", "musicShelfRenderer", "gridRenderer",
-                        "musicPlaylistShelfRenderer", "musicEditablePlaylistShelfRenderer",
-                        "musicCardShelfRenderer", "itemSectionRenderer", "musicAlbumReleaseInfoRenderer",
-                        "musicResponsiveListItemRenderer", "gridPlaylistRenderer", "musicTwoRowItemRenderer",
-                        "musicMultiRowItemRenderer",
-                    )
-
-                    for (key in keys) {
+                    for (key in RENDERER_KEYS) {
                         if (obj.has(key)) {
                             results.add(obj)
-                            if (key.contains("Shelf") || key.contains("Grid")) return
+                            if (key.contains("Shelf") || key.contains("Grid") || key == "gridRenderer") return
                         }
                     }
 
-                    val containerKeys = listOf(
-                        "contents", "items", "sectionListRenderer", "musicResponsiveListItemRenderer",
-                        "singleColumnBrowseResultsRenderer", "tabs", "tabRenderer", "content", "musicShelfRenderer",
-                        "continuationContents", "musicPlaylistShelfContinuationData", "musicShelfContinuationData",
-                        "sectionListContinuationData", "continuationItems", "actions", "onResponseReceivedActions",
-                        "gridRenderer", "gridPlaylistRenderer", "musicTwoRowItemRenderer", "musicMultiRowItemRenderer",
-                    )
-                    for (key in containerKeys) {
+                    for (key in CONTAINER_KEYS) {
                         val value = obj.opt(key)
                         if (value != null) extractRenderersDeeply(value, results, depth + 1)
                     }
@@ -2366,16 +2412,8 @@ internal class CloudCatalogService(
 
     private fun parseSection(label: String, obj: JSONObject): CloudHomeSection? {
         try {
-            val sectionKeys = listOf(
-                "musicCarouselShelfRenderer", "musicShelfRenderer", "gridRenderer",
-                "musicCardShelfRenderer", "itemSectionRenderer", "sectionListRenderer",
-                "musicPlaylistShelfRenderer", "musicDescriptionShelfRenderer",
-                "gridPlaylistRenderer", "gridAlbumRenderer", "musicMultiRowItemRenderer",
-                "musicVerticalListItemRenderer",
-            )
-
             var target = obj
-            for (key in sectionKeys) {
+            for (key in SECTION_KEYS) {
                 if (obj.has(key)) {
                     target = obj.getJSONObject(key)
                     break
@@ -2887,6 +2925,9 @@ internal class CloudCatalogService(
     }
 
     private companion object {
+        const val SONG_RADIO_TTL_MS = 30 * 60 * 1000L
+        const val SONG_RADIO_MAX_ENTRIES = 24
+
         val HOME_GARBAGE_TERMS = listOf(
             "suscríbete", "premium", "ofrecido", "join", "membership", "anuncio",
             "publicidad", "patrocinado", "feedback", "ayuda", "términos", "privacidad", "configuración",
@@ -2895,6 +2936,27 @@ internal class CloudCatalogService(
             "canción", "cancion", "song", "video", "vídeo", "álbum", "album",
             "sencillo", "single", "ep", "artista", "artist", "lista", "playlist",
             "mix", "mezcla",
+        )
+        val RENDERER_KEYS = arrayOf(
+            "musicCarouselShelfRenderer", "musicShelfRenderer", "gridRenderer",
+            "musicPlaylistShelfRenderer", "musicEditablePlaylistShelfRenderer",
+            "musicCardShelfRenderer", "itemSectionRenderer", "musicAlbumReleaseInfoRenderer",
+            "musicResponsiveListItemRenderer", "gridPlaylistRenderer", "musicTwoRowItemRenderer",
+            "musicMultiRowItemRenderer",
+        )
+        val CONTAINER_KEYS = arrayOf(
+            "contents", "items", "sectionListRenderer", "musicResponsiveListItemRenderer",
+            "singleColumnBrowseResultsRenderer", "tabs", "tabRenderer", "content", "musicShelfRenderer",
+            "continuationContents", "musicPlaylistShelfContinuationData", "musicShelfContinuationData",
+            "sectionListContinuationData", "continuationItems", "actions", "onResponseReceivedActions",
+            "gridRenderer", "gridPlaylistRenderer", "musicTwoRowItemRenderer", "musicMultiRowItemRenderer",
+        )
+        val SECTION_KEYS = arrayOf(
+            "musicCarouselShelfRenderer", "musicShelfRenderer", "gridRenderer",
+            "musicCardShelfRenderer", "itemSectionRenderer", "sectionListRenderer",
+            "musicPlaylistShelfRenderer", "musicDescriptionShelfRenderer",
+            "gridPlaylistRenderer", "gridAlbumRenderer", "musicMultiRowItemRenderer",
+            "musicVerticalListItemRenderer",
         )
     }
 }

@@ -202,6 +202,8 @@ class PlaylistImportService @Inject constructor(
         val entries = mutableListOf<PlaylistEntry>()
         val parser = Xml.newPullParser()
         runCatching { parser.setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+        runCatching { parser.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { parser.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         parser.setInput(inputStream, "UTF-8")
 
         var eventType = parser.eventType
@@ -217,7 +219,14 @@ class PlaylistImportService @Inject constructor(
                     if (tagName == "track") inTrack = true
                     if (inTrack) {
                         when (tagName) {
-                            "location" -> currentPath = parser.nextText().trim().removePrefix("file://")
+                            "location" -> {
+                                val raw = parser.nextText().trim()
+                                currentPath = if (raw.startsWith("file://", ignoreCase = true)) {
+                                    android.net.Uri.parse(raw).path ?: raw.removePrefix("file://")
+                                } else {
+                                    raw
+                                }
+                            }
                             "title" -> currentTitle = parser.nextText().trim().fixEncoding()
                             "creator" -> currentArtist = parser.nextText().trim().fixEncoding()
                         }

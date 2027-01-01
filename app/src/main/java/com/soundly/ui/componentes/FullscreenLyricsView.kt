@@ -11,16 +11,9 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -49,8 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
@@ -69,14 +60,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -87,7 +77,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import androidx.compose.ui.res.stringResource
@@ -183,7 +172,7 @@ fun FullscreenLyricsView(
     title: String,
     artist: String,
     artworkUri: Uri?,
-    positionMs: Long,
+    position: () -> Long,
     durationMs: Long = 0L,
     containerColor: Color,
     onColor: Color,
@@ -204,7 +193,7 @@ fun FullscreenLyricsView(
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
-    val currentPositionMs by rememberUpdatedState(positionMs)
+    val latestPosition by rememberUpdatedState(position)
     val lyricsStyle = if (androidx.compose.ui.platform.LocalInspectionMode.current) {
         LyricsStyle.STANDARD
     } else {
@@ -220,7 +209,7 @@ fun FullscreenLyricsView(
         lyricsStyle == LyricsStyle.CONSTELLATION && SoundlyConstellationAdapter.canRender(lyrics, lines)
     }
     val activeIndex by remember(lines) {
-        derivedStateOf { resolveActiveLine(lines, currentPositionMs) }
+        derivedStateOf { resolveActiveLine(lines, latestPosition()) }
     }
 
     // Un solo reloj para toda la pantalla, no una animación por renglón: una
@@ -232,7 +221,7 @@ fun FullscreenLyricsView(
     // invalida el dibujo y no recompone cada línea.
     val clock = rememberLyricClock(
         key = lines,
-        positionMs = positionMs,
+        position = position,
         isPlaying = isPlaying,
     )
 
@@ -265,7 +254,7 @@ fun FullscreenLyricsView(
     var showControls by remember { mutableStateOf(true) }
     var sliderPosition by remember {
         mutableFloatStateOf(
-            if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+            Snapshot.withoutReadObservation { playheadFraction(position(), durationMs) }
         )
     }
     var isUserSeeking by remember { mutableStateOf(false) }
@@ -326,27 +315,19 @@ fun FullscreenLyricsView(
         positionMsProvider = { clock.longValue },
     )
 
-    LaunchedEffect(positionMs, durationMs) {
-        if (!isUserSeeking && durationMs > 0) {
-            sliderPosition = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    LaunchedEffect(durationMs) {
+        snapshotFlow { latestPosition() }.collect { positionMs ->
+            if (!isUserSeeking && durationMs > 0) sliderPosition = playheadFraction(positionMs, durationMs)
         }
     }
 
-    val animatedWaveHeight by animateFloatAsState(
+    val animatedWaveHeight = animateFloatAsState(
         targetValue = if (isPlaying) 7f else 0f,
         animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
         label = "waveHeight"
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "fluid")
-    val time by infiniteTransition.animateFloat(
-        initialValue = 0f, targetValue = 100f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(60000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "time"
-    )
+    val fluidClock = rememberAmbientClock(running = useAgsl, frameMs = AMBIENT_SMOOTH_FRAME_MS)
 
     val variantNormal = containerColor
     val vibrantColor = remember(containerColor) {
@@ -374,11 +355,14 @@ fun FullscreenLyricsView(
             it.currentState != it.targetState
         } ?: false
 
-        val contentAlpha by animateFloatAsState(
+        val contentAlpha = animateFloatAsState(
             targetValue = if (isTransitioning) 0f else 1f,
             animationSpec = tween(durationMillis = 400),
             label = "lyricsFade"
         )
+        // Leído aquí como número, el fundido recomponía la pantalla entera en cada fotograma.
+        val showContent = !isTransitioning ||
+            remember(contentAlpha) { derivedStateOf { contentAlpha.value > 0f } }.value
 
         if (useAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val shader = remember { RuntimeShader(LYRICS_WAVE_SHADER) }
@@ -395,7 +379,7 @@ fun FullscreenLyricsView(
             }
             Canvas(modifier = Modifier.fillMaxSize()) {
                 shader.setFloatUniform("iResolution", size.width, size.height)
-                shader.setFloatUniform("iTime", time)
+                shader.setFloatUniform("iTime", ambientPhase(fluidClock.longValue, 60_000) * 100f)
                 drawRect(brush = shaderBrush)
             }
         }
@@ -514,9 +498,9 @@ fun FullscreenLyricsView(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = contentAlpha }
+                        .graphicsLayer { alpha = contentAlpha.value }
                 ) {
-                    if (useContinuousLine && (contentAlpha > 0f || !isTransitioning)) {
+                    if (useContinuousLine && showContent) IsolatedScope {
                         SoundlyContinuousLineStage(
                             lyrics = lyrics,
                             lines = lines,
@@ -527,7 +511,7 @@ fun FullscreenLyricsView(
                             trackKey = trackKey.ifBlank { "${title}_${artist}" },
                             title = title,
                             durationMs = durationMs,
-                            positionMs = positionMs,
+                            positionMs = position(),
                             isPlaying = isPlaying,
                             inkColor = onColor,
                             accentColor = vibrantColor,
@@ -543,21 +527,9 @@ fun FullscreenLyricsView(
                             },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0f to Color.Transparent,
-                                            0.10f to Color.Black,
-                                            0.90f to Color.Black,
-                                            1f to Color.Transparent
-                                        ),
-                                        blendMode = BlendMode.DstIn
-                                    )
-                                },
+                                .verticalFade(0.10f),
                         )
-                    } else if (useConstellations && (contentAlpha > 0f || !isTransitioning)) {
+                    } else if (useConstellations && showContent) IsolatedScope {
                         SoundlyConstellationStage(
                             lyrics = lyrics,
                             lines = lines,
@@ -568,7 +540,7 @@ fun FullscreenLyricsView(
                             trackKey = trackKey.ifBlank { "${title}_${artist}" },
                             title = title,
                             durationMs = durationMs,
-                            positionMs = positionMs,
+                            positionMs = position(),
                             isPlaying = isPlaying,
                             inkColor = onColor,
                             accentColor = vibrantColor,
@@ -584,38 +556,14 @@ fun FullscreenLyricsView(
                             },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0f to Color.Transparent,
-                                            0.10f to Color.Black,
-                                            0.90f to Color.Black,
-                                            1f to Color.Transparent
-                                        ),
-                                        blendMode = BlendMode.DstIn
-                                    )
-                                },
+                                .verticalFade(0.10f),
                         )
-                    } else if (lines.isNotEmpty() && (contentAlpha > 0f || !isTransitioning)) {
+                    } else if (lines.isNotEmpty() && showContent) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0f to Color.Transparent,
-                                            0.10f to Color.Black,
-                                            0.90f to Color.Black,
-                                            1f to Color.Transparent
-                                        ),
-                                        blendMode = BlendMode.DstIn
-                                    )
-                                },
+                                .verticalFade(0.10f),
                             contentPadding = PaddingValues(
                                 start = 24.dp,
                                 end = 24.dp,
@@ -635,7 +583,7 @@ fun FullscreenLyricsView(
                                 LyricLineItem(
                                     line = line,
                                     subLine = subLine,
-                                    positionMs = positionMs,
+                                    position = position,
                                     clock = clock,
                                     distanceFromActive = distanceFromActive,
                                     onColor = onColor,
@@ -707,7 +655,7 @@ fun FullscreenLyricsView(
                             thumbColor = onColor,
                             showThumb = true,
                             isWave = true,
-                            waveHeight = animatedWaveHeight.dp,
+                            waveHeight = { animatedWaveHeight.value.dp },
                             waveLength = 32.dp,
                             waveThickness = 6.dp,
                             trackThickness = 6.dp
@@ -715,7 +663,9 @@ fun FullscreenLyricsView(
 
                         Spacer(Modifier.height(8.dp))
 
-                val elapsedSec = (positionMs.coerceAtLeast(0L)) / 1000L
+                val elapsedSec by remember {
+                    derivedStateOf { latestPosition().coerceAtLeast(0L) / 1000L }
+                }
                 val totalSec = (durationMs.coerceAtLeast(0L)) / 1000L
                 Row(
                     modifier = Modifier
@@ -723,9 +673,8 @@ fun FullscreenLyricsView(
                         .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    ui.feice.mochi.effect.content.MochiCounterText(
-                        value = elapsedSec,
-                        format = { formatTime(it * 1000L) },
+                    PlaybackTimeText(
+                        time = formatTime(elapsedSec * 1000L),
                         style = MaterialTheme.typography.labelLarge,
                         color = onColor.copy(alpha = 0.82f)
                     )
@@ -870,7 +819,7 @@ fun FullscreenLyricsViewPreview() {
             title = "Hello World",
             artist = "Soundly Artist",
             artworkUri = null,
-            positionMs = 1200,
+            position = { 1200L },
             durationMs = 9000,
             containerColor = Color(0xFF1A1A2E),
             onColor = Color.White,

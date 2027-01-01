@@ -1,7 +1,7 @@
 package com.soundly.feature.home
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +11,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import com.soundly.ai.SoundlyCoreAiViewModel
+import com.soundly.ai.chat.ChatOrigin
+import com.soundly.ui.componentes.ai.SoundlyChatSheet
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -30,21 +42,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
@@ -77,12 +96,14 @@ import com.soundly.ui.componentes.CloudHomeSection
 import com.soundly.ui.componentes.CloudLibrarySection
 import com.soundly.ui.componentes.CloudMixedSection
 import com.soundly.ui.componentes.CloudTrendingCardSection
+import com.soundly.ui.componentes.cloudMixedSectionItems
 import com.soundly.ui.componentes.HeaderMode
 import com.soundly.ui.componentes.LocalDetailHeaderHostActive
 import com.soundly.ui.componentes.LocalNavStackHeight
 import com.soundly.ui.componentes.MochiRefreshLazyColumn
 import com.soundly.ui.componentes.OptionPill
 import com.soundly.ui.componentes.SoundlyUserHeader
+import com.soundly.ui.componentes.ai.DirectorHomeBanner
 import com.soundly.ui.componentes.edit.SongEditSheet
 import com.soundly.ui.componentes.isDirectPlayItem
 import com.soundly.ui.componentes.rememberCargaPainter
@@ -91,9 +112,10 @@ import com.soundly.ui.navigation.LocalBackStackCoordinator
 import com.soundly.ui.navigation.WithContainerSection
 import com.soundly.ui.navigation.recordCoverModelCacheKey
 import com.soundly.ui.navigation.rememberStableCoverRequest
-import com.soundly.ui.theme.LocalIsDarkTheme
-import com.soundly.ui.theme.soundlyTopEdgeScrim
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import android.widget.Toast
 
 /**
  * Página principal del feed Home (modo nube y biblioteca local).
@@ -121,7 +143,6 @@ fun HomePage(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val hasTopPicksContent by viewModel.hasTopPicksContent.collectAsStateWithLifecycle()
-    val hostActive = LocalDetailHeaderHostActive.current
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -177,6 +198,12 @@ fun HomePage(
     var showEditSheet by remember { mutableStateOf(false) }
     var songToEdit by remember { mutableStateOf<Song?>(null) }
     var showCreatePlaylistSheet by remember { mutableStateOf(false) }
+    var showSoundlyAiSheet by remember { mutableStateOf(false) }
+
+    val soundlyAiViewModel: SoundlyCoreAiViewModel = hiltViewModel()
+    val soundlyAiSettings by soundlyAiViewModel.aiSettings.collectAsStateWithLifecycle()
+    val showHomeSoundlyAiChip = soundlyAiSettings.enabled && soundlyAiSettings.showHomeChip
+    val showDirectCard = soundlyAiSettings.enabled && soundlyAiSettings.showDirectCard
 
     // "Recientes": usamos rememberUpdatedState para que onRecentsClick no se invalide cada vez que cambia uiState.recents.
     val recentsQueue = remember(uiState.recents) { uiState.recents.mapNotNull { it.song } }
@@ -289,7 +316,6 @@ fun HomePage(
         onCreatePlaylist,
         uiState.useLegacyAlbumDesigns,
         uiState.homeParams,
-        uiState.userPlaylists,
     ) {
         { sectionDisplay, sectionStyle ->
             val isStyledShelf = sectionStyle == HomeSectionStyle.CAROUSEL ||
@@ -301,7 +327,6 @@ fun HomePage(
                     viewModel = viewModel,
                     onItemClick = cloudItemClickHandler,
                     onPlaySongs = onPlayCloudSongs,
-                    homePlaylists = uiState.userPlaylists,
                     renderPlaylistShelf = if (isStyledShelf) {
                         { section -> StyledCloudShelfSection(section, sectionStyle, cloudItemClickHandler) }
                     } else null,
@@ -350,40 +375,74 @@ fun HomePage(
     }
 
     val shimmerClockActive = uiState.isLoading || uiState.isCloudLoading || uiState.isInfiniteLoading
-    val shimmerHostVisible = hostActive && !LocalBackStackCoordinator.current.isOverlayActive
-    val isDark = LocalIsDarkTheme.current
+
+    // Dispara paginación continua de FEmusic_home al acercarse al final de la lista.
+    LaunchedEffect(listState, uiState.isCloudEnabled) {
+        if (!uiState.isCloudEnabled) return@LaunchedEffect
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= total - 3
+        }
+            .distinctUntilChanged()
+            .collect { nearBottom ->
+                if (nearBottom) viewModel.loadMoreHome()
+            }
+    }
+
+    // Pausa las animaciones infinitas de Top Picks cuando el carrusel sale de pantalla verticalmente.
+    val isTopPicksVisible by remember(listState) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            visible.isEmpty() || visible.any { it.key == "home_top_picks" }
+        }
+    }
 
     val onRefreshHome: suspend () -> Unit = remember(viewModel) {
         { viewModel.refresh() }
     }
-    val isHomeScrolled by remember(listState) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+    // El scroll no se lee en composición: si no, empezar a deslizar recompondría la página entera
+    // justo en el fotograma en que el dedo arranca.
+    val isHomeScrolled = remember(listState) {
+        { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
+    val topEdgeAlpha = remember(listState) {
+        Animatable(if (Snapshot.withoutReadObservation { isHomeScrolled() }) 1f else 0f)
+    }
+    LaunchedEffect(topEdgeAlpha, isHomeScrolled) {
+        snapshotFlow { isHomeScrolled() }.collectLatest { scrolled ->
+            topEdgeAlpha.animateTo(if (scrolled) 1f else 0f, tween(durationMillis = 180))
         }
     }
-    val topEdgeAlpha by animateFloatAsState(
-        targetValue = if (isHomeScrolled) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "home_top_scrim_alpha",
-    )
+    val isTopScrimVisible by remember(topEdgeAlpha) {
+        derivedStateOf { topEdgeAlpha.value > 0.001f }
+    }
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topEdgeHeight = statusBarTopDp + 18.dp
+    val pageBackground = MaterialTheme.colorScheme.background
 
-    ProvideSharedShimmerClock(active = shimmerClockActive, hostVisible = shimmerHostVisible) {
+    ProvideSharedShimmerClock(
+        active = shimmerClockActive,
+        hostVisible = { LocalDetailHeaderHostActive.current && !LocalBackStackCoordinator.current.isOverlayActive },
+    ) {
         MochiRefreshLazyColumn(
             onRefresh = onRefreshHome,
             listState = listState,
             modifier = Modifier.fillMaxSize().testTag("home_page_list"),
             contentPadding = PaddingValues(top = 4.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
-            scrollEdgeBlurTop = 88.dp,
-            scrollEdgeBlurAlpha = { topEdgeAlpha },
+            scrollEdgeBlurTop = topEdgeHeight,
+            scrollEdgeBlurAlpha = { topEdgeAlpha.value },
             indicatorModifier = Modifier
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(top = 8.dp),
             overlayContent = {
                 HomeTopScrollScrim(
-                    visible = isHomeScrolled || topEdgeAlpha > 0.001f,
-                    alpha = { topEdgeAlpha },
-                    isDark = isDark,
+                    visible = isTopScrimVisible,
+                    height = topEdgeHeight,
+                    pageBackground = pageBackground,
+                    alpha = { topEdgeAlpha.value },
                 )
             }
         ) {
@@ -439,12 +498,39 @@ fun HomePage(
                             HomeFilterChipRow(
                                 chips = uiState.homeFilterChips,
                                 selectedParams = uiState.homeParams,
-                                onSelect = viewModel::setHomeParams
+                                onSelect = viewModel::setHomeParams,
+                                showSoundlyAiChip = showHomeSoundlyAiChip,
+                                onSoundlyAiClick = { showSoundlyAiSheet = true },
                             )
                         }
                     }
                 }
             }
+
+            // Una sección más, justo después de las playlists; si no van las primeras, abre la página.
+            val directSection: LazyListScope.() -> Unit = {
+                if (showDirectCard && uiState.homeParams == null) {
+                    item(key = "home_direct_banner", contentType = "home_direct_banner") {
+                        val directing by soundlyAiViewModel.director.state.collectAsStateWithLifecycle()
+                        val context = LocalContext.current
+                        Column(soundlyAnimateItem().padding(vertical = 12.dp)) {
+                            HomeSectionTitle(stringResource(R.string.soundly_chat_dj_card_title))
+                            Spacer(Modifier.height(12.dp))
+                            DirectorHomeBanner(
+                                state = directing,
+                                speech = soundlyAiViewModel.voice.speech,
+                                onStart = {
+                                    soundlyAiViewModel.startDirecting { Toast.makeText(context, R.string.soundly_chat_dj_failed, Toast.LENGTH_LONG).show() }
+                                },
+                                onOpenChat = { showSoundlyAiSheet = true },
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            val directFollowsPlaylists = uiState.sectionsOrder.firstOrNull() == HomeSectionType.USER_PLAYLISTS
+            if (!uiState.isLoading && !directFollowsPlaylists) directSection()
 
             if (uiState.isLoading && !uiState.isCloudEnabled) {
                 item(key = "local_shimmer_recents", contentType = "home_shimmer_recents") {
@@ -508,6 +594,7 @@ fun HomePage(
                                     }
                                 }
                             }
+                            if (directFollowsPlaylists) directSection()
                         }
 
                         HomeSectionType.TOP_PICKS -> {
@@ -518,6 +605,7 @@ fun HomePage(
                                             viewModel = viewModel,
                                             fallbackUserName = uiState.userProfile?.name,
                                             sectionStyle = sectionStyle,
+                                            isVisible = isTopPicksVisible,
                                             onPickClick = onTopPickClick,
                                         )
                                     }
@@ -529,17 +617,55 @@ fun HomePage(
                             if (uiState.isCloudEnabled) {
                                 val cloudSections = uiState.cloudSectionsWithType
                                 if (cloudSections.isNotEmpty()) {
-                                    val firstDisplay = cloudSections[0]
-                                    item(
-                                        key = "cloud_${firstDisplay.section.pageName}_${firstDisplay.section.title}",
-                                        contentType = "cloud_${firstDisplay.displayType.name}"
-                                    ) {
-                                        Box(modifier = soundlyAnimateItem()) {
-                                            WithContainerSection(prefix = "home_cloud_${firstDisplay.section.pageName}_${firstDisplay.section.title}") {
-                                                cloudSectionContent(firstDisplay, sectionStyle)
+                                    val isStyledShelf = sectionStyle == HomeSectionStyle.CAROUSEL ||
+                                        sectionStyle == HomeSectionStyle.LIST ||
+                                        sectionStyle == HomeSectionStyle.GRID
+                                    val effectiveLegacy = if (sectionStyle == HomeSectionStyle.CARDS) false else uiState.useLegacyAlbumDesigns
+
+                                    fun emitCloudDisplay(sectionDisplay: CloudSectionDisplay) {
+                                        val baseKey = "cloud_${sectionDisplay.section.pageName}_${sectionDisplay.section.title}"
+                                        val sectionPrefix = "home_cloud_${sectionDisplay.section.pageName}_${sectionDisplay.section.title}"
+                                        if (sectionDisplay.displayType == CloudSectionDisplayType.MIXED &&
+                                            !sectionDisplay.section.isMyPlaylistsShelf() &&
+                                            !isStyledShelf
+                                        ) {
+                                            cloudMixedSectionItems(
+                                                section = sectionDisplay.section,
+                                                keyPrefix = baseKey,
+                                                viewModel = viewModel,
+                                                onItemClick = cloudItemClickHandler,
+                                                onSongClick = cloudItemClickHandler,
+                                                onArtistClick = onCloudArtistClickStable,
+                                                onFetchArtistSongs = onFetchArtistSongs,
+                                                onPlayArtistSongs = onPlayCloudSongs,
+                                                userPlaylists = uiState.userPlaylists,
+                                                onPlaylistClick = onPlaylistClickStable,
+                                                onCreatePlaylist = onCreatePlaylist,
+                                                useLegacyAlbumDesigns = effectiveLegacy,
+                                                showUserPlaylists = uiState.homeParams != null,
+                                                wrapItem = { content ->
+                                                    Box(modifier = soundlyAnimateItem()) {
+                                                        WithContainerSection(prefix = sectionPrefix) {
+                                                            content()
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            item(
+                                                key = baseKey,
+                                                contentType = "cloud_${sectionDisplay.displayType.name}"
+                                            ) {
+                                                Box(modifier = soundlyAnimateItem()) {
+                                                    WithContainerSection(prefix = sectionPrefix) {
+                                                        cloudSectionContent(sectionDisplay, sectionStyle)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
+
+                                    emitCloudDisplay(cloudSections[0])
 
                                     if (recentsBelowCloudFeed && uiState.recents.isNotEmpty()) {
                                         val recentsStyle = uiState.sectionStyles[HomeSectionType.RECENTS] ?: HomeSectionStyle.DEFAULT
@@ -550,22 +676,8 @@ fun HomePage(
                                         }
                                     }
 
-                                    if (cloudSections.size > 1) {
-                                        items(
-                                            count = cloudSections.size - 1,
-                                            key = { idx ->
-                                                val section = cloudSections[idx + 1].section
-                                                "cloud_${section.pageName}_${section.title}"
-                                            },
-                                            contentType = { idx -> "cloud_${cloudSections[idx + 1].displayType.name}" }
-                                        ) { idx ->
-                                            val sectionDisplay = cloudSections[idx + 1]
-                                            Box(modifier = soundlyAnimateItem()) {
-                                                WithContainerSection(prefix = "home_cloud_${sectionDisplay.section.pageName}_${sectionDisplay.section.title}") {
-                                                    cloudSectionContent(sectionDisplay, sectionStyle)
-                                                }
-                                            }
-                                        }
+                                    for (idx in 1 until cloudSections.size) {
+                                        emitCloudDisplay(cloudSections[idx])
                                     }
                                 }
 
@@ -756,6 +868,15 @@ fun HomePage(
             onDismiss = { showCreatePlaylistSheet = false }
         )
     }
+
+    if (showSoundlyAiSheet) {
+        SoundlyChatSheet(
+            origin = ChatOrigin.HOME,
+            viewModel = soundlyAiViewModel,
+            onDismiss = { showSoundlyAiSheet = false },
+            onOpenPlaylist = onPlaylistClickStable,
+        )
+    }
 }
 
 @Composable
@@ -818,6 +939,7 @@ private fun HomeTopPicksHost(
     viewModel: HomeViewModel,
     fallbackUserName: String?,
     sectionStyle: HomeSectionStyle,
+    isVisible: Boolean,
     onPickClick: (TopPick, String) -> Unit,
 ) {
     val topPicks by viewModel.topPicks.collectAsStateWithLifecycle()
@@ -832,28 +954,31 @@ private fun HomeTopPicksHost(
         userName = topPicksUserName ?: fallbackUserName,
         onPickClick = onPickClick,
         sectionStyle = sectionStyle,
+        isVisible = isVisible,
     )
 }
 
 @Composable
 private fun BoxScope.HomeTopScrollScrim(
     visible: Boolean,
+    height: Dp,
+    pageBackground: Color,
     alpha: () -> Float,
-    isDark: Boolean,
 ) {
     if (!visible) return
-
-    val tintColor = if (isDark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(100.dp)
+            .height(height)
             .align(Alignment.TopCenter)
-            .soundlyTopEdgeScrim(
-                pageBackground = tintColor,
-                extent = 28.dp,
-                alpha = alpha,
+            .graphicsLayer { this.alpha = alpha() }
+            .background(
+                Brush.verticalGradient(
+                    0f to pageBackground.copy(alpha = 0.88f),
+                    0.55f to pageBackground.copy(alpha = 0.45f),
+                    1f to Color.Transparent,
+                )
             )
     )
 }
@@ -949,7 +1074,9 @@ fun HomeSectionSubtitle(subtitle: String) {
 fun HomeFilterChipRow(
     chips: ImmutableList<HomeFilterChip>,
     selectedParams: String?,
-    onSelect: (String?) -> Unit
+    onSelect: (String?) -> Unit,
+    showSoundlyAiChip: Boolean = false,
+    onSoundlyAiClick: () -> Unit = {},
 ) {
     LazyRow(
         modifier = Modifier
@@ -959,6 +1086,11 @@ fun HomeFilterChipRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (showSoundlyAiChip) {
+            item(key = "home_soundly_ai_chip", contentType = "home_soundly_ai_chip") {
+                SoundlyAiHomePill(onClick = onSoundlyAiClick)
+            }
+        }
         items(chips, key = { it.label }, contentType = { "home_filter_chip" }) { chip ->
             val selected = (chip.params ?: "") == (selectedParams ?: "")
             val onChipClick = remember(selected, chip.params, onSelect) {
@@ -970,6 +1102,40 @@ fun HomeFilterChipRow(
                 text = chip.label,
                 selected = selected,
                 onClick = onChipClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun SoundlyAiHomePill(onClick: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    val container = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+    val content = MaterialTheme.colorScheme.onPrimaryContainer
+    Surface(
+        shape = CircleShape,
+        color = container,
+        modifier = Modifier
+            .clip(CircleShape)
+            .border(1.dp, primary.copy(alpha = 0.35f), CircleShape)
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = stringResource(R.string.soundly_ai_home_chip),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = content,
+                maxLines = 1,
             )
         }
     }

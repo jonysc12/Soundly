@@ -40,16 +40,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -260,7 +258,7 @@ fun ArtistsCarouselContainer(
 @Composable
 fun LyricsContainer(
     lyrics: LyricsUiState,
-    positionMs: Long,
+    position: () -> Long,
     onColor: Color,
     modifier: Modifier = Modifier,
     isPlaying: Boolean = false,
@@ -290,14 +288,15 @@ fun LyricsContainer(
         lyrics.rawContent ?: lyrics.plainText.orEmpty()
     }
     val listState = rememberLazyListState()
-    val activeIndex = remember(lines, positionMs) { resolveActiveLine(lines, positionMs) }
+    val latestPosition by rememberUpdatedState(position)
+    val activeIndex by remember(lines) { derivedStateOf { resolveActiveLine(lines, latestPosition()) } }
 
     // Un reloj por fotograma para el barrido de las palabras: las lecturas del
     // reproductor llegan cada medio segundo y no alcanzan para animar. Ver
     // `LyricsClock`.
     val clock = rememberLyricClock(
         key = lines,
-        positionMs = positionMs,
+        position = position,
         isPlaying = isPlaying,
     )
 
@@ -413,7 +412,7 @@ fun LyricsContainer(
                             .graphicsLayer { alpha = contentAlpha }
                     ) {
                         if (contentAlpha > 0f || !isTransitioning) {
-                            if (useContinuousLine) {
+                            if (useContinuousLine) IsolatedScope {
                                 SoundlyContinuousLineStage(
                                     lyrics = lyrics,
                                     lines = lines,
@@ -421,7 +420,7 @@ fun LyricsContainer(
                                     trackKey = trackKey.ifBlank { lyricsContentKey },
                                     title = title,
                                     durationMs = durationMs,
-                                    positionMs = positionMs,
+                                    positionMs = position(),
                                     isPlaying = isPlaying,
                                     inkColor = onColor,
                                     accentColor = onColor,
@@ -429,21 +428,9 @@ fun LyricsContainer(
                                     compact = true,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    0f to Color.Transparent,
-                                                    0.12f to Color.Black,
-                                                    0.88f to Color.Black,
-                                                    1f to Color.Transparent,
-                                                ),
-                                                blendMode = BlendMode.DstIn,
-                                            )
-                                        },
+                                        .verticalFade(0.12f),
                                 )
-                            } else if (useConstellations) {
+                            } else if (useConstellations) IsolatedScope {
                                 SoundlyConstellationStage(
                                     lyrics = lyrics,
                                     lines = lines,
@@ -451,7 +438,7 @@ fun LyricsContainer(
                                     trackKey = trackKey.ifBlank { lyricsContentKey },
                                     title = title,
                                     durationMs = durationMs,
-                                    positionMs = positionMs,
+                                    positionMs = position(),
                                     isPlaying = isPlaying,
                                     inkColor = onColor,
                                     accentColor = onColor,
@@ -459,19 +446,7 @@ fun LyricsContainer(
                                     compact = true,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    0f to Color.Transparent,
-                                                    0.12f to Color.Black,
-                                                    0.88f to Color.Black,
-                                                    1f to Color.Transparent,
-                                                ),
-                                                blendMode = BlendMode.DstIn,
-                                            )
-                                        },
+                                        .verticalFade(0.12f),
                                 )
                             } else {
                                 LazyColumn(
@@ -489,7 +464,7 @@ fun LyricsContainer(
                                         val distanceFromActive = if (activeIndex >= 0) abs(index - activeIndex) else Int.MAX_VALUE
                                         LyricLineItem(
                                             line = line,
-                                            positionMs = positionMs,
+                                            position = position,
                                             clock = clock,
                                             distanceFromActive = distanceFromActive,
                                             onColor = onColor,

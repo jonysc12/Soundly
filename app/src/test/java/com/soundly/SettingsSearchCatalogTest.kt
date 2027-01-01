@@ -98,4 +98,49 @@ class SettingsSearchCatalogTest {
         val groups = filterSettingsFeatures(sampleCatalog(), "zzzzzznotfound")
         assertTrue(groups.isEmpty())
     }
+
+    @Test
+    fun soundlyHub_matchesSoundlyCloudAndEliseKeywords() {
+        val soundlyCatalog = listOf(
+            SettingsFeatureEntry(
+                id = "soundly",
+                category = SettingsCategory.MEDIA_AUDIO,
+                icon = Icons.Rounded.Headphones,
+                title = "Soundly",
+                description = "Soundly Cloud y Elise",
+                keywords = listOf("soundly", "soundly cloud", "elise", "ia", "gemini nano"),
+                isMainEntry = true,
+                onClick = {},
+            ),
+            SettingsFeatureEntry(
+                id = "soundcloud_settings",
+                category = SettingsCategory.MEDIA_AUDIO,
+                icon = Icons.Rounded.Headphones,
+                title = "Soundly Cloud",
+                description = "Calidad y contenido en la nube",
+                keywords = listOf("soundly cloud", "youtube music", "calidad"),
+                isMainEntry = false,
+                onClick = {},
+            ),
+            SettingsFeatureEntry(
+                id = "soundly_core_ai",
+                category = SettingsCategory.MEDIA_AUDIO,
+                icon = Icons.Rounded.Tune,
+                title = "Elise",
+                description = "Sesiones locales y curvas Crossmix",
+                keywords = listOf("elise", "ia", "gemini nano", "curva", "cola"),
+                isMainEntry = false,
+                onClick = {},
+            ),
+        )
+
+        val defaultVisible = filterSettingsFeatures(soundlyCatalog, "")
+        assertEquals(listOf("soundly"), defaultVisible.flatten().map { it.id })
+
+        val aiSearch = filterSettingsFeatures(soundlyCatalog, "Elise")
+        assertTrue(aiSearch.flatten().any { it.id == "soundly_core_ai" })
+
+        val cloudSearch = filterSettingsFeatures(soundlyCatalog, "Soundly Cloud")
+        assertTrue(cloudSearch.flatten().any { it.id == "soundcloud_settings" })
+    }
 }

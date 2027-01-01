@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.hilt)
     alias(libs.plugins.compose.compiler)
@@ -8,7 +7,9 @@ plugins {
 
 android {
     namespace = "com.soundly.cloud"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         minSdk = 29
@@ -37,6 +38,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
@@ -61,7 +63,6 @@ dependencies {
     implementation(libs.androidx.ui.unit)
     implementation(libs.androidx.material3)
     implementation(libs.mochi.compose)
-    implementation(libs.mochi.icons)
     implementation(libs.materialkolor.utilities)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
@@ -69,7 +70,7 @@ dependencies {
     implementation(libs.hilt.navigation.compose)
     implementation(libs.kotlinx.collections.immutable)
     ksp(libs.hilt.compiler)
-    ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.3.0")
+    ksp(libs.kotlin.metadata.jvm)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.activity.compose)
     
@@ -81,8 +82,8 @@ dependencies {
     api("net.jthink:jaudiotagger:3.0.1")
     
     // ViewModel
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.4")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.4")
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
 
     // YoutubeDL-Android para descargas rápidas (yt-dlp)
     api("io.github.junkfood02.youtubedl-android:library:0.18.1")

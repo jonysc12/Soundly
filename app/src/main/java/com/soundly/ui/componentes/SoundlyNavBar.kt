@@ -919,8 +919,14 @@ fun MochiSoundlyNavBar(
                 }
             }
     }
-    val selectedIndex by remember(pagerState, mochiItems.size) {
-        derivedStateOf { pagerState.currentPage.coerceIn(0, (mochiItems.size - 1).coerceAtLeast(0)) }
+    // Hacia otra pestaña manda el destino: con `currentPage` la píldora no se movía hasta media animación y el toque
+    // parecía llegar tarde. La búsqueda no es una píldora, sino que transforma la barra al pasar la mitad.
+    val selectedIndex by remember(pagerState, searchPageIndex) {
+        derivedStateOf {
+            val target = pagerState.targetPage
+            (if (target < searchPageIndex) target else pagerState.currentPage)
+                .coerceIn(0, (searchPageIndex - 1).coerceAtLeast(0))
+        }
     }
     val searchQuery = if (searchViewModel != null) {
         searchViewModel.query.collectAsStateWithLifecycle().value
@@ -934,10 +940,16 @@ fun MochiSoundlyNavBar(
     val focusManager = LocalFocusManager.current
 
     val visualEffects = LocalVisualEffects.current
-    val effectiveGlassMaterial: MochiGlass? = visualEffects?.mochiGlass ?: when {
-        mochiNavLiquidGlassEnabled -> MochiGlassDefaults.Regular
-        mochiNavBlurEnabled -> MochiGlass(style = MochiGlassStyle.Frosted)
-        else -> null
+    val requestedGlass = visualEffects?.mochiGlass
+    // Sin [MochiGlass.adaptive]: medir el tono del fondo copia píxeles de la ventana, y aquí los colores
+    // de iconos y texto ya salen del tema.
+    val effectiveGlassMaterial: MochiGlass? = remember(requestedGlass, mochiNavLiquidGlassEnabled, mochiNavBlurEnabled) {
+        val glass = requestedGlass ?: when {
+            mochiNavLiquidGlassEnabled -> MochiGlassDefaults.Regular
+            mochiNavBlurEnabled -> MochiGlass(style = MochiGlassStyle.Frosted)
+            else -> null
+        }
+        glass?.copy(adaptive = false)
     }
     val effectiveBackdrop = if (effectiveGlassMaterial != null) mochiBackdrop else null
     val fallbackPlateTint = remember(systemSurface, systemContainer, systemPrimary, isDark) {

@@ -19,9 +19,18 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
 import com.soundly.R
+import com.soundly.ai.director.SoundlyDirector
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
 @UnstableApi
@@ -30,6 +39,12 @@ class PlaybackService : MediaSessionService() {
 
     @Inject
     lateinit var playbackManager: PlaybackManager
+
+    /** Solo se crea si la cola que se recupera es del modo Dirigir. */
+    @Inject
+    lateinit var director: dagger.Lazy<SoundlyDirector>
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     companion object {
         private const val NOTIFICATION_ID = 33
@@ -62,6 +77,18 @@ class PlaybackService : MediaSessionService() {
     private val notificationLock = Any()
     private var lastNotificationKey: NotificationKey? = null
     private var lastArtworkRef: WeakReference<Bitmap>? = null
+
+    /**
+     * Avisar al sistema copia la carátula y espera su respuesta. En el hilo de interfaz eso retrasaba los
+     * fotogramas de cada cambio de canción, así que las actualizaciones normales salen de aquí, en orden.
+     */
+    private val notifyExecutor = Executors.newSingleThreadExecutor()
+
+    /** Crece con cada notificación y al destruir el servicio: una atrasada se descarta en vez de pisar a la nueva. */
+    private val notificationTurn = AtomicInteger()
+
+    /** Mientras se envía una, ni empieza otra ni termina de destruirse el servicio. */
+    private val notifyLock = Any()
 
     override fun onCreate() {
         super.onCreate()
@@ -107,6 +134,11 @@ class PlaybackService : MediaSessionService() {
             // (por ejemplo, marcar/desmarcar favorito) y de intercambiar la sesión al cambiar
             // entre ExoPlayer (SoundlyPlayback) y CastPlayer (Main).
             Log.d(TAG, "Callbacks wired cleanly")
+
+            scope.launch {
+                playbackManager.uiState.first { it.queueSourceTitle == SoundlyDirector.SOURCE }
+                director.get()
+            }
 
             Log.d(TAG, "onCreate completed")
 
@@ -173,10 +205,12 @@ class PlaybackService : MediaSessionService() {
             }
 
             // Orden de acciones: 0=Like, 1=Previous, 2=Play/Pause, 3=Next, 4=Shuffle
+            val contentIntent = session.sessionActivity
             val notification = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.mono_soundly_logo) // Logo directo para evitar el padding excesivo de los adaptive icons
                 .setContentTitle(title)
                 .setContentText(artist)
+                .setContentIntent(contentIntent)
                 .setLargeIcon(artwork ?: fallbackArtworkBitmap)
                 .setStyle(
                     MediaStyleNotificationHelper.MediaStyle(session)
@@ -235,14 +269,27 @@ class PlaybackService : MediaSessionService() {
                 )
                 .build()
 
+            val turn = notificationTurn.incrementAndGet()
             if (startInForegroundRequired) {
-                startForegroundSafely(notification)
+                synchronized(notifyLock) { startForegroundSafely(notification) }
             } else {
-                notificationManager.notify(NOTIFICATION_ID, notification)
+                notifyExecutor.execute { notifyIfCurrent(turn, notification) }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in onUpdateNotification", e)
-            throw e
+        }
+    }
+
+    private fun notifyIfCurrent(turn: Int, notification: Notification) {
+        synchronized(notifyLock) {
+            if (turn != notificationTurn.get()) return
+            try {
+                notificationManager.notify(NOTIFICATION_ID, notification)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Notification permission missing when updating playback notification", e)
+            } catch (e: RuntimeException) {
+                Log.e(TAG, "Error updating playback notification", e)
+            }
         }
     }
 
@@ -256,8 +303,13 @@ class PlaybackService : MediaSessionService() {
         } catch (e: Exception) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
                 Log.w(TAG, "Foreground service start not allowed by system", e)
+                playbackManager.pauseFromService()
+            } else if (e is SecurityException) {
+                Log.w(TAG, "Foreground service permission error", e)
+                playbackManager.pauseFromService()
             } else {
-                throw e
+                Log.e(TAG, "Unexpected error starting foreground service", e)
+                playbackManager.pauseFromService()
             }
         }
     }
@@ -340,9 +392,13 @@ class PlaybackService : MediaSessionService() {
         return super.onStartCommand(intent, flags, startId)
     }
 
+    /**
+     * No llama a la versión de la librería: como la notificación la pone esta clase, la librería cree que
+     * nunca suena nada y paraba el servicio en plena canción. Sin él, al salir de la app se perdía la red.
+     */
+    @Suppress("MissingSuperCall")
     override fun onTaskRemoved(rootIntent: Intent?) {
         playbackManager.handleTaskRemoved(this)
-        super.onTaskRemoved(rootIntent)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -355,7 +411,11 @@ class PlaybackService : MediaSessionService() {
             lastArtworkRef = null
         }
         pendingIntents.clear()
+        scope.cancel()
         playbackManager.onServiceDestroyed()
+        // Una notificación que saliera después de esto se quedaría en la barra sin servicio que la quite.
+        synchronized(notifyLock) { notificationTurn.incrementAndGet() }
+        notifyExecutor.shutdown()
         super.onDestroy()
     }
 

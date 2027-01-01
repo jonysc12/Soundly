@@ -57,6 +57,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -71,13 +75,16 @@ import com.soundly.ui.theme.SOUNDLY_MONOCHROME_SEED
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiSelectFrame
 import ui.feice.mochi.basic.MochiSelectionCheck
+import ui.feice.mochi.basic.MochiSheetDetent
 import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.basic.rememberMochiSheetState
 import ui.feice.mochi.effect.content.MochiBlurCrossfade
 import ui.feice.mochi.effect.content.mochiBounce
 import ui.feice.mochi.effect.content.revealIfShadeChanges
 import ui.feice.mochi.effect.elastic.mochiPressDeform
-import ui.feice.mochi.picker.MochiSeedPalette
+import ui.feice.mochi.picker.MochiColorPickerSheet
 import ui.feice.mochi.picker.MochiSeedPaletteDefaults
+import ui.feice.mochi.picker.MochiSeedSwatch
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.PaletteStyle
 import ui.feice.mochi.utils.rememberMochiHaptics
@@ -144,27 +151,17 @@ fun ThemeSettingsContent(
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
     val cardShape = RoundedCornerShape(28.dp)
 
-    // 11 semillas curadas + 1 selector personalizado arcoíris = 12 elementos (3 filas exactas de 4).
-    val themeSeeds = remember {
-        persistentListOf(
-            MochiSeedPaletteDefaults.Seeds[0],
-            MochiSeedPaletteDefaults.Seeds[1],
-            MochiSeedPaletteDefaults.Seeds[2],
-            MochiSeedPaletteDefaults.Seeds[3],
-            MochiSeedPaletteDefaults.Seeds[4],
-            MochiSeedPaletteDefaults.Seeds[5],
-            MochiSeedPaletteDefaults.Seeds[6],
-            MochiSeedPaletteDefaults.Seeds[7],
-            MochiSeedPaletteDefaults.Seeds[8],
-            MochiSeedPaletteDefaults.Seeds[9],
-            Color(0xFFC94A5A),
-        )
-    }
+    // 1 monocromático + 10 semillas curadas + 1 selector personalizado arcoíris = 12 elementos (3 filas exactas de 4).
+    val themeSeeds = remember { MochiSeedPaletteDefaults.Seeds }
     var isPaletteExpanded by rememberSaveable { mutableStateOf(false) }
     val selectedSeedColor = remember(m3SeedColor) {
         if (m3SeedColor == SOUNDLY_MONOCHROME_SEED) null else Color(m3SeedColor)
     }
-    val hasSelectedColorInExtraRows = selectedSeedColor != null && selectedSeedColor !in themeSeeds.take(3)
+    val hasSelectedColorInExtraRows = selectedSeedColor != null && selectedSeedColor !in themeSeeds.take(2)
+    val pickerSheetState = rememberMochiSheetState(
+        detents = listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large),
+        initial = MochiSheetDetent.Large,
+    )
     val arrowRotation by animateFloatAsState(
         targetValue = if (isPaletteExpanded) 180f else 0f,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
@@ -276,61 +273,82 @@ fun ThemeSettingsContent(
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                             )
-                            Spacer(Modifier.height(14.dp))
+                            Spacer(Modifier.height(16.dp))
 
-                            // Opción Monocromático (Blanco y negro por defecto)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(
-                                        if (isMonochromeSelected) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
-                                        } else {
-                                            Color.Transparent
-                                        }
-                                    )
-                                    .clickable {
-                                        haptics.tick()
-                                        onSetM3SeedColor(SOUNDLY_MONOCHROME_SEED)
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                MonochromeSwatch(selected = isMonochromeSelected)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.theme_monochrome_title),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (isMonochromeSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.theme_monochrome_desc),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                MochiSelectionCheck(isMonochromeSelected)
-                            }
-
-                            Spacer(Modifier.height(14.dp))
-
-                            // Paleta de colores M3 en modo Tonal fijo: 1 fila colapsada o cuadrícula completa expandida
+                            // Paleta unificada (Monocromático + semillas M3 + selector arcoíris):
+                            // 1 fila colapsada (4 círculos) o 3 filas expandidas (12 círculos exactos).
                             val visibleSeeds = remember(isPaletteExpanded, themeSeeds) {
-                                if (isPaletteExpanded) themeSeeds else themeSeeds.take(3).toImmutableList()
+                                if (isPaletteExpanded) themeSeeds else themeSeeds.take(2).toImmutableList()
                             }
-                            MochiSeedPalette(
-                                selected = selectedSeedColor,
-                                onSelect = { seed ->
-                                    onSetM3SeedColor(seed.toArgb())
+                            val isCustomSelected = selectedSeedColor != null && selectedSeedColor !in themeSeeds
+                            val monoDescription = stringResource(R.string.theme_monochrome_title)
+                            val paletteRows = remember(visibleSeeds) {
+                                val entries = ArrayList<PaletteEntry>(visibleSeeds.size + 2)
+                                entries.add(PaletteEntry.Monochrome)
+                                visibleSeeds.forEach { entries.add(PaletteEntry.Seed(it)) }
+                                entries.add(PaletteEntry.Custom)
+                                entries.chunked(4)
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(MochiSeedPaletteDefaults.MinGap),
+                            ) {
+                                paletteRows.forEach { rowEntries ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        rowEntries.forEach { entry ->
+                                            when (entry) {
+                                                PaletteEntry.Monochrome -> MonochromeSwatch(
+                                                    selected = isMonochromeSelected,
+                                                    contentDescription = monoDescription,
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        onSetM3SeedColor(SOUNDLY_MONOCHROME_SEED)
+                                                    },
+                                                )
+                                                is PaletteEntry.Seed -> MochiSeedSwatch(
+                                                    seed = entry.color,
+                                                    selected = !isMonochromeSelected && selectedSeedColor == entry.color,
+                                                    onClick = {
+                                                        onSetM3SeedColor(entry.color.toArgb())
+                                                    },
+                                                    modifier = Modifier.size(MochiSeedPaletteDefaults.SwatchSize),
+                                                    style = PaletteStyle.TonalSpot,
+                                                )
+                                                PaletteEntry.Custom -> MochiSeedSwatch(
+                                                    seed = selectedSeedColor ?: MaterialTheme.colorScheme.primary,
+                                                    selected = isCustomSelected,
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        pickerSheetState.show()
+                                                    },
+                                                    modifier = Modifier.size(MochiSeedPaletteDefaults.SwatchSize),
+                                                    style = PaletteStyle.TonalSpot,
+                                                    rainbow = true,
+                                                )
+                                            }
+                                        }
+                                        repeat(4 - rowEntries.size) {
+                                            Spacer(Modifier.size(MochiSeedPaletteDefaults.SwatchSize))
+                                        }
+                                    }
+                                }
+                            }
+
+                            MochiColorPickerSheet(
+                                state = pickerSheetState,
+                                color = selectedSeedColor ?: MaterialTheme.colorScheme.primary,
+                                onColorChange = { picked ->
+                                    onSetM3SeedColor(picked.toArgb())
                                 },
-                                seeds = visibleSeeds,
-                                style = PaletteStyle.TonalSpot,
+                                supportsAlpha = false,
+                                onDismiss = { pickerSheetState.hide() },
                             )
 
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(14.dp))
 
                             // Botón compacto con flecha animada para expandir o contraer más opciones de color
                             Surface(
@@ -525,25 +543,42 @@ private fun ThemeToggleRow(
     }
 }
 
+private sealed interface PaletteEntry {
+    data object Monochrome : PaletteEntry
+    data class Seed(val color: Color) : PaletteEntry
+    data object Custom : PaletteEntry
+}
+
 @Composable
-private fun MonochromeSwatch(selected: Boolean) {
+private fun MonochromeSwatch(
+    selected: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
     val ringColor = MochiTheme.colorScheme.primary
     val borderColor = MochiTheme.colorScheme.outlineVariant
+    val size = MochiSeedPaletteDefaults.SwatchSize
     Spacer(
         modifier = Modifier
-            .size(34.dp)
+            .size(size)
+            .mochiPressDeform(scale = 0.92f)
             .clip(CircleShape)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics {
+                this.contentDescription = contentDescription
+                this.selected = selected
+            }
             .drawWithCache {
-                val radius = size.minDimension / 2f
-                val innerRadius = if (selected) radius - 4.dp.toPx() else radius - 1.dp.toPx()
-                val ringWidth = 2.5.dp.toPx()
+                val radius = this.size.minDimension / 2f
+                val innerRadius = if (selected) radius - 5.dp.toPx() else radius - 1.5.dp.toPx()
+                val ringWidth = 2.8.dp.toPx()
                 val borderWidth = 1.dp.toPx()
                 val ringRadius = radius - 1.5.dp.toPx()
                 val borderRadius = radius - 0.5.dp.toPx()
                 val darkHalf = Path().apply {
-                    moveTo(size.width, 0f)
-                    lineTo(size.width, size.height)
-                    lineTo(0f, size.height)
+                    moveTo(this@drawWithCache.size.width, 0f)
+                    lineTo(this@drawWithCache.size.width, this@drawWithCache.size.height)
+                    lineTo(0f, this@drawWithCache.size.height)
                     close()
                 }
                 onDrawBehind {

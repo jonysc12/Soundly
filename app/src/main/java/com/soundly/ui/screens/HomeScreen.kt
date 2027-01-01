@@ -1,5 +1,9 @@
 package com.soundly.home.ui
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.drawWithContent
+import com.soundly.ui.theme.glassStripSource
 import android.app.Activity
 import android.content.Intent
 import android.content.res.Configuration
@@ -8,7 +12,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,10 +22,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -60,19 +67,27 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.soundly.cloud.CloudHomeItem
 import com.soundly.cloud.LocalCloudItemActions
 import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
+import com.soundly.data.model.generateArtistId
 import com.soundly.data.repository.AppMode
 import com.soundly.data.repository.MusicRepository
+import com.soundly.data.repository.MiniPlayerStyle
 import com.soundly.data.repository.NavBarStyle
 import com.soundly.data.repository.PlayerExpansionMode
 import com.soundly.debug.DebugRecompose
@@ -91,21 +106,26 @@ import com.soundly.feature.search.SearchMode
 import com.soundly.feature.search.SearchViewModel
 import com.soundly.feature.update.HomeUpdatePrompt
 import com.soundly.feature.update.rememberAppUpdateSheetState
+import com.soundly.player.PlaybackProgressState
 import com.soundly.player.PlaybackViewModel
 import com.soundly.player.PlayerUiState
-import com.soundly.ui.componentes.DetailHeaderController
 import com.soundly.ui.componentes.FullPlayerOverlay
-import com.soundly.ui.componentes.LocalDetailHeaderController
 import com.soundly.ui.componentes.LocalNavStackHeight
+import com.soundly.ui.componentes.LocalPlaybackProgress
 import com.soundly.ui.componentes.MiniPlayerMetadata
 import com.soundly.ui.componentes.PlayerQueueSheet
 import com.soundly.ui.componentes.ProgressiveEasing
+import com.soundly.ui.componentes.ai.directed
+import com.soundly.ui.componentes.forPlayer
+import com.soundly.ui.componentes.rememberCanStageContent
 import com.soundly.ui.componentes.rememberDominantColor
 import com.soundly.ui.navigation.BackStackCoordinator
 import com.soundly.ui.navigation.LocalBackStackCoordinator
 import com.soundly.ui.screens.accounts.AccountCenterLaunchRequests
 import com.soundly.ui.screens.accounts.AccountCenterRoute
 import com.soundly.ui.screens.accounts.AccountCenterScreen
+import com.soundly.ui.widgets.WidgetDestination
+import com.soundly.ui.widgets.WidgetLaunchRequests
 import com.soundly.ui.screens.accounts.decodeAccountRoute
 import com.soundly.ui.screens.accounts.encodeAccountRoute
 import com.soundly.ui.screens.settings.Settings
@@ -114,15 +134,17 @@ import com.soundly.ui.theme.rememberSoundlyBackdrop
 import com.soundly.viewmodel.HomeScreenViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiSheetState
 import ui.feice.mochi.basic.rememberMochiTabBarScrollBehavior
 import ui.feice.mochi.effect.glass.MochiBackdrop
-import ui.feice.mochi.effect.glass.mochiBackdropSource
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 
 /**
  * Pantalla raíz autenticada que orquesta las pestañas principales, el reproductor expandible,
@@ -141,7 +163,6 @@ fun HomeScreen(repository: MusicRepository) {
         )
     ) { mutableStateOf<AccountCenterRoute?>(null) }
     var accountShownRoute by remember { mutableStateOf<AccountCenterRoute?>(null) }
-    val accountHeaderController = remember { DetailHeaderController() }
     val accountBackCoordinator = remember { BackStackCoordinator() }
     LaunchedEffect(Unit) {
         AccountCenterLaunchRequests.pending.collect { request ->
@@ -158,7 +179,6 @@ fun HomeScreen(repository: MusicRepository) {
     val isWideLayout = configuration.screenWidthDp >= 600 || configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val homeListState = rememberLazyListState()
-    val detailHeaderController = remember { DetailHeaderController() }
 
     var isLibraryAlbumDetailVisible by remember { mutableStateOf(false) }
     var isLibraryArtistEdgeToEdge by remember { mutableStateOf(false) }
@@ -172,26 +192,21 @@ fun HomeScreen(repository: MusicRepository) {
 
     var externalArtistRequest by remember { mutableStateOf<Long?>(null) }
 
-    val homeDetailStack = rememberSaveable(saver = detailStackSaver) {
-        mutableStateListOf<DetailDestination>()
-    }
+    val homeDetailStack = rememberHomeDetailNavigator("home")
 
-    val searchDetailStack = rememberSaveable(saver = detailStackSaver) {
-        mutableStateListOf<DetailDestination>()
-    }
+    val searchDetailStack = rememberHomeDetailNavigator("search")
 
-    val popHomeDetail: () -> Unit = remember(homeDetailStack) {
-        { if (homeDetailStack.isNotEmpty()) homeDetailStack.removeAt(homeDetailStack.lastIndex) }
-    }
     val openHomeDetail: (DetailDestination) -> Unit = remember(homeDetailStack) {
-        { destination -> if (!homeDetailStack.lastOrNull().sameEntityAs(destination)) homeDetailStack.add(destination) }
+        { destination -> homeDetailStack.open(destination) }
     }
 
-    val popSearchDetail: () -> Unit = remember(searchDetailStack) {
-        { if (searchDetailStack.isNotEmpty()) searchDetailStack.removeAt(searchDetailStack.lastIndex) }
-    }
-    val openSearchDetail: (DetailDestination) -> Unit = remember(searchDetailStack) {
-        { destination -> if (!searchDetailStack.lastOrNull().sameEntityAs(destination)) searchDetailStack.add(destination) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val openSearchDetail: (DetailDestination) -> Unit = remember(searchDetailStack, keyboard) {
+        { destination ->
+            // Si no, el teclado taparía el detalle mientras se expande.
+            keyboard?.hide()
+            searchDetailStack.open(destination)
+        }
     }
 
     val playbackViewModel: PlaybackViewModel = hiltViewModel()
@@ -237,6 +252,12 @@ fun HomeScreen(repository: MusicRepository) {
 
     val latestShowHomePage = rememberUpdatedState(showHomePage)
     val latestSearchPageIndex = rememberUpdatedState(searchPageIndex)
+    // El avatar es un botón de la barra Mochi de cada pestaña, para fundirse con los demás. Al deslizar
+    // entre pestañas lo dibuja la cabecera flotante, que no se mueve con ellas. No basta con mirar la posición: el
+    // muelle del paginador pasa varias veces por el sitio exacto antes de pararse y el relevo se repetía en cada una.
+    val isAvatarInPageBar: () -> Boolean = remember(pagerState) {
+        { !pagerState.isScrollInProgress && abs(pagerState.currentPageOffsetFraction) < 0.001f }
+    }
     val latestAppMode = rememberUpdatedState(appMode)
 
     LaunchedEffect(pagerState) {
@@ -288,7 +309,8 @@ fun HomeScreen(repository: MusicRepository) {
                     playerProgress.snapTo(0.002f)
                     androidx.compose.runtime.withFrameNanos { }
                 }
-                playerProgress.animateTo(1f, tween(durationMillis = speed, easing = LinearEasing))
+                val duration = expansionDuration(speed, from = playerProgress.value, to = 1f)
+                playerProgress.animateTo(1f, tween(durationMillis = duration, easing = LinearEasing))
             }
         }
     }
@@ -298,7 +320,8 @@ fun HomeScreen(repository: MusicRepository) {
                 val speed = if (animationsViewModel.expansionMode.value == PlayerExpansionMode.ELEVATION)
                     animationsViewModel.elevationSpeed.value.duration
                 else animationsViewModel.expansionSpeed.value.duration
-                playerProgress.animateTo(0f, tween(durationMillis = speed, easing = LinearEasing))
+                val duration = expansionDuration(speed, from = playerProgress.value, to = 0f)
+                playerProgress.animateTo(0f, tween(durationMillis = duration, easing = LinearEasing))
             }
         }
     }
@@ -329,6 +352,18 @@ fun HomeScreen(repository: MusicRepository) {
         { queue, startShuffled -> playbackViewModel.playCollection(queue, startShuffled) }
     }
     val onSettingsClick: () -> Unit = remember(context) { { context.startActivity(Intent(context, Settings::class.java)) } }
+    val openAccounts = remember { { route: AccountCenterRoute -> accountRoute = route } }
+    val homeBarAvatar = remember(homeScreenViewModel, isAvatarInPageBar) {
+        HomeBarAvatar(visible = isAvatarInPageBar) { buttonModifier ->
+            ProfileMenuButton(
+                homeScreenViewModel = homeScreenViewModel,
+                onOpenAccounts = openAccounts,
+                onSettingsClick = onSettingsClick,
+                modifier = buttonModifier,
+                navId = AVATAR_NAV_ID,
+            )
+        }
+    }
 
     val onAlbumDetailVisibilityChanged = remember { { visible: Boolean -> isLibraryAlbumDetailVisible = visible } }
     val onArtistEdgeToEdgeChanged = remember { { edgeToEdge: Boolean -> isLibraryArtistEdgeToEdge = edgeToEdge } }
@@ -352,7 +387,28 @@ fun HomeScreen(repository: MusicRepository) {
 
     var showQueueSheetGlobal by remember { mutableStateOf(false) }
     val navBarStyle by animationsViewModel.navBarStyle.collectAsStateWithLifecycle()
+    // Dos fondos a propósito: el vidrio de la barra solo muestrea la franja inferior ([dockCaptureHeight]).
+    // Con uno solo a pantalla completa, cada fotograma de scroll desenfocaba toda la pantalla.
     val mochiBackdrop = rememberSoundlyBackdrop(MaterialTheme.colorScheme.background)
+    val dockBackdrop = rememberSoundlyBackdrop(MaterialTheme.colorScheme.background)
+    val playerCoversPage = remember { mutableStateOf(false) }
+    val latestNavBarStyle = rememberUpdatedState(navBarStyle)
+    val dockCaptureMarginPx = with(LocalDensity.current) { 56.dp.roundToPx() }
+    val miniPlayerStyle = animationsViewModel.miniPlayerStyle.collectAsStateWithLifecycle()
+    // El mini clásico con blur sube mientras se expande y sigue leyendo el fondo por el camino, hasta que desaparece.
+    // Fuera de ese tramo basta la franja de la barra: capturar y desenfocar la pantalla entera en cada fotograma era
+    // lo más caro de abrir el reproductor. Es un derivado porque la captura se repite cada vez que cambia lo que lee.
+    val miniIsRising = remember(miniPlayerStyle) {
+        derivedStateOf {
+            val progress = playerProgress.value
+            latestNavBarStyle.value != NavBarStyle.MOCHI &&
+                miniPlayerStyle.value == MiniPlayerStyle.BLUR &&
+                progress > 0.001f && ProgressiveEasing.transform(progress) < MINI_GLASS_GONE_AT
+        }
+    }
+    val dockCaptureHeight: () -> Int = remember(dockCaptureMarginPx, miniIsRising) {
+        { if (miniIsRising.value) Int.MAX_VALUE else navHeightPx.floatValue.roundToInt() + dockCaptureMarginPx }
+    }
     val mochiTabBarScrollBehavior = rememberMochiTabBarScrollBehavior()
 
     val onShowQueue = remember { { showQueueSheetGlobal = true } }
@@ -392,7 +448,7 @@ fun HomeScreen(repository: MusicRepository) {
                 accountRoute = null
                 val remote = song.path.startsWith("http") || (song.albumId == 0L && song.thumbnailUrl?.startsWith("http") == true)
                 val destination = if (remote) DetailDestination.CloudArtist("", song.artist, "", "")
-                else DetailDestination.Artist(song.artistId)
+                else DetailDestination.Artist(song.artistNames.firstOrNull()?.let(::generateArtistId) ?: song.artistId)
                 if (latestShowHomePage.value) { openHomeDetail(destination); scope.launch { pagerState.scrollToPage(0) } }
                 else { openSearchDetail(destination); scope.launch { pagerState.scrollToPage(latestSearchPageIndex.value) } }
                 collapsePlayer()
@@ -413,6 +469,112 @@ fun HomeScreen(repository: MusicRepository) {
                 collapsePlayer()
             },
         )
+    }
+
+    LaunchedEffect(Unit) {
+        WidgetLaunchRequests.pending.collect { destination ->
+            if (destination == null) return@collect
+            WidgetLaunchRequests.pending.compareAndSet(destination, null)
+            accountRoute = null
+            accountShownRoute = null
+            when (destination) {
+                WidgetDestination.Home -> {
+                    collapsePlayer()
+                    scope.launch { pagerState.scrollToPage(0) }
+                }
+                WidgetDestination.Player -> {
+                    expandPlayer()
+                }
+                WidgetDestination.Search -> {
+                    collapsePlayer()
+                    scope.launch { pagerState.scrollToPage(latestSearchPageIndex.value) }
+                }
+                WidgetDestination.Library -> {
+                    collapsePlayer()
+                    val libraryIdx = (if (latestShowHomePage.value) 1 else 0)
+                        .coerceAtMost((latestSearchPageIndex.value - 1).coerceAtLeast(0))
+                    scope.launch { pagerState.scrollToPage(libraryIdx) }
+                }
+                WidgetDestination.Queue -> {
+                    showQueueSheetGlobal = true
+                }
+                WidgetDestination.AccountCenter -> {
+                    collapsePlayer()
+                    context.startActivity(
+                        com.soundly.ui.screens.accounts.AccountCenterActivity.createManageIntent(context)
+                    )
+                }
+                is WidgetDestination.Playlist -> {
+                    collapsePlayer()
+                    val detail = if (destination.id.startsWith("VL") || destination.id == "LM") {
+                        DetailDestination.CloudPlaylist(destination.id, "", "", "")
+                    } else {
+                        DetailDestination.Playlist(destination.id)
+                    }
+                    if (latestShowHomePage.value) {
+                        openHomeDetail(detail)
+                        scope.launch { pagerState.scrollToPage(0) }
+                    } else {
+                        openSearchDetail(detail)
+                        scope.launch { pagerState.scrollToPage(latestSearchPageIndex.value) }
+                    }
+                }
+                is WidgetDestination.CloudPlaylist -> {
+                    collapsePlayer()
+                    val detail = DetailDestination.CloudPlaylist(
+                        destination.id,
+                        destination.title,
+                        "",
+                        destination.thumbnailUrl,
+                    )
+                    if (latestShowHomePage.value) {
+                        openHomeDetail(detail)
+                        scope.launch { pagerState.scrollToPage(0) }
+                    } else {
+                        openSearchDetail(detail)
+                        scope.launch { pagerState.scrollToPage(latestSearchPageIndex.value) }
+                    }
+                }
+                is WidgetDestination.Album -> {
+                    collapsePlayer()
+                    val detail = DetailDestination.Album(destination.id)
+                    if (latestShowHomePage.value) {
+                        openHomeDetail(detail)
+                        scope.launch { pagerState.scrollToPage(0) }
+                    } else {
+                        openSearchDetail(detail)
+                        scope.launch { pagerState.scrollToPage(latestSearchPageIndex.value) }
+                    }
+                }
+                is WidgetDestination.CloudAlbum -> {
+                    collapsePlayer()
+                    val detail = DetailDestination.CloudAlbum(
+                        destination.id,
+                        destination.title,
+                        destination.artist,
+                        destination.thumbnailUrl,
+                    )
+                    if (latestShowHomePage.value) {
+                        openHomeDetail(detail)
+                        scope.launch { pagerState.scrollToPage(0) }
+                    } else {
+                        openSearchDetail(detail)
+                        scope.launch { pagerState.scrollToPage(latestSearchPageIndex.value) }
+                    }
+                }
+                is WidgetDestination.Artist -> {
+                    collapsePlayer()
+                    val detail = DetailDestination.Artist(destination.id)
+                    if (latestShowHomePage.value) {
+                        openHomeDetail(detail)
+                        scope.launch { pagerState.scrollToPage(0) }
+                    } else {
+                        openSearchDetail(detail)
+                        scope.launch { pagerState.scrollToPage(latestSearchPageIndex.value) }
+                    }
+                }
+            }
+        }
     }
 
     val popTabHistory = remember(tabHistory, scope, pagerState) {
@@ -476,16 +638,34 @@ fun HomeScreen(repository: MusicRepository) {
                 derivedStateOf { (navHeightPx.floatValue / density.density).roundToInt().dp }
             }
 
+            // Con una sola página a la vista, la barra la lee directamente (ver [DockGlassSource]).
+            val dockSource = remember(dockBackdrop, dockCaptureHeight, isAvatarInPageBar, isWideLayout) {
+                DockGlassSource(dockBackdrop, dockCaptureHeight) { isAvatarInPageBar() && !isWideLayout && accountRoute == null }
+            }
+            // Solo el avatar flotante lee la cabecera de la pantalla, y solo existe al deslizar entre pestañas.
+            val statusBars = WindowInsets.statusBars
+            val avatarSource = remember(mochiBackdrop, isAvatarInPageBar, statusBars, density) {
+                val belowStatusBar = with(density) { AvatarCaptureHeight.roundToPx() }
+                Modifier.glassStripSource(
+                    backdrop = mochiBackdrop,
+                    heightPx = { statusBars.getTop(density) + belowStatusBar },
+                    enabled = { !isAvatarInPageBar() },
+                    fromBottom = false,
+                )
+            }
             CompositionLocalProvider(
                 LocalNavStackHeight provides navHeightDp,
                 LocalBackStackCoordinator provides backStackCoordinator,
-                LocalDetailHeaderController provides detailHeaderController,
+                LocalDockGlassSource provides dockSource,
             ) {
                 Box(
                     Modifier
                         .fillMaxSize()
+                        // Tapada por el reproductor no se ve: sin dibujarla, tampoco se captura ni se desenfoca.
+                        .drawWithContent { if (!playerCoversPage.value) drawContent() }
                         .then(if (navBarStyle == NavBarStyle.MOCHI) Modifier.nestedScroll(mochiTabBarScrollBehavior.nestedScrollConnection) else Modifier)
-                        .mochiBackdropSource(mochiBackdrop)
+                        .then(avatarSource)
+                        .then(dockSource.screen)
                         .then(
                             if (isWideLayout) {
                                 Modifier.graphicsLayer {
@@ -514,8 +694,9 @@ fun HomeScreen(repository: MusicRepository) {
                     HomeMainContent(
                         pagerState = pagerState,
                         showHomePage = showHomePage,
-                        homeDetailStack = homeDetailStack,
-                        searchDetailStack = searchDetailStack,
+                        homeDetailNavigator = homeDetailStack,
+                        homeBarAvatar = homeBarAvatar,
+                        searchDetailNavigator = searchDetailStack,
                         isSearchExpanded = isSearchExpanded,
                         homeListState = homeListState,
                         libraryViewModel = libraryViewModel,
@@ -531,9 +712,7 @@ fun HomeScreen(repository: MusicRepository) {
                         externalArtistRequest = externalArtistRequest,
                         onExternalRequestConsumed = onExternalRequestConsumed,
                         onOpenHomeDetail = openHomeDetail,
-                        onPopHomeDetail = popHomeDetail,
                         onOpenSearchDetail = openSearchDetail,
-                        onPopSearchDetail = popSearchDetail,
                         onShowQueue = onShowQueue,
                         onPlaySong = onLibraryPlaySong,
                         onPlayCollection = onLibraryPlayCollection,
@@ -544,10 +723,7 @@ fun HomeScreen(repository: MusicRepository) {
                         val accountBackEnabled by remember(playerProgressState, showQueueSheetGlobal) {
                             derivedStateOf { playerProgressState.value <= 0.05f && !showQueueSheetGlobal }
                         }
-                        CompositionLocalProvider(
-                            LocalBackStackCoordinator provides accountBackCoordinator,
-                            LocalDetailHeaderController provides accountHeaderController,
-                        ) {
+                        CompositionLocalProvider(LocalBackStackCoordinator provides accountBackCoordinator) {
                             Surface(Modifier.fillMaxSize()) {
                                 key(route) {
                                     AccountCenterScreen(
@@ -566,32 +742,12 @@ fun HomeScreen(repository: MusicRepository) {
                 }
             }
 
-            if (accountRoute == null || accountShownRoute is AccountCenterRoute.Detail) {
-                FloatingDetailBackPill(
-                    detailHeaderController = if (accountRoute != null) accountHeaderController else detailHeaderController,
-                    mochiBackdrop = mochiBackdrop,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .statusBarsPadding()
-                        .padding(top = 20.dp, start = 20.dp)
-                        .graphicsLayer {
-                            val p = playerProgress.value
-                            alpha = (1f - p * 2.5f).coerceIn(0f, 1f)
-                            scaleX = (1f - p * 0.5f).coerceIn(0f, 1f)
-                            scaleY = (1f - p * 0.5f).coerceIn(0f, 1f)
-                        }
-                )
-            }
-
             if (accountRoute == null) {
-                FloatingUserAvatarHost(
-                    homeScreenViewModel = homeScreenViewModel,
-                    onOpenAccounts = remember { { r: AccountCenterRoute -> accountRoute = r } },
-                    mochiBackdrop = mochiBackdrop,
-                    detailHeaderController = detailHeaderController,
-                    onSettingsClick = onSettingsClick,
-                    modifier = Modifier
+                val pageDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+                Box(
+                    Modifier
                         .align(Alignment.TopEnd)
+                        .placeWhen { !isAvatarInPageBar() }
                         .statusBarsPadding()
                         .padding(top = 20.dp, end = 20.dp)
                         .graphicsLayer {
@@ -600,7 +756,25 @@ fun HomeScreen(repository: MusicRepository) {
                             scaleX = (1f - p * 0.5f).coerceIn(0f, 1f)
                             scaleY = (1f - p * 0.5f).coerceIn(0f, 1f)
                         }
-                )
+                ) {
+                    CompositionLocalProvider(LocalMochiBackdrop provides (mochiBackdrop ?: LocalMochiBackdrop.current)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(BarSpacing), verticalAlignment = Alignment.CenterVertically) {
+                            homeBarAvatar.floatingFilter?.let { filter ->
+                                // Acompaña a «Música», la única pestaña con filtro, como si siguiera dentro de ella.
+                                TabFilterMenu(
+                                    filter = filter,
+                                    navId = null,
+                                    modifier = Modifier.graphicsLayer {
+                                        val musicPage = if (showHomePage) 1 else 0
+                                        val offset = musicPage - pagerState.currentPage - pagerState.currentPageOffsetFraction
+                                        translationX = offset * pageDirection * pagerState.layoutInfo.pageSize
+                                    },
+                                )
+                            }
+                            ProfileMenuButton(homeScreenViewModel, openAccounts, onSettingsClick)
+                        }
+                    }
+                }
             }
 
             PlayerDock(
@@ -621,7 +795,7 @@ fun HomeScreen(repository: MusicRepository) {
                 },
                 onMiniPlayerClick = expandPlayer,
                 mochiTabBarScrollBehavior = mochiTabBarScrollBehavior,
-                mochiBackdrop = mochiBackdrop,
+                mochiBackdrop = dockBackdrop,
                 playerProgressState = playerProgressState,
                 miniPlayerModifier = Modifier.onGloballyPositioned { c ->
                     val pos = c.positionInRoot()
@@ -634,6 +808,7 @@ fun HomeScreen(repository: MusicRepository) {
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .drawWithContent { if (!playerCoversPage.value) drawContent() }
                     .onSizeChanged { size ->
                         val h = size.height.toFloat()
                         if (navHeightPx.floatValue != h) {
@@ -662,7 +837,7 @@ fun HomeScreen(repository: MusicRepository) {
             )
 
             FullPlayerOverlayHost(
-                mochiBackdrop = mochiBackdrop,
+                mochiBackdrop = dockBackdrop,
                 progressState = playerProgressState,
                 playbackViewModel = playbackViewModel,
                 libraryViewModel = libraryViewModel,
@@ -728,6 +903,7 @@ fun HomeScreen(repository: MusicRepository) {
                 screenWidthPxState = screenWidthPx,
                 screenHeightPxState = screenHeightPx,
                 isWideLayout = isWideLayout,
+                onCoversPage = { playerCoversPage.value = it },
             )
         }
 
@@ -747,6 +923,7 @@ fun HomeScreen(repository: MusicRepository) {
         if (showQueueSheetGlobal) {
             PlayerQueueSheetHost(
                 playbackViewModel = playbackViewModel,
+                libraryViewModel = libraryViewModel,
                 onDismiss = { showQueueSheetGlobal = false },
                 onPlayPause = onPlayPause,
             )
@@ -760,6 +937,15 @@ fun HomeScreen(repository: MusicRepository) {
             blockedByOverlay = showQueueSheetGlobal || accountRoute != null || mediaActionRequest != null || songShareRequest != null,
         )
     }
+}
+
+/** Franja bajo la barra de estado que cubre el avatar flotante con margen para su desenfoque. */
+private val AvatarCaptureHeight = 112.dp
+
+/** Mide siempre, pero solo coloca (dibuja y recibe toques) cuando [placed]; no recompone al cambiar. */
+private fun Modifier.placeWhen(placed: () -> Boolean): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) { if (placed()) placeable.place(0, 0) }
 }
 
 /**
@@ -873,6 +1059,7 @@ private fun FullPlayerOverlayHost(
     screenWidthPxState: FloatState,
     screenHeightPxState: FloatState,
     isWideLayout: Boolean,
+    onCoversPage: (Boolean) -> Unit,
 ) {
     val playbackChrome by playbackViewModel.chromeState.collectAsStateWithLifecycle()
     if (!playbackChrome.hasOverlayContent) return
@@ -883,8 +1070,29 @@ private fun FullPlayerOverlayHost(
         derivedStateOf { progressState.value > 0.001f }
     }
 
-    // En modo Mochi cuando está colapsado, no montamos NADA (0 colectores de progreso, 0 DominantColor, 0 FullPlayer).
-    if (hideCollapsedMini && !isFullPlayerVisible) return
+    // El reproductor se prepara oculto cuando la pantalla ya se asentó: abrirlo es entonces solo moverlo.
+    val canPrewarm = rememberCanStageContent()
+    var prewarm by remember { mutableStateOf(false) }
+    LaunchedEffect(canPrewarm) {
+        if (canPrewarm) {
+            delay(PLAYER_PREWARM_DELAY_MS)
+            prewarm = true
+        }
+    }
+
+    // En modo Mochi, colapsado y sin preparar, no montamos nada.
+    if (hideCollapsedMini && !isFullPlayerVisible && !prewarm) return
+    val playerMounted = isFullPlayerVisible || prewarm
+
+    // El reproductor abierto del todo es opaco y ocupa la pantalla, salvo en pantallas anchas.
+    val coversPage by remember(progressState, isWideLayout) {
+        derivedStateOf { !isWideLayout && progressState.value >= 1f }
+    }
+    val latestOnCoversPage by rememberUpdatedState(onCoversPage)
+    DisposableEffect(coversPage) {
+        latestOnCoversPage(coversPage)
+        onDispose { latestOnCoversPage(false) }
+    }
 
     val miniPlayerMetadata = remember(playbackChrome) {
         MiniPlayerMetadata(
@@ -897,7 +1105,7 @@ private fun FullPlayerOverlayHost(
             pausedPositionMs = playbackChrome.pausedPositionMs,
             durationMs = playbackChrome.durationMs,
         )
-    }
+    }.directed()
 
     // Solo recolectamos `progressState` cuando el mini-player clásico necesita dibujar su barra.
     val playbackProgressState = if (!hideCollapsedMini) {
@@ -911,40 +1119,30 @@ private fun FullPlayerOverlayHost(
 
     val dominantColor = rememberDominantColor(playbackChrome.artworkUri)
 
-    val basePlayerUiState by if (isFullPlayerVisible) {
+    val basePlayerUiState = if (playerMounted) {
         playbackViewModel.uiState.collectAsStateWithLifecycle()
     } else {
         remember { mutableStateOf(PlayerUiState()) }
     }
-    val liveProgress = if (isFullPlayerVisible) {
-        playbackViewModel.progressState.collectAsStateWithLifecycle().value
-    } else {
-        null
-    }
-    val playerUiState = remember(basePlayerUiState, liveProgress) {
-        val prog = liveProgress
-        if (prog != null &&
-            (basePlayerUiState.positionMs != prog.positionMs || basePlayerUiState.durationMs != prog.durationMs)
-        ) {
-            basePlayerUiState.copy(positionMs = prog.positionMs, durationMs = prog.durationMs)
-        } else {
-            basePlayerUiState
-        }
-    }
+    // Derivado y sin posición: solo recompone el reproductor lo que cambia algo de lo que enseña.
+    val playerUiState by remember(basePlayerUiState) { derivedStateOf { basePlayerUiState.value.forPlayer() } }
+    val livePosition = rememberSettledProgress(playbackViewModel, progressState)
 
-    val userPlaylists by if (isFullPlayerVisible) {
+    val userPlaylists by if (playerMounted) {
         libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
     } else {
         remember { mutableStateOf<ImmutableList<Playlist>>(persistentListOf()) }
     }
-    val playlistMembership by if (isFullPlayerVisible) {
+    val playlistMembership by if (playerMounted) {
         libraryViewModel.playlistMembershipBySong.collectAsStateWithLifecycle()
     } else {
         remember { mutableStateOf(emptyMap()) }
     }
 
+    CompositionLocalProvider(LocalPlaybackProgress provides livePosition) {
     FullPlayerOverlay(
         mochiBackdrop = mochiBackdrop,
+        prewarm = prewarm,
         progressState = progressState,
         miniPlayerMetadata = miniPlayerMetadata,
         miniPlayerProgress = miniPlayerProgressLambda,
@@ -984,15 +1182,64 @@ private fun FullPlayerOverlayHost(
         onMiniTap = onMiniTap,
         isWideLayout = isWideLayout
     )
+    }
+}
+
+/** Punto del recorrido en el que el vidrio del mini ya no se ve, en los dos modos de expansión. */
+private const val MINI_GLASS_GONE_AT = 0.43f
+
+/** Lo que espera el reproductor a prepararse desde que hay música, para no competir con la carga de la pantalla. */
+private const val PLAYER_PREWARM_DELAY_MS = 600L
+
+/** Un recorrido a medias (al soltar un arrastre) dura en proporción a lo que falta, no lo que uno entero. */
+private fun expansionDuration(full: Int, from: Float, to: Float): Int =
+    (full * abs(to - from).coerceIn(0.4f, 1f)).roundToInt()
+
+/**
+ * Posición en vivo del reproductor abierto. Al empezar a abrirse se pone al día una vez y luego se congela hasta que
+ * termina, igual que al cerrarse o arrastrarse: cada avance cae en mitad de la animación. Las letras tienen su
+ * propio reloj. Oculto no se actualiza.
+ *
+ * Es un `State` para que cada avance lo pague solo quien lo dibuja (ver [LocalPlaybackProgress]).
+ */
+@Composable
+private fun rememberSettledProgress(
+    playbackViewModel: PlaybackViewModel,
+    expansion: State<Float>,
+): State<PlaybackProgressState> {
+    val live = playbackViewModel.progressState
+    val shown = remember(live) { mutableStateOf(live.value) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(live, expansion, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow {
+                val progress = expansion.value
+                when {
+                    progress <= 0.001f -> 0
+                    progress < 1f -> 1
+                    else -> 2
+                }
+            }.collectLatest { phase ->
+                when (phase) {
+                    1 -> shown.value = live.value
+                    2 -> live.collect { shown.value = it }
+                }
+            }
+        }
+    }
+    return shown
 }
 
 @Composable
 private fun PlayerQueueSheetHost(
     playbackViewModel: PlaybackViewModel,
+    libraryViewModel: LibraryViewModel,
     onDismiss: () -> Unit,
     onPlayPause: () -> Unit,
 ) {
     val playerUiState by playbackViewModel.uiState.collectAsStateWithLifecycle()
+    val progress = playbackViewModel.progressState.collectAsStateWithLifecycle()
+    val userPlaylists by libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
     PlayerQueueSheet(
         isOpen = true,
         onDismiss = onDismiss,
@@ -1014,7 +1261,7 @@ private fun PlayerQueueSheetHost(
         artist = playerUiState.artist,
         artworkUri = playerUiState.artworkUri,
         durationMs = playerUiState.durationMs,
-        positionMs = playerUiState.positionMs,
+        position = remember(progress) { { progress.value.positionMs } },
         containerColor = MaterialTheme.colorScheme.surface,
         onColor = MaterialTheme.colorScheme.onSurface,
         queueTiers = playerUiState.queueTiers,
@@ -1026,8 +1273,14 @@ private fun PlayerQueueSheetHost(
         onRemoveItems = remember(playbackViewModel) { playbackViewModel::removeQueueItems },
         onClearUserQueue = remember(playbackViewModel) { playbackViewModel::clearUserQueue },
         onQueueTrack = remember(playbackViewModel) { playbackViewModel::queueTrackFromTimeline },
+        onQueueTracks = remember(playbackViewModel) { playbackViewModel::queueTracksFromTimeline },
         onToggleAutoplay = remember(playbackViewModel) { playbackViewModel::toggleAutoplay },
         onUndoQueueChange = remember(playbackViewModel) { playbackViewModel::undoQueueChange },
+        onDismissUndo = remember(playbackViewModel) { playbackViewModel::dismissQueueUndo },
+        userPlaylists = userPlaylists,
+        onAddSongsToPlaylist = remember(libraryViewModel) {
+            { playlistId: String, songs: List<Song> -> libraryViewModel.addSongsToPlaylist(playlistId, songs.map { it.id }) }
+        },
     )
 }
 

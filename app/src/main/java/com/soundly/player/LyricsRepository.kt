@@ -195,6 +195,8 @@ class LyricsRepository(private val context: Context) {
             val timeStampFormat = frameData[4].toInt() and 0xFF
             val contentType = frameData[5].toInt() and 0xFF
             if (contentType != 1 && contentType != 0) return null
+            // Formato 1 = frames MPEG (no son milisegundos); no se puede convertir sin tasa de frames.
+            if (timeStampFormat != 2) return null
 
             val descriptionEnd = findTerminator(frameData, 6, encoding) ?: return null
             var cursor = descriptionEnd + terminatorLength(encoding)
@@ -206,11 +208,8 @@ class LyricsRepository(private val context: Context) {
                 val timeStart = textEnd + terminatorLength(encoding)
                 if (timeStart + 4 > frameData.size) break
                 val timestampRaw = ByteBuffer.wrap(frameData, timeStart, 4).order(ByteOrder.BIG_ENDIAN).int.toLong()
-                val timestampMs = when (timeStampFormat) {
-                    1 -> timestampRaw
-                    2 -> timestampRaw
-                    else -> timestampRaw
-                }
+                val timestampMs = ByteBuffer.wrap(frameData, timeStart, 4).order(ByteOrder.BIG_ENDIAN).int.toLong()
+                if (timestampMs < 0L) break
                 if (chunk.isNotBlank()) {
                     if (builder.isNotEmpty()) builder.append('\n')
                     builder.append(formatAsLrcTimestamp(timestampMs)).append(chunk)
@@ -832,7 +831,6 @@ class LyricsRepository(private val context: Context) {
 
             Log.d(TAG, "Musixmatch raw subtitleBody len=${rawSubtitle?.length}")
             val subtitleBody = rawSubtitle?.let { decryptMusixmatch(it) }
-            Log.d(TAG, "Musixmatch decrypted subtitleBody:\n$subtitleBody")
 
             if (!subtitleBody.isNullOrBlank()) {
                 val lrcWithPerformers = if (performerMap.isNotEmpty()) {
@@ -1386,17 +1384,19 @@ class LyricsRepository(private val context: Context) {
         var offset = 12
         while (offset + 8 <= data.size) {
             val chunkId = data.copyOfRange(offset, offset + 4).toString(StandardCharsets.ISO_8859_1)
-            val chunkSize = readLittleEndianInt32(data, offset + 4)
+            val chunkSize = readLittleEndianInt32(data, offset + 4).toLong() and 0xFFFFFFFFL
             val chunkStart = offset + 8
-            val chunkEnd = (chunkStart + chunkSize).coerceAtMost(data.size)
-            if (chunkStart > data.size || chunkEnd > data.size) break
+            if (chunkStart > data.size || chunkSize > (data.size - chunkStart).toLong()) break
+            val chunkEnd = chunkStart + chunkSize.toInt()
             if (chunkId == "LIST" && chunkEnd - chunkStart >= 4) {
                 val listType = data.copyOfRange(chunkStart, chunkStart + 4).toString(StandardCharsets.ISO_8859_1)
                 if (listType == "INFO") {
                     parseRiffInfoLyrics(data, chunkStart + 4, chunkEnd)?.let { return it }
                 }
             }
-            offset = chunkEnd + (chunkSize % 2)
+            val nextOffset = chunkEnd + (chunkSize and 1L).toInt()
+            if (nextOffset <= offset) break
+            offset = nextOffset
         }
         return null
     }
@@ -1596,10 +1596,10 @@ class LyricsRepository(private val context: Context) {
         var offset = start
         while (offset + 8 <= end) {
             val chunkId = data.copyOfRange(offset, offset + 4).toString(StandardCharsets.ISO_8859_1)
-            val chunkSize = readLittleEndianInt32(data, offset + 4)
+            val chunkSize = readLittleEndianInt32(data, offset + 4).toLong() and 0xFFFFFFFFL
             val valueStart = offset + 8
-            val valueEnd = (valueStart + chunkSize).coerceAtMost(end)
-            if (valueStart > end || valueEnd > end) break
+            if (valueStart > end || chunkSize > (end - valueStart).toLong()) break
+            val valueEnd = valueStart + chunkSize.toInt()
             val key = chunkId.trim().lowercase(Locale.US)
             val value = data.copyOfRange(valueStart, valueEnd)
                 .toString(StandardCharsets.UTF_8)
@@ -1612,7 +1612,9 @@ class LyricsRepository(private val context: Context) {
                     score = if (lineTimestampRegex.containsMatchIn(value)) 6 else 4
                 )
             }
-            offset = valueEnd + (chunkSize % 2)
+            val nextOffset = valueEnd + (chunkSize and 1L).toInt()
+            if (nextOffset <= offset) break
+            offset = nextOffset
         }
         return null
     }
@@ -1677,7 +1679,6 @@ class LyricsRepository(private val context: Context) {
         val decryptedTrimmed = decrypted.trim()
 
         if (decryptedTrimmed.startsWith("[") || decryptedTrimmed.startsWith("{") || isPrintableText(decryptedTrimmed)) {
-            Log.d(TAG, "decryptMusixmatch SUCCESS: len=${decrypted.length}, preview=${decrypted.take(80).replace("\n", " ")}")
             return decrypted
         }
 

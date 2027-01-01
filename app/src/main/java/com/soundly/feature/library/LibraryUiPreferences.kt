@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
-private val Context.libraryUiDataStore by preferencesDataStore(name = "library_ui_prefs")
+internal val Context.libraryUiDataStore by preferencesDataStore(name = "library_ui_prefs")
 
 enum class LibrarySortOption(val storageValue: String, @StringRes val labelResId: Int) {
     TitleAsc("title_asc", R.string.sort_az),

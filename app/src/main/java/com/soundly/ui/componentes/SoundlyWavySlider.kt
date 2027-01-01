@@ -1,6 +1,5 @@
 package com.soundly.ui.componentes
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -16,6 +15,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.sin
 
+private const val WAVE_PERIOD_MS = 2_000
 private const val WAVY_TWO_PI = (2.0 * Math.PI).toFloat()
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -32,17 +32,18 @@ fun SoundlyWavySlider(
     thumbColor: Color = activeColor,
     showThumb: Boolean = true,
     isWave: Boolean = true,
-    waveHeight: Dp = 7.dp,
+    waveHeight: () -> Dp = { 7.dp },
     waveLength: Dp = 32.dp,
     waveThickness: Dp = 4.dp,
     trackThickness: Dp = 4.dp
 ) {
+    val state = remember(valueRange) { SliderState(value, 0, valueRange) }
+    state.value = value
     Slider(
-        value = value,
+        state = state,
         onValueChange = onValueChange,
         modifier = modifier,
         enabled = enabled,
-        valueRange = valueRange,
         onValueChangeFinished = onValueChangeFinished,
         colors = SliderDefaults.colors(
             activeTrackColor = Color.Transparent,
@@ -87,26 +88,16 @@ private fun WavyTrack(
     activeColor: Color,
     inactiveColor: Color,
     isWave: Boolean,
-    waveHeight: Dp,
+    waveHeight: () -> Dp,
     waveLength: Dp,
     waveThickness: Dp,
     trackThickness: Dp
 ) {
-    val animateWave = isWave && waveHeight > 0.dp
-    val phaseState = if (animateWave) {
-        val infiniteTransition = rememberInfiniteTransition(label = "wave")
-        infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(2000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "phase"
-        )
-    } else {
-        null
-    }
+    // La altura se anima al reproducir y pausar: aquí solo interesa si hay onda, y el dibujo lee cuánta.
+    val latestHeight by rememberUpdatedState(waveHeight)
+    val hasHeight by remember { derivedStateOf { latestHeight() > 0.dp } }
+    val animateWave = isWave && hasHeight
+    val waveClock = rememberAmbientClock(running = animateWave, frameMs = AMBIENT_SMOOTH_FRAME_MS)
     val density = LocalDensity.current
     val wavePath = remember { Path() }
     val waveStroke = remember(density, waveThickness) {
@@ -129,9 +120,7 @@ private fun WavyTrack(
         val waveThickPx = waveThickness.toPx()
         val trackThickPx = trackThickness.toPx()
 
-        val fraction = (sliderState.value - sliderState.valueRange.start) /
-            (sliderState.valueRange.endInclusive - sliderState.valueRange.start)
-        val sliderValuePx = width * fraction
+        val sliderValuePx = width * sliderState.coercedValueAsFraction
 
         // 1. Inactive Track (Plane)
         drawLine(
@@ -147,8 +136,8 @@ private fun WavyTrack(
             val path = wavePath
             path.reset()
             val waveLenPx = waveLength.toPx()
-            val waveHeightPx = waveHeight.toPx()
-            val phaseOffset = (phaseState?.value ?: 0f) * waveLenPx
+            val waveHeightPx = latestHeight().toPx()
+            val phaseOffset = ambientPhase(waveClock.longValue, WAVE_PERIOD_MS) * waveLenPx
 
             path.moveTo(0f, centerY)
 

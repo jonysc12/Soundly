@@ -41,6 +41,7 @@ import ui.feice.mochi.basic.mochiRefreshHold
 import ui.feice.mochi.basic.rememberMochiRefreshState
 import ui.feice.mochi.effect.overscroll.MochiScrollDefaults
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
 
 private const val MochiBounceFillKey = "soundly_mochi_bounce_fill"
 
@@ -94,6 +95,7 @@ fun MochiRefreshLazyColumn(
     content: LazyListScope.() -> Unit,
 ) {
     val overscroll = rememberMochiOverscrollEffect()
+    SoundlyGlassScrollEffect(listState)
     val flingBehavior = MochiScrollDefaults.flingBehavior()
     val refreshState = rememberMochiRefreshState(
         overscroll = overscroll,

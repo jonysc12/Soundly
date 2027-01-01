@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SlowMotionVideo
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
@@ -273,18 +274,59 @@ internal fun rememberSettingsFeatureCatalog(
 
         // MEDIA & AUDIO
         SettingsFeatureEntry(
+            id = "soundly",
+            category = SettingsCategory.MEDIA_AUDIO,
+            icon = Icons.Rounded.Audiotrack,
+            title = stringResource(R.string.soundly_settings_title),
+            description = stringResource(R.string.soundly_settings_desc),
+            keywords = listOf(
+                "soundly", "soundly cloud", "elise", "ia", "ai",
+                "youtube music", "nube", "cloud", "inteligencia artificial",
+                "gemini nano", "dj", "sesiones", "curva", "calidad", "quality",
+            ),
+            isMainEntry = true,
+            onClick = { onNavigate(SettingsSection.Soundly) },
+        ),
+        SettingsFeatureEntry(
             id = "soundcloud_settings",
             category = SettingsCategory.MEDIA_AUDIO,
             icon = Icons.Outlined.Cloud,
             title = stringResource(R.string.soundcloud_settings_title),
             description = stringResource(R.string.soundcloud_settings_description),
             keywords = listOf(
-                "soundly cloud", "soundcloud", "youtube music", "nube", "cloud",
+                "soundly cloud", "soundly", "soundcloud", "youtube music", "nube", "cloud",
                 "calidad", "quality", "audio", "video", "explícito", "explicit",
                 "descargas", "downloads", "wifi", "historial", "history",
             ),
-            isMainEntry = true,
+            isMainEntry = false,
             onClick = { onNavigate(SettingsSection.SoundCloud) },
+        ),
+        SettingsFeatureEntry(
+            id = "soundly_core_ai",
+            category = SettingsCategory.MEDIA_AUDIO,
+            icon = Icons.Rounded.AutoAwesome,
+            title = stringResource(R.string.soundly_ai_title),
+            description = stringResource(R.string.soundly_ai_subtitle),
+            keywords = listOf(
+                "elise", "asistente", "assistant", "ia", "ai", "inteligencia artificial",
+                "gemini", "gemini nano", "aicore", "dj", "vibra", "sesion", "session",
+                "curva", "energia", "cola", "queue", "voz", "voice", "microfono", "crossmix",
+            ),
+            isMainEntry = false,
+            onClick = { onNavigate(SettingsSection.SoundlyCoreAi) },
+        ),
+        SettingsFeatureEntry(
+            id = "storage_settings",
+            category = SettingsCategory.MEDIA_AUDIO,
+            icon = Icons.Rounded.Storage,
+            title = stringResource(R.string.storage_settings_title),
+            description = stringResource(R.string.storage_settings_desc),
+            keywords = listOf(
+                "almacenamiento", "storage", "espacio", "space", "cache", "caché",
+                "descargas", "downloads", "modelos", "models", "limpiar", "clear", "borrar", "memoria",
+            ),
+            isMainEntry = true,
+            onClick = { onNavigate(SettingsSection.Storage) },
         ),
         SettingsFeatureEntry(
             id = "scan",

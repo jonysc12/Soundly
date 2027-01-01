@@ -73,11 +73,13 @@ import com.soundly.feature.library.components.MediaMenuAnchor
 import com.soundly.feature.library.components.MediaPreviewBacking
 import com.soundly.feature.library.components.mediaItemClickable
 import com.soundly.ui.componentes.createHalfFadeBorderBrush
+import com.soundly.ui.componentes.opensDetailScreen
 import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.componentes.rememberSoundlyShowcasePalette
 import com.soundly.ui.navigation.containerTransformSource
 import com.soundly.ui.navigation.markContainerTransformTap
 import com.soundly.ui.navigation.recordCoverModelCacheKey
+import com.soundly.ui.navigation.rememberScopedContainerKey
 import com.soundly.ui.navigation.rememberStableCoverRequest
 
 private val ExploreCardShape = RoundedCornerShape(24.dp)
@@ -491,7 +493,17 @@ internal fun StyledCloudShelfSection(
                             column.forEach { item ->
                                 key(item.id) {
                                     val coverModel = item.thumbnailUrl.ifEmpty { R.drawable.carga }
-                                    val onRowClick = remember(item, onItemClick) { { onItemClick(item) } }
+                                    val transitionKey = if (item.opensDetailScreen()) {
+                                        rememberScopedContainerKey(null, "cloud_list_${section.title}_${item.id}")
+                                    } else {
+                                        null
+                                    }
+                                    val onRowClick = remember(item, transitionKey, onItemClick) {
+                                        {
+                                            markContainerTransformTap(transitionKey, item.thumbnailUrl.ifEmpty { null })
+                                            onItemClick(item)
+                                        }
+                                    }
                                     val rowAnchor = remember { MediaMenuAnchor(MediaPreviewBacking.Rounded(14.dp)) }
                                     Row(
                                         modifier = Modifier
@@ -522,6 +534,7 @@ internal fun StyledCloudShelfSection(
                                             },
                                             modifier = Modifier
                                                 .size(48.dp)
+                                                .containerTransformSource(key = transitionKey, cornerRadius = 10.dp)
                                                 .clip(CloudShelfListThumbShape)
                                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                         )
@@ -567,6 +580,7 @@ internal fun StyledCloudShelfSection(
                                 key(item.id) {
                                     CloudSquareMediaCard(
                                         item = item,
+                                        sectionTitle = section.title,
                                         placeholderPainter = placeholderPainter,
                                         modifier = Modifier.weight(1f),
                                         onClick = remember(item, onItemClick) { { onItemClick(item) } }
@@ -593,6 +607,7 @@ internal fun StyledCloudShelfSection(
                     ) { _, item ->
                         CloudSquareMediaCard(
                             item = item,
+                            sectionTitle = section.title,
                             placeholderPainter = placeholderPainter,
                             modifier = Modifier.width(148.dp),
                             onClick = remember(item, onItemClick) { { onItemClick(item) } }
@@ -607,10 +622,16 @@ internal fun StyledCloudShelfSection(
 @Composable
 private fun CloudSquareMediaCard(
     item: CloudHomeItem,
+    sectionTitle: String,
     placeholderPainter: Painter,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val transitionKey = if (item.opensDetailScreen()) {
+        rememberScopedContainerKey(null, "cloud_square_${sectionTitle}_${item.id}")
+    } else {
+        null
+    }
     val coverRequest = rememberStableCoverRequest(
         model = item.thumbnailUrl.ifEmpty { R.drawable.carga },
         targetSizePx = 300
@@ -619,7 +640,10 @@ private fun CloudSquareMediaCard(
     Column(
         modifier = modifier
             .clip(SquareMediaCardShape)
-            .mediaItemClickable(item, onClick = onClick)
+            .mediaItemClickable(item, onClick = {
+                markContainerTransformTap(transitionKey, item.thumbnailUrl.ifEmpty { null })
+                onClick()
+            })
     ) {
         AsyncImage(
             model = coverRequest,
@@ -635,6 +659,7 @@ private fun CloudSquareMediaCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
+                .containerTransformSource(key = transitionKey, cornerRadius = 18.dp)
                 .clip(SquareMediaCardShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         )

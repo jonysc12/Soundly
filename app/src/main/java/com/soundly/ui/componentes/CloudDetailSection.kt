@@ -40,7 +40,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -470,8 +469,8 @@ private fun CloudSquareShowcaseCard(
             AsyncImage(
                 model = request,
                 contentDescription = item.title,
-                placeholder = painterResource(R.drawable.carga),
-                error = painterResource(R.drawable.carga),
+                placeholder = rememberCargaPainter(),
+                error = rememberCargaPainter(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = { state ->
@@ -547,8 +546,8 @@ private fun CloudArtistCircleCard(
                 AsyncImage(
                     model = request,
                     contentDescription = item.title,
-                    placeholder = painterResource(R.drawable.carga),
-                    error = painterResource(R.drawable.carga),
+                    placeholder = rememberCargaPainter(),
+                    error = rememberCargaPainter(),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                     onSuccess = { state ->
@@ -651,8 +650,8 @@ private fun CloudRankedTrackListCard(
                 AsyncImage(
                     model = request,
                     contentDescription = item.title,
-                    placeholder = painterResource(R.drawable.carga),
-                    error = painterResource(R.drawable.carga),
+                    placeholder = rememberCargaPainter(),
+                    error = rememberCargaPainter(),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(46.dp)

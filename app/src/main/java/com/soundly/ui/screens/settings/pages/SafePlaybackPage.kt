@@ -1,58 +1,52 @@
 package com.soundly.ui.screens.settings.pages
 
+import android.content.Context
+import android.media.AudioManager
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.ChildCare
-import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.HearingDisabled
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.soundly.R
 import com.soundly.ui.screens.settings.SettingsLayout
+import java.util.Calendar
+import kotlin.math.roundToInt
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.delay
 import ui.feice.mochi.basic.MochiButton
-import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiSwitch
-import ui.feice.mochi.effect.content.mochiBounce
-import ui.feice.mochi.effect.elastic.mochiPressDeform
-import android.content.Context
-import android.media.AudioManager
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ui.feice.mochi.basic.MochiLinearGauge
+import ui.feice.mochi.basic.MochiProgressRing
+import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.chart.MochiBarChart
+import ui.feice.mochi.chart.MochiChartPoint
+import ui.feice.mochi.theme.LocalContentColor as MochiContentColor
 
 @Composable
 fun SafePlaybackPage(
@@ -60,267 +54,182 @@ fun SafePlaybackPage(
     viewModel: AudioViewModel
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-
-    // Cálculo de límites y recomendaciones según la edad
     val limitMinutes = when {
         settings.userAge < 12 -> 60
         settings.userAge < 18 -> 90
         else -> 120
     }
-    
-    val currentExposure = settings.dailyExposureMinutes
-    val progress = (currentExposure.toFloat() / limitMinutes).coerceIn(0f, 1f)
-    val remainingMinutes = (limitMinutes - currentExposure).coerceAtLeast(0)
-
-    // Detección de dB aproximados (Nivel de volumen sistema)
-    val currentVolumePercent = (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / 
-                               audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) * 100
-    val estimatedDb = 40 + (currentVolumePercent * 0.5f) // Estimación simple: 40dB base + 50dB de rango
-    val highVolumeAlert = estimatedDb > 85 && settings.dbMonitoringEnabled
+    val estimatedDb by rememberEstimatedDb()
 
     SettingsLayout(
         title = stringResource(R.string.audio_safe_playback_title),
         onBack = onBack
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.Top,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Estado de Descanso Forzado
-            AnimatedVisibility(
-                visible = settings.isResting,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                RestingCard(
-                    endTime = settings.restEndTime,
-                    onCancel = { viewModel.cancelRest() }
-                )
-                Spacer(modifier = Modifier.height(16.dp))
+        SettingsPageColumn {
+            if (settings.isResting) {
+                RestingNotice(endTime = settings.restEndTime, onCancel = viewModel::cancelRest)
             }
 
-            // Alerta de dB
-            AnimatedVisibility(
-                visible = highVolumeAlert,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                HighDbAlertCard()
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            // Tarjeta de Estadísticas de Exposición
-            ExposureStatsCard(
-                progress = progress,
-                remainingMinutes = remainingMinutes
+            ExposureCard(
+                exposureMinutes = settings.dailyExposureMinutes,
+                limitMinutes = limitMinutes,
+                estimatedDb = estimatedDb,
+                warnLoudness = settings.safePlaybackEnabled && settings.dbMonitoringEnabled,
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            WeeklyExposureCard(
+                weeklyMinutes = settings.weeklyExposureMinutes,
+                limitMinutes = limitMinutes,
+            )
 
-            // Historial Semanal
-            WeeklyHistoryCard(weeklyStats = settings.weeklyExposureMinutes, limit = limitMinutes)
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Interruptor Principal
-            SettingsItemCard {
-                M3SwitchItem(
-                    icon = Icons.Rounded.HealthAndSafety,
+            SettingsGroup(
+                title = stringResource(R.string.safe_playback_section_protection),
+                footer = if (settings.safePlaybackEnabled) null else stringResource(R.string.audio_safe_playback_desc),
+            ) {
+                SettingsSwitchRow(
                     title = stringResource(R.string.audio_safe_playback_title),
-                    description = stringResource(R.string.audio_safe_playback_desc),
+                    icon = Icons.Rounded.HealthAndSafety,
                     checked = settings.safePlaybackEnabled,
-                    onCheckedChange = { viewModel.toggleSafePlayback(it) }
+                    onCheckedChange = viewModel::toggleSafePlayback,
                 )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Configuración Avanzada
-            SettingsItemCard {
-                Column {
-                    M3SwitchItem(
-                        icon = Icons.Rounded.HearingDisabled,
-                        title = stringResource(R.string.audio_safe_playback_ignore_speaker),
-                        description = stringResource(R.string.audio_safe_playback_ignore_speaker_desc),
-                        checked = settings.ignoreSpeakerExposure,
-                        onCheckedChange = { viewModel.toggleIgnoreSpeaker(it) },
-                        drawDivider = true
-                    )
-                    M3SwitchItem(
-                        icon = Icons.Rounded.AutoFixHigh,
+                // El motor solo consulta estas opciones con la protección activa.
+                if (settings.safePlaybackEnabled) {
+                    SettingsSwitchRow(
                         title = stringResource(R.string.audio_safe_playback_intelligent_volume),
-                        description = stringResource(R.string.audio_safe_playback_intelligent_volume_desc),
+                        subtitle = stringResource(R.string.audio_safe_playback_intelligent_volume_desc),
+                        icon = Icons.Rounded.AutoFixHigh,
                         checked = settings.intelligentVolumeReduction,
-                        onCheckedChange = { viewModel.toggleIntelligentVolume(it) },
-                        drawDivider = true
+                        onCheckedChange = viewModel::toggleIntelligentVolume,
                     )
-                    M3SwitchItem(
-                        icon = Icons.Rounded.Timer,
+                    SettingsSwitchRow(
                         title = stringResource(R.string.audio_safe_playback_forced_rest),
-                        description = stringResource(R.string.audio_safe_playback_forced_rest_desc),
+                        subtitle = stringResource(R.string.audio_safe_playback_forced_rest_desc),
+                        icon = Icons.Rounded.Timer,
                         checked = settings.forcedRestEnabled,
-                        onCheckedChange = { viewModel.toggleForcedRest(it) },
-                        drawDivider = true
+                        onCheckedChange = viewModel::toggleForcedRest,
                     )
-                    M3SwitchItem(
-                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    SettingsSwitchRow(
                         title = stringResource(R.string.audio_safe_playback_db_monitoring),
-                        description = stringResource(R.string.audio_safe_playback_db_monitoring_desc),
+                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
                         checked = settings.dbMonitoringEnabled,
-                        onCheckedChange = { viewModel.toggleDbMonitoring(it) },
-                        drawDivider = true
+                        onCheckedChange = viewModel::toggleDbMonitoring,
                     )
-                    M3SwitchItem(
-                        icon = Icons.Rounded.NotificationsActive,
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.audio_safe_playback_ignore_speaker),
+                        icon = Icons.Rounded.HearingDisabled,
+                        checked = settings.ignoreSpeakerExposure,
+                        onCheckedChange = viewModel::toggleIgnoreSpeaker,
+                    )
+                    SettingsSwitchRow(
                         title = stringResource(R.string.audio_safe_playback_notifications_title),
-                        description = stringResource(R.string.audio_safe_playback_notifications_desc),
+                        icon = Icons.Rounded.NotificationsActive,
                         checked = settings.safePlaybackNotificationsEnabled,
-                        onCheckedChange = { viewModel.toggleSafeNotifications(it) }
+                        onCheckedChange = viewModel::toggleSafeNotifications,
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            AgeGroup(age = settings.userAge, onAgeChange = viewModel::setUserAge)
+        }
+    }
+}
 
-            // Guía de Edad
-            Text(
-                text = stringResource(R.string.audio_safe_playback_age_guide),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, bottom = 8.dp)
-            )
-            
-            SettingsItemCard {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.audio_safe_playback_age_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    
-                    Spacer(modifier = Modifier.height(16.dp))
-                    
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        AgeOption(
-                            icon = Icons.Rounded.ChildCare,
-                            label = stringResource(R.string.audio_safe_playback_age_kids),
-                            selected = settings.userAge < 12,
-                            onClick = { viewModel.setUserAge(10) }
-                        )
-                        AgeOption(
-                            icon = Icons.Rounded.Face,
-                            label = stringResource(R.string.audio_safe_playback_age_teens),
-                            selected = settings.userAge in 12..17,
-                            onClick = { viewModel.setUserAge(15) }
-                        )
-                        AgeOption(
-                            icon = Icons.Rounded.Person,
-                            label = stringResource(R.string.audio_safe_playback_age_adults),
-                            selected = settings.userAge >= 18,
-                            onClick = { viewModel.setUserAge(25) }
-                        )
-                    }
-                }
+/** Nivel aproximado a partir del volumen del sistema: 40 dB de base más hasta 50 dB de rango. */
+@Composable
+private fun rememberEstimatedDb(): State<Float> {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    fun read(): Float {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return 40f + audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) * 50f / max
+    }
+    return produceState(initialValue = read(), audioManager, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                value = read()
+                delay(VOLUME_POLL_MS)
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Recomendación de Salud Dinámica
-            HealthRecommendationCard(age = settings.userAge)
-            
-            Spacer(modifier = Modifier.height(32.dp))
         }
     }
 }
 
 @Composable
-private fun ExposureStatsCard(
-    progress: Float,
-    remainingMinutes: Int
+private fun ExposureCard(
+    exposureMinutes: Int,
+    limitMinutes: Int,
+    estimatedDb: Float,
+    warnLoudness: Boolean,
 ) {
-    val animatedProgress by animateFloatAsState(
-        targetValue = progress,
-        animationSpec = tween(durationMillis = 1000),
-        label = "progress"
-    )
-    
-    val primaryColor = MaterialTheme.colorScheme.primary
+    val colors = MaterialTheme.colorScheme
+    val fraction = (exposureMinutes.toFloat() / limitMinutes).coerceIn(0f, 1f)
+    val remaining = (limitMinutes - exposureMinutes).coerceAtLeast(0)
+    val tooLoud = warnLoudness && estimatedDb > LOUD_DB
 
-    Surface(
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+    SettingsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Text(
-                text = stringResource(R.string.audio_safe_playback_exposure_stats),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            
-            Spacer(modifier = Modifier.height(24.dp))
-            
-            Box(contentAlignment = Alignment.Center) {
-                Canvas(modifier = Modifier.size(160.dp)) {
-                    drawArc(
-                        color = Color.LightGray.copy(alpha = 0.2f),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = if (progress > 0.9f) Color.Red else primaryColor,
-                        startAngle = -90f,
-                        sweepAngle = 360f * animatedProgress,
-                        useCenter = false,
-                        style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-                
+            MochiProgressRing(
+                progress = fraction,
+                size = 116.dp,
+                strokeWidth = 10.dp,
+                color = if (fraction > 0.9f) colors.error else colors.primary,
+                trackColor = colors.surfaceContainerHighest,
+            ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "$remainingMinutes",
-                        style = MaterialTheme.typography.displayMedium,
-                        fontWeight = FontWeight.Black,
-                        color = if (progress > 0.9f) Color.Red else MaterialTheme.colorScheme.onSurface
+                        text = "$remaining",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
                     )
                     Text(
-                        text = stringResource(R.string.audio_safe_playback_minutes),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = stringResource(R.string.safe_playback_min_left),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
                     )
                 }
             }
-            
-            Spacer(modifier = Modifier.height(16.dp))
-            
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.safe_playback_today),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.safe_playback_today_progress, exposureMinutes, limitMinutes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        MochiLinearGauge(
+            value = estimatedDb,
+            range = 40f..90f,
+            label = stringResource(R.string.safe_playback_estimated_level),
+            valueSuffix = " dB",
+            color = if (tooLoud) colors.error else colors.primary,
+            trackColor = colors.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        AnimatedVisibility(visible = tooLoud) {
             Text(
-                text = stringResource(R.string.audio_safe_playback_exposure_remaining),
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = stringResource(R.string.audio_safe_playback_db_alert),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.error,
             )
         }
     }
 }
 
 @Composable
-private fun WeeklyHistoryCard(weeklyStats: Map<Int, Int>, limit: Int) {
-    val days = listOf(
+private fun WeeklyExposureCard(weeklyMinutes: Map<Int, Int>, limitMinutes: Int) {
+    val colors = MaterialTheme.colorScheme
+    val dayLabels = listOf(
         stringResource(R.string.audio_safe_playback_day_sun),
         stringResource(R.string.audio_safe_playback_day_mon),
         stringResource(R.string.audio_safe_playback_day_tue),
@@ -329,279 +238,143 @@ private fun WeeklyHistoryCard(weeklyStats: Map<Int, Int>, limit: Int) {
         stringResource(R.string.audio_safe_playback_day_fri),
         stringResource(R.string.audio_safe_playback_day_sat)
     )
-
-    Surface(
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.audio_safe_playback_weekly_history),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Icon(Icons.Rounded.History, null, tint = MaterialTheme.colorScheme.primary)
-            }
-            
-            Spacer(modifier = Modifier.height(24.dp))
-            
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                // Generar barras para los 7 días (Calendar.SUNDAY = 1 a Calendar.SATURDAY = 7)
-                for (i in 1..7) {
-                    val minutes = weeklyStats[i] ?: 0
-                    val barHeightProgress = (minutes.toFloat() / limit).coerceIn(0.05f, 1.2f)
-                    
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .width(12.dp)
-                                .height(80.dp * barHeightProgress)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (minutes >= limit) Color.Red else MaterialTheme.colorScheme.primary
-                                )
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = days[i - 1],
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
+    // Las claves son Calendar.SUNDAY (1) a Calendar.SATURDAY (7); se empieza según la región.
+    val week = remember { Calendar.getInstance().firstDayOfWeek.let { first -> List(7) { (first - 1 + it) % 7 + 1 } } }
+    val today = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+    val average = week.sumOf { weeklyMinutes[it] ?: 0 } / week.size
+    val hasData = week.any { (weeklyMinutes[it] ?: 0) > 0 }
+    val points = remember(weeklyMinutes, limitMinutes, dayLabels, today, colors) {
+        week.map { day ->
+            val minutes = weeklyMinutes[day] ?: 0
+            MochiChartPoint(
+                label = dayLabels[day - 1],
+                value = minutes.toFloat(),
+                color = when {
+                    minutes >= limitMinutes -> colors.error
+                    day == today -> colors.primary
+                    else -> colors.primary.copy(alpha = 0.38f)
+                },
+            )
+        }.toImmutableList()
     }
-}
 
-@Composable
-private fun RestingCard(endTime: Long, onCancel: () -> Unit) {
-    val remainingMins = ((endTime - System.currentTimeMillis()) / 60000).coerceAtLeast(0)
-    
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = Color.Red.copy(alpha = 0.1f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color.Red.copy(alpha = 0.3f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Timer, null, tint = Color.Red)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.audio_safe_playback_resting_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Red
-                    )
-                    Text(
-                        text = stringResource(R.string.audio_safe_playback_resting_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.audio_safe_playback_resting_remaining, remainingMins),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                MochiButton(
-                    onClick = onCancel,
-                    style = MochiButtonStyle.Text,
-                    colors = MochiButtonDefaults.colors(MochiButtonStyle.Text).copy(
-                        content = Color.Red,
-                    ),
-                ) {
-                    Text(stringResource(R.string.button_cancel))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HighDbAlertCard() {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    SettingsCard {
         Row(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.error)
             Text(
-                text = stringResource(R.string.audio_safe_playback_db_alert),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                lineHeight = 16.sp
+                text = stringResource(R.string.audio_safe_playback_weekly_history),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            if (hasData) {
+                Text(
+                    text = stringResource(R.string.safe_playback_daily_average, average),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        if (hasData) {
+            val unit = stringResource(R.string.timer_unit_minutes)
+            MochiBarChart(
+                points = points,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(148.dp),
+                color = colors.primary,
+                yTickCount = 3,
+                valueFormatter = { "${it.roundToInt()} $unit" },
+                axisValueFormatter = { "${it.roundToInt()}" },
+            )
+        } else {
+            Text(
+                text = stringResource(R.string.safe_playback_no_history),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
             )
         }
     }
 }
 
 @Composable
-private fun AgeOption(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick)
-            .padding(8.dp)
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.size(56.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
+private fun AgeGroup(age: Int, onAgeChange: (Int) -> Unit) {
+    val recommendation = when {
+        age < 12 -> stringResource(R.string.audio_safe_playback_recommendation_kids)
+        age < 18 -> stringResource(R.string.audio_safe_playback_recommendation_teens)
+        else -> stringResource(R.string.audio_safe_playback_recommendation_adults)
+    }
+    SettingsCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+            text = stringResource(R.string.audio_safe_playback_age_guide),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        MochiSegmentedControl(
+            items = persistentListOf(
+                stringResource(R.string.safe_playback_age_kids_short),
+                stringResource(R.string.safe_playback_age_teens_short),
+                stringResource(R.string.safe_playback_age_adults_short),
+            ),
+            selectedIndex = when {
+                age < 12 -> 0
+                age < 18 -> 1
+                else -> 2
+            },
+            onSelect = { onAgeChange(RepresentativeAges[it]) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = recommendation.replace("%%", "%"),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
 @Composable
-private fun HealthRecommendationCard(age: Int) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Info,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Column {
-                Text(
-                    text = stringResource(R.string.audio_safe_playback_recommendation_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = when {
-                        age < 12 -> stringResource(R.string.audio_safe_playback_recommendation_kids)
-                        age < 18 -> stringResource(R.string.audio_safe_playback_recommendation_teens)
-                        else -> stringResource(R.string.audio_safe_playback_recommendation_adults)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+private fun RestingNotice(endTime: Long, onCancel: () -> Unit) {
+    val remainingMinutes by produceState(initialValue = minutesUntil(endTime), endTime) {
+        while (true) {
+            value = minutesUntil(endTime)
+            delay(5_000L)
         }
     }
-}
-
-@Composable
-private fun SettingsItemCard(content: @Composable () -> Unit) {
-    Surface(
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-        content = content
-    )
-}
-
-@Composable
-private fun M3SwitchItem(
-    icon: ImageVector,
-    title: String,
-    description: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    drawDivider: Boolean = false
-) {
-    Column {
+    SettingsCard(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onCheckedChange(!checked) }
-                .mochiPressDeform(scale = 0.98f)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .mochiBounce(checked),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            
+            SettingsRowIcon(Icons.Rounded.Timer, tint = MaterialTheme.colorScheme.error)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    text = stringResource(R.string.audio_safe_playback_resting_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = description,
+                    text = stringResource(R.string.audio_safe_playback_resting_remaining, remainingMinutes),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 16.sp
                 )
             }
-
-            MochiSwitch(
-                checked = checked,
-                onCheckedChange = onCheckedChange
-            )
-        }
-        if (drawDivider) {
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
+            MochiButton(onClick = onCancel, style = MochiButtonStyle.Tonal, minHeight = 40.dp) {
+                Text(stringResource(R.string.button_cancel), color = MochiContentColor.current)
+            }
         }
     }
 }
+
+private const val VOLUME_POLL_MS = 1_000L
+private const val LOUD_DB = 85f
+
+/** Edad que se guarda para cada tramo: menos de 12, de 12 a 17 y adulto. */
+private val RepresentativeAges = listOf(10, 15, 25)
+
+private fun minutesUntil(endTime: Long): Long =
+    ((endTime - System.currentTimeMillis() + 59_999L) / 60_000L).coerceAtLeast(0L)

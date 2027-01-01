@@ -52,7 +52,6 @@ import kotlinx.collections.immutable.persistentListOf
 
 import com.soundly.ui.theme.SoundlyTheme
 import com.soundly.ui.theme.rememberArtworkShape
-import ir.mahozad.multiplatform.wavyslider.WaveDirection
 import com.soundly.ui.componentes.SoundlyWavySlider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -461,7 +460,7 @@ private fun ClassicPlayerSkeleton(
             val previewState = remember(lyric) { previewLyricPlayerState(lyric) }
             CurrentLyricStrip(
                 state = previewState,
-                playheadMs = previewState.positionMs,
+                position = { previewState.positionMs },
                 isPlaying = false,
                 trackKey = previewState.currentSongId,
                 onClick = {},
@@ -501,7 +500,7 @@ private fun ClassicPlayerSkeleton(
                     thumbColor = onColor,
                     showThumb = showThumb,
                     isWave = progressBarType == ProgressBarType.WAVE,
-                    waveHeight = 7.dp,
+                    waveHeight = { 7.dp },
                     waveLength = 32.dp,
                     waveThickness = (thickness * 0.85f).dp,
                     trackThickness = (thickness * 0.85f).dp

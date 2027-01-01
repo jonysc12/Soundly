@@ -78,6 +78,7 @@ class SpotifyImporter @Inject constructor(
      */
     suspend fun fetchPlaylistTracks(playlistId: String): SpotifyPlaylistPayload =
         withContext(Dispatchers.IO) {
+            require(PLAYLIST_ID.matches(playlistId)) { "Invalid Spotify playlist ID" }
             val url = "https://open.spotify.com/embed/playlist/$playlistId"
             val request = Request.Builder()
                 .url(url)

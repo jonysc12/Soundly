@@ -72,7 +72,6 @@ data class HomeUiState(
      */
     val recentsAfterCloudIndex: Int = -1,
     val userProfile: com.soundly.cloud.YouTubeProfile? = null,
-    val downloadProgress: ImmutableMap<String, Int> = persistentMapOf(),
     val sectionsOrder: ImmutableList<HomeSectionType> = persistentListOf(),
     val hiddenSections: ImmutableSet<HomeSectionType> = persistentSetOf(),
     val sectionStyles: ImmutableMap<HomeSectionType, HomeSectionStyle> = persistentMapOf(),
@@ -272,6 +271,7 @@ class HomeViewModel @Inject constructor(
     private val recentTopPickIds = ArrayDeque<String>()
     private val recentTopPickArtistKeys = ArrayDeque<String>()
     private val topPicksArtistDetailCache = ConcurrentHashMap<String, com.soundly.cloud.ArtistDetailUiState>()
+    @Volatile private var cachedTopPicksKey: String? = null
     @Volatile private var cachedSubscribedArtists: List<com.soundly.cloud.Artist> = emptyList()
     @Volatile private var cachedSubscribedIdentity: String? = null
 
@@ -473,6 +473,7 @@ class HomeViewModel @Inject constructor(
                             topPicksArtistDetailCache.clear()
                             cachedSubscribedArtists = emptyList()
                             cachedSubscribedIdentity = null
+                            cachedTopPicksKey = null
                             _topPicks.value = persistentListOf()
                         }
                         if (paramsChanged || cookiesChanged || contentChanged || isFirstCloudLoad || refreshTrigger.forceRefresh) {
@@ -492,15 +493,22 @@ class HomeViewModel @Inject constructor(
                         }
                         if (homeParams.isEmpty() && !refreshTrigger.forceRefresh) {
                             val identityKey = cookies?.hashCode()?.toString() ?: "guest"
-                            val cacheFile = java.io.File(appContext.filesDir, "top_picks_cache.json")
-                            val cachedPicks = withContext(Dispatchers.IO) {
-                                TopPicksEngine.readCache(cacheFile, identityKey, TopPicksEngine.currentHourSlot())
-                            }
-                            if (cachedPicks != null) {
-                                _topPicks.value = cachedPicks.toImmutableList()
+                            val slot = TopPicksEngine.currentHourSlot()
+                            val memoryKey = "$identityKey|$slot"
+                            if (cachedTopPicksKey == memoryKey && _topPicks.value.isNotEmpty()) {
                                 _isTopPicksLoading.value = false
-                            } else if (_topPicks.value.isEmpty()) {
-                                _isTopPicksLoading.value = true
+                            } else {
+                                val cacheFile = java.io.File(appContext.filesDir, "top_picks_cache.json")
+                                val cachedPicks = withContext(Dispatchers.IO) {
+                                    TopPicksEngine.readCache(cacheFile, identityKey, slot)
+                                }
+                                if (cachedPicks != null) {
+                                    cachedTopPicksKey = memoryKey
+                                    _topPicks.value = cachedPicks.toImmutableList()
+                                    _isTopPicksLoading.value = false
+                                } else if (_topPicks.value.isEmpty()) {
+                                    _isTopPicksLoading.value = true
+                                }
                             }
                         }
                         _isCloudLoading.value = _cloudSections.value.isEmpty()
@@ -1088,7 +1096,9 @@ class HomeViewModel @Inject constructor(
         if (_isCloudLoading.value) {
             _isCloudLoading.value = false
         }
-        maybeLoadTasteShelves()
+        if (homeFeedFinished) {
+            maybeLoadTasteShelves()
+        }
     }
 
     /**
@@ -1108,7 +1118,7 @@ class HomeViewModel @Inject constructor(
         tasteGeneration = generation
         tasteJob?.cancel()
         tasteJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(50)
+            delay(250)
             if (generation != homeLoadGeneration) return@launch
             try {
                 val currentSections = _cloudSections.value
@@ -1258,7 +1268,6 @@ class HomeViewModel @Inject constructor(
                     loadMorePending = false
                     val token = cloudRepository.homeContinuation.value ?: break
                     _isLoadingMore.value = true
-                    _uiState.update { it.copy(isInfiniteLoading = true) }
                     val page = cloudRepository.fetchNextHomePage(
                         token,
                         _homeParams.value.takeIf { it.isNotEmpty() }
@@ -1275,7 +1284,6 @@ class HomeViewModel @Inject constructor(
                 android.util.Log.w("HomeViewModel", "Home continuation: ${e.message}")
             } finally {
                 _isLoadingMore.value = false
-                _uiState.update { it.copy(isInfiniteLoading = false) }
                 loadMoreMutex.unlock()
             }
         }
@@ -1410,11 +1418,17 @@ class HomeViewModel @Inject constructor(
     private suspend fun loadTopPicks(identity: String, isSignedIn: Boolean, rebuild: Boolean): Job? {
         val cacheFile = java.io.File(appContext.filesDir, "top_picks_cache.json")
         val slot = TopPicksEngine.currentHourSlot()
+        val memoryKey = "$identity|$slot"
         if (!rebuild) {
+            if (cachedTopPicksKey == memoryKey && _topPicks.value.isNotEmpty()) {
+                _isTopPicksLoading.value = false
+                return null
+            }
             val cached = withContext(Dispatchers.IO) {
                 TopPicksEngine.readCache(cacheFile, identity, slot)
             }
             if (cached != null) {
+                cachedTopPicksKey = memoryKey
                 _topPicks.value = cached.toImmutableList()
                 _isTopPicksLoading.value = false
                 return null
@@ -1494,6 +1508,7 @@ class HomeViewModel @Inject constructor(
                         val excess = topPicksArtistDetailCache.size - MAX_TOP_PICKS_ARTIST_CACHE
                         topPicksArtistDetailCache.keys.take(excess).forEach { topPicksArtistDetailCache.remove(it) }
                     }
+                    cachedTopPicksKey = memoryKey
                     _topPicks.value = built.toImmutableList()
                     TopPicksEngine.writeCache(cacheFile, identity, slot, built)
                 }
@@ -1556,16 +1571,22 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Descargas en curso, para no lanzar dos veces la misma. Fuera de [HomeUiState]: nadie pinta el porcentaje
+     * en el Home, y publicarlo recomponía la página entera en cada tanto por ciento.
+     */
+    private val downloadsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     fun downloadCloudSong(context: android.content.Context, song: com.soundly.cloud.Song) {
-        if (_uiState.value.downloadProgress.containsKey(song.id)) return
-        
+        if (!downloadsInFlight.add(song.id)) return
+
         viewModelScope.launch {
-            _uiState.update { it.copy(downloadProgress = (it.downloadProgress + (song.id to -1)).toImmutableMap()) }
-            cloudRepository.downloadSong(context, song) { p ->
-                _uiState.update { it.copy(downloadProgress = (it.downloadProgress + (song.id to p)).toImmutableMap()) }
+            try {
+                cloudRepository.downloadSong(context, song) { }
+                delay(2000)
+            } finally {
+                downloadsInFlight.remove(song.id)
             }
-            delay(2000)
-            _uiState.update { it.copy(downloadProgress = (it.downloadProgress - song.id).toImmutableMap()) }
         }
     }
 
@@ -1580,9 +1601,19 @@ class HomeViewModel @Inject constructor(
         cloudRepository.likedVideoIdsFlow.map { it.size }.distinctUntilChanged(),
         cloudRepository.playlistMembershipFlow.map { membership ->
             // A remote playlist can omit the count in its Home metadata.
-            membership.values.asSequence()
-                .flatMap { ids -> ids.map { it.removePrefix("VL") }.distinct().asSequence() }
-                .groupingBy { it }.eachCount()
+            val counts = HashMap<String, Int>()
+            val seenPerSong = HashSet<String>()
+            for (ids in membership.values) {
+                if (ids.isEmpty()) continue
+                seenPerSong.clear()
+                for (rawId in ids) {
+                    val clean = rawId.removePrefix("VL")
+                    if (seenPerSong.add(clean)) {
+                        counts[clean] = (counts[clean] ?: 0) + 1
+                    }
+                }
+            }
+            counts
         }.distinctUntilChanged(),
     ) { playlists, likedCount, indexedCounts ->
         playlists.mapNotNull { playlist ->
@@ -1677,8 +1708,8 @@ class HomeViewModel @Inject constructor(
         const val MAX_RECENT_TOP_PICK_IDS = 24
         const val MAX_RECENT_TOP_PICK_ARTISTS = 14
         const val MAX_TOP_PICKS_ARTIST_CACHE = 40
-        const val CLOUD_SECTION_BATCH_WINDOW_MS = 28L
-        const val TASTE_SECTION_BATCH_WINDOW_MS = 40L
+        const val CLOUD_SECTION_BATCH_WINDOW_MS = 90L
+        const val TASTE_SECTION_BATCH_WINDOW_MS = 120L
         val NON_MUSIC_KEYWORDS = listOf("video", "vídeo", "podcast", "episodio", "episode", "noticias", "trailer")
     }
 }

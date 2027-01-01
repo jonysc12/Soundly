@@ -1,20 +1,17 @@
 plugins {
     alias(libs.plugins.android.test)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.baselineprofile)
 }
 
 android {
     namespace = "com.soundly.baselineprofile"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlin {
-        jvmToolchain(17)
     }
 
     defaultConfig {
@@ -26,6 +23,10 @@ android {
 
     targetProjectPath = ":app"
 
+}
+
+kotlin {
+    jvmToolchain(17)
 }
 
 // This is the configuration block for the Baseline Profile plugin.

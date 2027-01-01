@@ -52,7 +52,9 @@ import coil.compose.SubcomposeAsyncImage
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.soundly.BuildConfig
 import com.soundly.R
+import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -342,7 +344,7 @@ fun AboutMochiSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = closeDesc,
+                                contentDescription = null,
                                 tint = MochiTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -370,7 +372,7 @@ fun AboutMochiSheet(
                             role = stringResource(R.string.about_dev_role_lead),
                             accentColor = MaterialTheme.colorScheme.primary,
                             onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dev1Url)))
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dev1Url))) }
                             }
                         )
 
@@ -385,7 +387,7 @@ fun AboutMochiSheet(
                             role = stringResource(R.string.about_dev_role_ui),
                             accentColor = MaterialTheme.colorScheme.tertiary,
                             onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dev2Url)))
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dev2Url))) }
                             }
                         )
                     }
@@ -409,9 +411,11 @@ fun AboutMochiSheet(
                             badgeText = stringResource(R.string.about_community_join),
                             iconTint = MaterialTheme.colorScheme.primary,
                             onClick = {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/soundly_app"))
-                                )
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/soundly_app"))
+                                    )
+                                }
                             }
                         )
 
@@ -427,12 +431,14 @@ fun AboutMochiSheet(
                             badgeText = "GitHub",
                             iconTint = MaterialTheme.colorScheme.secondary,
                             onClick = {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://github.com/Archive-732/Soundly")
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://github.com/jonysc12/Soundly")
+                                        )
                                     )
-                                )
+                                }
                             }
                         )
                     }
@@ -457,8 +463,9 @@ fun AboutMochiSheet(
                         tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
                         modifier = Modifier.size(13.dp)
                     )
+                    val year = remember { Calendar.getInstance().get(Calendar.YEAR).toString() }
                     Text(
-                        text = stringResource(R.string.about_footer_copyright),
+                        text = stringResource(R.string.about_footer_copyright, year),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                     )
@@ -470,11 +477,6 @@ fun AboutMochiSheet(
 
 @Composable
 private fun AboutHeroBanner() {
-    val logo = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        R.drawable.black_soundly_logo
-    } else {
-        R.drawable.mono_soundly_logo
-    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -482,7 +484,7 @@ private fun AboutHeroBanner() {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Image(
-            painter = painterResource(id = logo),
+            painter = painterResource(id = R.drawable.logo_soundly),
             contentDescription = stringResource(R.string.cd_soundly_logo),
             modifier = Modifier.size(84.dp),
             contentScale = ContentScale.Fit
@@ -508,7 +510,7 @@ private fun AboutHeroBanner() {
                 color = MaterialTheme.colorScheme.primaryContainer
             ) {
                 Text(
-                    text = "v2.0",
+                    text = "v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold
                     ),

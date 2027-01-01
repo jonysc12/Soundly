@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellati
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -44,7 +45,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.soundly.R
@@ -80,9 +83,10 @@ internal fun VinylVideoDeck(
     tint: Color,
     presented: Boolean,
     preview: Boolean,
-    progress: Float,
+    progress: () -> Float,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    knownSize: IntSize = IntSize.Zero,
     collapseT: () -> Float = { 0f },
     collapsedCenterX: Dp = 53.dp,
     collapsedCenterY: Dp = 31.dp,
@@ -96,10 +100,14 @@ internal fun VinylVideoDeck(
     var frameVisible by remember(song?.id) { mutableStateOf(false) }
 
     // Interactive tape scrub state (replaces modern progress bar with tactile VCR FF/REW)
-    var dragFraction by remember(state.currentSongId) { mutableStateOf<Float?>(null) }
+    val tapeDrag = remember(state.currentSongId) { mutableStateOf<Float?>(null) }
+    var dragFraction by tapeDrag
     var scrubDirection by remember(state.currentSongId) { mutableIntStateOf(1) } // 1 = FF, -1 = REW
-    val displayProgress = (dragFraction ?: progress).coerceIn(0f, 1f)
-    val latestProgress by rememberUpdatedState(displayProgress)
+    val playedFraction by rememberUpdatedState(progress)
+    // Solo la leen el bucle de los carretes y los dibujos de la cinta y del dial.
+    val displayProgress: () -> Float = remember(tapeDrag) {
+        { (tapeDrag.value ?: playedFraction()).coerceIn(0f, 1f) }
+    }
     val latestOnSeek by rememberUpdatedState(onSeek)
     val duration = state.durationMs
 
@@ -107,7 +115,8 @@ internal fun VinylVideoDeck(
     val leftReelAngle = remember { mutableFloatStateOf(18f) }
     val rightReelAngle = remember { mutableFloatStateOf(74f) }
     var reelVelocity by remember { mutableFloatStateOf(0f) }
-    val running = state.isPlaying && presented && !preview && !lyricsOpen && dragFraction == null
+    val scrubbing by remember(tapeDrag) { derivedStateOf { tapeDrag.value != null } }
+    val running = state.isPlaying && presented && !preview && !lyricsOpen && !scrubbing
 
     LaunchedEffect(running) {
         if (!running && reelVelocity < 0.2f) {
@@ -123,7 +132,7 @@ internal fun VinylVideoDeck(
             val tau = if (running) VHS_SPIN_UP_TAU_SEC else VHS_COAST_DOWN_TAU_SEC
             reelVelocity += (target - reelVelocity) * (1f - exp(-dt / tau))
 
-            val p = latestProgress
+            val p = displayProgress()
             val leftRadiusFactor = 1.0f - p * 0.22f
             val rightRadiusFactor = 0.78f + p * 0.22f
             leftReelAngle.floatValue = (leftReelAngle.floatValue - (reelVelocity / leftRadiusFactor) * dt) % 360f
@@ -145,9 +154,9 @@ internal fun VinylVideoDeck(
             osdBright = false
         }
     }
-    val osdAlpha by animateFloatAsState(
+    val osdAlpha = animateFloatAsState(
         targetValue = when {
-            dragFraction != null -> 0.96f
+            scrubbing -> 0.96f
             !state.isPlaying -> 0.84f
             !frameVisible -> 0.86f
             osdBright -> 0.78f
@@ -177,7 +186,8 @@ internal fun VinylVideoDeck(
     val videoDeckCd = stringResource(R.string.cd_vinyl_video_deck)
     val tapeScrubCd = stringResource(R.string.cd_vhs_tape_scrub)
 
-    BoxWithConstraints(
+    KnownSizeBox(
+        expected = knownSize,
         modifier = modifier.semantics { contentDescription = videoDeckCd },
     ) {
         val baseHeight = stageHeightOverride ?: maxHeight
@@ -324,7 +334,7 @@ internal fun VinylVideoDeck(
                         leftAngleProvider = { leftReelAngle.floatValue },
                         rightAngleProvider = { rightReelAngle.floatValue },
                         progress = displayProgress,
-                        scrubbing = dragFraction != null,
+                        scrubbing = scrubbing,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -337,7 +347,7 @@ internal fun VinylVideoDeck(
                                         change.consume()
                                     } ?: return@awaitEachGesture
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    var current = latestProgress
+                                    var current = displayProgress()
                                     dragFraction = current
                                     try {
                                         val released = horizontalDrag(startDrag.id) { change ->
@@ -375,7 +385,7 @@ internal fun VinylVideoDeck(
                                         change.consume()
                                     } ?: return@awaitEachGesture
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    var current = latestProgress
+                                    var current = displayProgress()
                                     dragFraction = current
                                     try {
                                         val released = horizontalDrag(startDrag.id) { change ->
@@ -459,7 +469,7 @@ internal fun VinylVideoDeck(
                     MusicVideoLayer(
                         song = song,
                         lyrics = state.lyrics,
-                        positionMs = state.positionMs,
+                        position = rememberPlayhead(state),
                         isPlaying = state.isPlaying,
                         play = true,
                         showLyrics = false,
@@ -569,18 +579,6 @@ internal fun VinylVideoDeck(
 
                 // Retro VCR On-Screen Display (fades cleanly away as CRT shrinks into the mini lyrics header)
                 val osdPhosphor = Color(0xFF9EF7B4)
-                val activeDrag = dragFraction
-                val osdText = when {
-                    activeDrag != null && duration > 0L -> {
-                        val targetMs = (activeDrag * duration.toDouble()).toLong().coerceIn(0L, duration)
-                        val prefix = if (scrubDirection >= 0) "▶▶ FF" else "◀◀ REW"
-                        "$prefix  ${modernFormatTime(targetMs)}"
-                    }
-                    !preview && (song == null || available == false) -> "AV-1 · VHS"
-                    !preview && presented && !frameVisible -> "CH 03 · TUNING"
-                    !state.isPlaying -> "❚❚ PAUSE"
-                    else -> "▶ PLAY · SP"
-                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -592,36 +590,48 @@ internal fun VinylVideoDeck(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = osdText,
-                        color = (if (activeDrag != null) osdPhosphor else Color.White).copy(alpha = osdAlpha),
+                    val osdStyle = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        letterSpacing = 0.9.sp,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.85f),
-                                offset = Offset(0f, 1f),
-                                blurRadius = 3f,
-                            ),
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.85f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 3f,
                         ),
                     )
-                    if (activeDrag == null && frameVisible) {
-                        Text(
-                            text = "HI-FI",
-                            color = Color.White.copy(alpha = osdAlpha * 0.78f),
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 9.sp,
-                            letterSpacing = 1.sp,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.85f),
-                                    offset = Offset(0f, 1f),
-                                    blurRadius = 3f,
-                                ),
+                    // Al rebobinar, el texto cambia con cada movimiento del dedo: que cambie solo él.
+                    IsolatedScope {
+                        val activeDrag = tapeDrag.value
+                        val osdText = when {
+                            activeDrag != null && duration > 0L -> {
+                                val targetMs = (activeDrag * duration.toDouble()).toLong().coerceIn(0L, duration)
+                                val prefix = if (scrubDirection >= 0) "▶▶ FF" else "◀◀ REW"
+                                "$prefix  ${modernFormatTime(targetMs)}"
+                            }
+                            !preview && (song == null || available == false) -> "AV-1 · VHS"
+                            !preview && presented && !frameVisible -> "CH 03 · TUNING"
+                            !state.isPlaying -> "❚❚ PAUSE"
+                            else -> "▶ PLAY · SP"
+                        }
+                        val osdColor = if (activeDrag != null) osdPhosphor else Color.White
+                        BasicText(
+                            text = osdText,
+                            style = osdStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.9.sp,
                             ),
+                            color = { osdColor.copy(alpha = osdAlpha.value) },
+                        )
+                    }
+                    if (!scrubbing && frameVisible) {
+                        BasicText(
+                            text = "HI-FI",
+                            style = osdStyle.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.sp,
+                            ),
+                            color = { Color.White.copy(alpha = osdAlpha.value * 0.78f) },
                         )
                     }
                 }
@@ -676,16 +686,16 @@ private fun VcrStatusAndVents(
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
             label = "vcrLedPulse",
-        ).value
+        )
     } else {
-        1f
+        null
     }
     val ledColor = when {
         isTuning -> Color(0xFFF5C35E)
         isPlaying -> Color(0xFF5CE89A)
         else -> Color(0xFFD64E5B)
     }
-    val ledStrength = if (isTuning) tuningAlpha else if (isPlaying) 1f else 0.72f
+    val steadyStrength = if (isPlaying) 1f else 0.72f
 
     Column(
         modifier = modifier.padding(vertical = 3.dp),
@@ -697,6 +707,7 @@ private fun VcrStatusAndVents(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Canvas(Modifier.size(9.dp)) {
+                val ledStrength = tuningAlpha?.value ?: steadyStrength
                 val c = Offset(size.width / 2f, size.height / 2f)
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -754,7 +765,7 @@ private fun VcrStatusAndVents(
 private fun VhsCassetteWindow(
     leftAngleProvider: () -> Float,
     rightAngleProvider: () -> Float,
-    progress: Float,
+    progress: () -> Float,
     scrubbing: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -767,155 +778,157 @@ private fun VhsCassetteWindow(
             .background(Color(0xFF09090C))
             .border(1.dp, rimColor, windowShape),
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val cy = h * 0.48f
-            val leftCx = w * 0.28f
-            val rightCx = w * 0.72f
+        // Los carretes giran en cada fotograma: todo lo que no depende de su ángulo se calcula aparte y se guarda.
+        // La cinta que lleva cada uno cambia con la canción, dos veces por segundo.
+        Spacer(
+            Modifier.fillMaxSize().drawWithCache {
+                val w = size.width
+                val h = size.height
+                val cy = h * 0.48f
+                val leftCx = w * 0.28f
+                val rightCx = w * 0.72f
+                val played = progress()
 
-            drawRect(
-                Brush.verticalGradient(
+                val bay = Brush.verticalGradient(
                     0f to Color(0xFF101014),
                     0.5f to Color(0xFF0A0A0D),
                     1f to Color(0xFF070709),
-                ),
-            )
-
-            val maxPackR = minOf(h * 0.43f, w * 0.21f)
-            val hubOuterR = maxPackR * 0.54f
-            val minPackR = hubOuterR + (maxPackR - hubOuterR) * 0.16f
-            val leftPackR = minPackR + (maxPackR - minPackR) * (1f - progress)
-            val rightPackR = minPackR + (maxPackR - minPackR) * progress
-
-            val guideY = h * 0.84f
-            val leftGuide = Offset(w * 0.13f, guideY)
-            val rightGuide = Offset(w * 0.87f, guideY)
-            val tapeStroke = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-            val tapeColor = Color(0xFF34323A)
-            drawLine(tapeColor, Offset(leftCx - leftPackR * 0.82f, cy + leftPackR * 0.48f), leftGuide, tapeStroke.width)
-            drawLine(tapeColor, leftGuide, rightGuide, tapeStroke.width)
-            drawLine(tapeColor, rightGuide, Offset(rightCx + rightPackR * 0.82f, cy + rightPackR * 0.48f), tapeStroke.width)
-
-            val rollerR = 2.4.dp.toPx()
-            drawCircle(Color(0xFF8C8A92), rollerR, leftGuide)
-            drawCircle(Color(0xFF8C8A92), rollerR, rightGuide)
-
-            drawVhsReel(
-                center = Offset(leftCx, cy),
-                packRadius = leftPackR,
-                hubRadius = hubOuterR,
-                angleDeg = leftAngleProvider(),
-            )
-            drawVhsReel(
-                center = Offset(rightCx, cy),
-                packRadius = rightPackR,
-                hubRadius = hubOuterR,
-                angleDeg = rightAngleProvider(),
-            )
-
-            val railStart = w * 0.15f
-            val railEnd = w * 0.85f
-            val railY = h - 4.5.dp.toPx()
-            for (t in 0..8) {
-                val tx = railStart + (railEnd - railStart) * (t / 8f)
-                val tickH = if (t % 4 == 0) 3.2.dp.toPx() else 1.8.dp.toPx()
-                drawLine(
-                    color = Color.White.copy(alpha = 0.14f),
-                    start = Offset(tx, railY - tickH),
-                    end = Offset(tx, railY),
-                    strokeWidth = 0.8.dp.toPx(),
                 )
-            }
-            val needleX = railStart + (railEnd - railStart) * progress
-            drawLine(
-                color = if (scrubbing) Color(0xFF9EF7B4) else Color.White.copy(alpha = 0.72f),
-                start = Offset(needleX, railY - 4.5.dp.toPx()),
-                end = Offset(needleX, railY + 0.5.dp.toPx()),
-                strokeWidth = 1.6.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
 
-            drawRect(
-                Brush.linearGradient(
+                val maxPackR = minOf(h * 0.43f, w * 0.21f)
+                val hubOuterR = maxPackR * 0.54f
+                val minPackR = hubOuterR + (maxPackR - hubOuterR) * 0.16f
+                val leftPackR = minPackR + (maxPackR - minPackR) * (1f - played)
+                val rightPackR = minPackR + (maxPackR - minPackR) * played
+
+                val guideY = h * 0.84f
+                val leftGuide = Offset(w * 0.13f, guideY)
+                val rightGuide = Offset(w * 0.87f, guideY)
+                val tapeWidth = 1.6.dp.toPx()
+                val tapeColor = Color(0xFF34323A)
+                val rollerR = 2.4.dp.toPx()
+
+                val leftReel = VhsReelDrawing(this, Offset(leftCx, cy), leftPackR, hubOuterR)
+                val rightReel = VhsReelDrawing(this, Offset(rightCx, cy), rightPackR, hubOuterR)
+
+                val railStart = w * 0.15f
+                val railEnd = w * 0.85f
+                val railY = h - 4.5.dp.toPx()
+                val needleX = railStart + (railEnd - railStart) * played
+                val needleColor = if (scrubbing) Color(0xFF9EF7B4) else Color.White.copy(alpha = 0.72f)
+                val glare = Brush.linearGradient(
                     0.0f to Color.White.copy(alpha = 0.09f),
                     0.35f to Color.White.copy(alpha = 0.02f),
                     0.55f to Color.Transparent,
                     start = Offset(0f, 0f),
                     end = Offset(w * 0.55f, h),
-                ),
-            )
-        }
+                )
+
+                onDrawBehind {
+                    drawRect(bay)
+                    drawLine(tapeColor, Offset(leftCx - leftPackR * 0.82f, cy + leftPackR * 0.48f), leftGuide, tapeWidth)
+                    drawLine(tapeColor, leftGuide, rightGuide, tapeWidth)
+                    drawLine(tapeColor, rightGuide, Offset(rightCx + rightPackR * 0.82f, cy + rightPackR * 0.48f), tapeWidth)
+                    drawCircle(Color(0xFF8C8A92), rollerR, leftGuide)
+                    drawCircle(Color(0xFF8C8A92), rollerR, rightGuide)
+
+                    with(leftReel) { draw(leftAngleProvider()) }
+                    with(rightReel) { draw(rightAngleProvider()) }
+
+                    for (t in 0..8) {
+                        val tx = railStart + (railEnd - railStart) * (t / 8f)
+                        val tickH = if (t % 4 == 0) 3.2.dp.toPx() else 1.8.dp.toPx()
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.14f),
+                            start = Offset(tx, railY - tickH),
+                            end = Offset(tx, railY),
+                            strokeWidth = 0.8.dp.toPx(),
+                        )
+                    }
+                    drawLine(
+                        color = needleColor,
+                        start = Offset(needleX, railY - 4.5.dp.toPx()),
+                        end = Offset(needleX, railY + 0.5.dp.toPx()),
+                        strokeWidth = 1.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    drawRect(glare)
+                }
+            },
+        )
     }
 }
 
-private fun DrawScope.drawVhsReel(
-    center: Offset,
-    packRadius: Float,
-    hubRadius: Float,
-    angleDeg: Float,
+/** Un carrete con sus pinceles y posiciones ya calculados. */
+private class VhsReelDrawing(
+    density: Density,
+    private val center: Offset,
+    private val packRadius: Float,
+    private val hubRadius: Float,
 ) {
-    drawCircle(
-        brush = Brush.radialGradient(
-            0.0f to Color(0xFF1F1D24),
-            0.78f to Color(0xFF141318),
-            1.0f to Color(0xFF28262E),
-            center = center,
-            radius = packRadius,
-        ),
-        radius = packRadius,
+    private val pack = Brush.radialGradient(
+        0.0f to Color(0xFF1F1D24),
+        0.78f to Color(0xFF141318),
+        1.0f to Color(0xFF28262E),
         center = center,
-    )
-    val layerCount = 3
-    for (i in 1..layerCount) {
-        val frac = hubRadius + (packRadius - hubRadius) * (i / (layerCount + 0.5f))
-        drawCircle(
-            color = Color.White.copy(alpha = 0.07f),
-            radius = frac,
-            center = center,
-            style = Stroke(0.7.dp.toPx()),
-        )
-    }
-    drawCircle(
-        color = Color.White.copy(alpha = 0.14f),
         radius = packRadius,
-        center = center,
-        style = Stroke(0.8.dp.toPx()),
     )
+    private val layerStroke = Stroke(with(density) { 0.7.dp.toPx() })
+    private val rimStroke = Stroke(with(density) { 0.8.dp.toPx() })
+    private val toothWidth = (hubRadius * 0.24f).coerceAtLeast(with(density) { 1.8.dp.toPx() })
+    private val toothStarts = List(TEETH) { tooth(it, hubRadius * 0.44f) }
+    private val toothEnds = List(TEETH) { tooth(it, hubRadius * 0.80f) }
 
-    rotate(degrees = angleDeg, pivot = center) {
-        drawCircle(Color(0xFFD5D4D8), hubRadius, center)
-        drawCircle(Color(0xFF1A191E), hubRadius * 0.74f, center)
-        val teeth = 6
-        val toothInner = hubRadius * 0.44f
-        val toothOuter = hubRadius * 0.80f
-        for (i in 0 until teeth) {
-            val rad = (i * 360.0 / teeth) * PI / 180.0
-            val p1 = center + Offset(cos(rad).toFloat() * toothInner, sin(rad).toFloat() * toothInner)
-            val p2 = center + Offset(cos(rad).toFloat() * toothOuter, sin(rad).toFloat() * toothOuter)
-            drawLine(
-                color = if (i == 0) Color.White else Color(0xFFC5C3CA),
-                start = p1,
-                end = p2,
-                strokeWidth = (hubRadius * 0.24f).coerceAtLeast(1.8.dp.toPx()),
-                cap = StrokeCap.Butt,
+    private fun tooth(index: Int, radius: Float): Offset {
+        val rad = (index * 360.0 / TEETH) * PI / 180.0
+        return center + Offset(cos(rad).toFloat() * radius, sin(rad).toFloat() * radius)
+    }
+
+    fun DrawScope.draw(angleDeg: Float) {
+        drawCircle(brush = pack, radius = packRadius, center = center)
+        for (i in 1..LAYERS) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.07f),
+                radius = hubRadius + (packRadius - hubRadius) * (i / (LAYERS + 0.5f)),
+                center = center,
+                style = layerStroke,
             )
         }
-        drawCircle(Color(0xFF0A0A0D), hubRadius * 0.42f, center)
-        drawCircle(Color(0xFF47454C), hubRadius * 0.22f, center)
+        drawCircle(Color.White.copy(alpha = 0.14f), packRadius, center, style = rimStroke)
+
+        rotate(degrees = angleDeg, pivot = center) {
+            drawCircle(Color(0xFFD5D4D8), hubRadius, center)
+            drawCircle(Color(0xFF1A191E), hubRadius * 0.74f, center)
+            for (i in 0 until TEETH) {
+                drawLine(
+                    color = if (i == 0) Color.White else Color(0xFFC5C3CA),
+                    start = toothStarts[i],
+                    end = toothEnds[i],
+                    strokeWidth = toothWidth,
+                    cap = StrokeCap.Butt,
+                )
+            }
+            drawCircle(Color(0xFF0A0A0D), hubRadius * 0.42f, center)
+            drawCircle(Color(0xFF47454C), hubRadius * 0.22f, center)
+        }
+    }
+
+    private companion object {
+        const val TEETH = 6
+        const val LAYERS = 3
     }
 }
 
 @Composable
 private fun VcrRotaryDial(
-    progress: Float,
+    progress: () -> Float,
     modifier: Modifier = Modifier,
 ) {
-    val dialAngle = -135f + progress * 270f
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val c = Offset(size.width / 2f, size.height / 2f)
             val r = size.minDimension / 2f * 0.90f
+            val dialAngle = -135f + progress() * 270f
 
             drawCircle(Color.Black.copy(alpha = 0.55f), r * 1.06f, c + Offset(0f, 1.5.dp.toPx()))
             drawCircle(Color(0xFF28272D), r, c)

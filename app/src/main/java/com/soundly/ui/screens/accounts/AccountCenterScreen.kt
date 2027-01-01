@@ -27,8 +27,16 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soundly.data.model.Song
+import com.soundly.home.ui.DetailDestination
+import com.soundly.home.ui.HomeDetailMochiHost
+import com.soundly.home.ui.rememberHomeDetailNavigator
+import com.soundly.ui.navigation.DetailContainerTarget
+import com.soundly.ui.navigation.consumePendingContainerTransformKey
 
-/** Account navigation shares Home's player, queue and detail header. */
+private fun DetailDestination.accountRoute(): AccountCenterRoute.Detail? =
+    (this as? DetailDestination.Account)?.let { decodeAccountRoute(it.route) as? AccountCenterRoute.Detail }
+
+/** Account navigation shares Home's player and queue, and the detail bar of the tabs. */
 @Composable
 fun AccountCenterScreen(
     initialRoute: AccountCenterRoute,
@@ -45,7 +53,8 @@ fun AccountCenterScreen(
         AccountCenterNavigation(listOf(initialRoute))
     }
     val stateHolder = rememberSaveableStateHolder()
-    val route = navigation.current
+    val details = rememberHomeDetailNavigator("account")
+    val route = details.lastOrNull()?.accountRoute() ?: navigation.current
     val target = route.profileTarget ?: resolveActiveProfileTarget(uiState)
     LaunchedEffect(target) { viewModel.inspectProfile(target) }
     LaunchedEffect(route) { onRouteChanged(route) }
@@ -56,7 +65,7 @@ fun AccountCenterScreen(
     }
 
     val goBack: () -> Unit = { if (!navigation.back()) onClose() }
-    BackHandler(enabled = backEnabled, onBack = goBack)
+    BackHandler(enabled = backEnabled && details.isEmpty(), onBack = goBack)
     val playSong: (Song, List<Song>) -> Unit = { song, queue ->
         viewModel.useProfile(target) { (onPlaySong ?: viewModel::playSong)(song, queue) }
     }
@@ -68,76 +77,91 @@ fun AccountCenterScreen(
     }
     val openDetail: (AccountDetailDestination) -> Unit = { destination ->
         // Detail actions (likes, playlists and downloads) operate on the active library.
-        viewModel.useProfile(target) { navigation.open(AccountCenterRoute.Detail(target, destination)) }
+        val transitionKey = consumePendingContainerTransformKey()
+        val detail = encodeAccountRoute(AccountCenterRoute.Detail(target, destination))
+        viewModel.useProfile(target) { details.open(DetailDestination.Account(detail, transitionKey)) }
     }
 
     CompositionLocalProvider(LocalMediaActionPreparation provides { action -> viewModel.useProfile(target, action) }) {
     Box(Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = navigation.stack.toList(),
-            contentKey = { encodeAccountRoute(it.last()) },
-            transitionSpec = {
-                val forward = targetState.size > initialState.size
-                (slideInHorizontally(tween(260)) { if (forward) it else -it / 4 } + fadeIn())
-                    .togetherWith(slideOutHorizontally(tween(260)) { if (forward) -it / 4 else it } + fadeOut())
-            },
-            label = "AccountCenterNavigation",
-        ) { stack ->
-            val shown = stack.last()
-            stateHolder.SaveableStateProvider(encodeAccountRoute(shown)) {
-                val shownTarget = shown.profileTarget ?: resolveActiveProfileTarget(uiState)
-                val scoped = uiState.forProfile(shownTarget)
-                when (shown) {
-                    AccountCenterRoute.Manager -> AccountsManagerScreen(
-                        uiState = uiState,
-                        onBack = goBack,
-                        onOpenProfile = { navigation.open(AccountCenterRoute.Profile(it)) },
-                        onActivateAccount = { activate(AccountProfileTarget.YouTubeAccount(it)) },
-                        onActivateGuest = { activate(AccountProfileTarget.Guest) },
-                        onActivateOffline = { activate(AccountProfileTarget.Offline) },
-                        onRemoveAccount = viewModel::removeYouTubeAccount,
-                        onSignOutAllAccounts = viewModel::signOutAllYouTubeAccounts,
-                    )
-                    is AccountCenterRoute.Profile -> UserProfileScreen(
-                        target = shown.target,
-                        uiState = scoped,
-                        onBack = goBack,
-                        onActivateAccount = { activate(AccountProfileTarget.YouTubeAccount(it)) },
-                        onActivateGuest = { activate(AccountProfileTarget.Guest) },
-                        onActivateOffline = { activate(AccountProfileTarget.Offline) },
-                        onRemoveAccount = viewModel::removeYouTubeAccount,
-                        onClearGuestData = viewModel::clearGuestPersonalData,
-                        onChangeProfile = navigation::showManager,
-                        onPlayCollection = playCollection,
-                        onOpenContent = { navigation.open(AccountCenterRoute.Content(shown.target, it)) },
-                    )
-                    is AccountCenterRoute.Content -> ProfileContentScreen(
-                        target = shown.target,
-                        kind = shown.kind,
-                        uiState = scoped,
-                        onBack = goBack,
-                        onPlaySong = playSong,
-                        onOpenPlaylist = { openDetail(AccountDetailDestination.Playlist(it)) },
-                        onRefreshPlaylists = { viewModel.refreshPlaylists(shown.target) },
-                        onOpenArtist = { artist -> openDetail(AccountDetailDestination.Artist(
-                            cloudId = artist.id,
-                            name = artist.name,
-                            thumbnailUrl = artist.thumbnailUrl,
-                            url = "https://music.youtube.com/channel/" + artist.id,
-                        )) },
-                    )
-                    is AccountCenterRoute.Detail -> AccountContentDetailScreen(
-                        target = shown.target,
-                        destination = shown.destination,
-                        uiState = scoped,
-                        onBack = goBack,
-                        onOpenDetail = openDetail,
-                        onPlaySong = playSong,
-                        onPlayCollection = playCollection,
-                        onViewQueue = onViewQueue,
-                        songsForPlaylist = viewModel::songsForPlaylist,
-                    )
+        HomeDetailMochiHost(
+            navigator = details,
+            avatar = null,
+            backEnabled = backEnabled && details.isNotEmpty(),
+            modifier = Modifier.fillMaxSize(),
+            root = {
+                AnimatedContent(
+                    targetState = navigation.stack.toList(),
+                    contentKey = { encodeAccountRoute(it.last()) },
+                    transitionSpec = {
+                        val forward = targetState.size > initialState.size
+                        (slideInHorizontally(tween(260)) { if (forward) it else -it / 4 } + fadeIn())
+                            .togetherWith(slideOutHorizontally(tween(260)) { if (forward) -it / 4 else it } + fadeOut())
+                    },
+                    label = "AccountCenterNavigation",
+                ) { stack ->
+                    val shown = stack.last()
+                    stateHolder.SaveableStateProvider(encodeAccountRoute(shown)) {
+                        val shownTarget = shown.profileTarget ?: resolveActiveProfileTarget(uiState)
+                        val scoped = uiState.forProfile(shownTarget)
+                        when (shown) {
+                            AccountCenterRoute.Manager -> AccountsManagerScreen(
+                                uiState = uiState,
+                                onBack = goBack,
+                                onOpenProfile = { navigation.open(AccountCenterRoute.Profile(it)) },
+                                onActivateAccount = { activate(AccountProfileTarget.YouTubeAccount(it)) },
+                                onActivateGuest = { activate(AccountProfileTarget.Guest) },
+                                onActivateOffline = { activate(AccountProfileTarget.Offline) },
+                                onRemoveAccount = viewModel::removeYouTubeAccount,
+                                onSignOutAllAccounts = viewModel::signOutAllYouTubeAccounts,
+                            )
+                            is AccountCenterRoute.Profile -> UserProfileScreen(
+                                target = shown.target,
+                                uiState = scoped,
+                                onBack = goBack,
+                                onActivateAccount = { activate(AccountProfileTarget.YouTubeAccount(it)) },
+                                onActivateGuest = { activate(AccountProfileTarget.Guest) },
+                                onActivateOffline = { activate(AccountProfileTarget.Offline) },
+                                onRemoveAccount = viewModel::removeYouTubeAccount,
+                                onClearGuestData = viewModel::clearGuestPersonalData,
+                                onChangeProfile = navigation::showManager,
+                                onPlayCollection = playCollection,
+                                onOpenContent = { navigation.open(AccountCenterRoute.Content(shown.target, it)) },
+                            )
+                            is AccountCenterRoute.Content -> ProfileContentScreen(
+                                target = shown.target,
+                                kind = shown.kind,
+                                uiState = scoped,
+                                onBack = goBack,
+                                onPlaySong = playSong,
+                                onOpenPlaylist = { openDetail(AccountDetailDestination.Playlist(it)) },
+                                onRefreshPlaylists = { viewModel.refreshPlaylists(shown.target) },
+                                onOpenArtist = { artist -> openDetail(AccountDetailDestination.Artist(
+                                    cloudId = artist.id,
+                                    name = artist.name,
+                                    thumbnailUrl = artist.thumbnailUrl,
+                                    url = "https://music.youtube.com/channel/" + artist.id,
+                                )) },
+                            )
+                            is AccountCenterRoute.Detail -> Unit // Lives in the Mochi host, above these screens.
+                        }
+                    }
                 }
+            },
+        ) { destination ->
+            val shown = destination.accountRoute() ?: return@HomeDetailMochiHost
+            DetailContainerTarget(key = destination.transitionKey) {
+                AccountContentDetailScreen(
+                    target = shown.target,
+                    destination = shown.destination,
+                    uiState = uiState.forProfile(shown.target),
+                    onBack = details::pop,
+                    onOpenDetail = openDetail,
+                    onPlaySong = playSong,
+                    onPlayCollection = playCollection,
+                    onViewQueue = onViewQueue,
+                    songsForPlaylist = viewModel::songsForPlaylist,
+                )
             }
         }
         SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter))

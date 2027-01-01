@@ -437,6 +437,7 @@ private fun VideoStageContent(
         val timed = parsed.count { it.endMs > it.startMs && it.startMs > 0L }
         if (timed >= 2) parsed else emptyList()
     }
+    val latestPosition by rememberUpdatedState(positionMs)
     val clock = rememberLyricClock(
         key = song?.id,
         positionMs = positionMs,
@@ -643,7 +644,7 @@ private fun VideoStageContent(
                     MusicVideoLayer(
                         song = song,
                         lyrics = lyrics,
-                        positionMs = positionMs,
+                        position = { latestPosition },
                         isPlaying = isPlaying,
                         play = true,
                         showLyrics = false,
@@ -1084,9 +1085,8 @@ private fun BoxScope.VideoSeekRow(
         val elapsedSec = (currentPosition.coerceAtLeast(0L)) / 1000L
         val totalSec = (durationMs.coerceAtLeast(0L)) / 1000L
         Row(modifier = Modifier.fillMaxWidth()) {
-            ui.feice.mochi.effect.content.MochiCounterText(
-                value = elapsedSec,
-                format = { makeTimeString(it * 1000L) },
+            PlaybackTimeText(
+                time = makeTimeString(elapsedSec * 1000L),
                 color = Color.White,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontSize = 14.sp,
@@ -1494,7 +1494,7 @@ private fun LyricPane(
                         LyricLineItem(
                             line = line,
                             subLine = subLine,
-                            positionMs = clock.longValue,
+                            position = { clock.longValue },
                             clock = clock,
                             distanceFromActive = distanceFromActive,
                             onColor = Color.White,

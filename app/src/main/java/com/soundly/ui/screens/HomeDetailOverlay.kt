@@ -14,11 +14,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.stringResource
@@ -53,10 +50,8 @@ import com.soundly.feature.search.SearchPage
 import com.soundly.feature.search.SearchViewModel
 import com.soundly.ui.componentes.LocalDetailHeaderHostActive
 import com.soundly.ui.navigation.DetailContainerTarget
-import com.soundly.ui.navigation.DetailSlideHost
 import com.soundly.ui.navigation.LocalBackStackCoordinator
 import com.soundly.ui.navigation.consumePendingContainerTransformKey
-import com.soundly.ui.navigation.containerOpenTransition
 import com.soundly.viewmodel.HomeScreenViewModel
 import kotlinx.coroutines.launch
 
@@ -71,6 +66,14 @@ internal sealed interface DetailDestination {
 
     data class Artist(
         val id: Long,
+        override val transitionKey: String? = null,
+        val name: String = "",
+    ) : DetailDestination
+
+    /** "Ver todo" de un artista: [artist] es el destino serializado de su página. */
+    data class ArtistCatalog(
+        val artist: String,
+        val title: String,
         override val transitionKey: String? = null,
     ) : DetailDestination
 
@@ -144,6 +147,12 @@ internal sealed interface DetailDestination {
         val isLocal: Boolean,
         override val transitionKey: String? = null,
     ) : DetailDestination
+
+    /** Detalle abierto desde Cuentas: [route] es su ruta serializada, que incluye el perfil. */
+    data class Account(
+        val route: String,
+        override val transitionKey: String? = null,
+    ) : DetailDestination
 }
 
 internal fun DetailDestination?.sameEntityAs(other: DetailDestination?): Boolean {
@@ -154,7 +163,11 @@ internal fun DetailDestination?.sameEntityAs(other: DetailDestination?): Boolean
         is DetailDestination.Playlist -> other is DetailDestination.Playlist && id == other.id
         is DetailDestination.Folder -> other is DetailDestination.Folder && path == other.path
         is DetailDestination.CloudAlbum -> other is DetailDestination.CloudAlbum && id == other.id
-        is DetailDestination.CloudArtist -> other is DetailDestination.CloudArtist && id == other.id
+        // Sin ID (abierto por su nombre) solo el nombre los distingue.
+        is DetailDestination.CloudArtist -> other is DetailDestination.CloudArtist && id == other.id &&
+            (id.isNotBlank() || name.equals(other.name, ignoreCase = true))
+        is DetailDestination.ArtistCatalog ->
+            other is DetailDestination.ArtistCatalog && artist == other.artist && title == other.title
         is DetailDestination.CloudPlaylist -> other is DetailDestination.CloudPlaylist && id == other.id
         is DetailDestination.Mood -> other is DetailDestination.Mood && id == other.id
         is DetailDestination.CloudHome -> other is DetailDestination.CloudHome
@@ -163,6 +176,7 @@ internal fun DetailDestination?.sameEntityAs(other: DetailDestination?): Boolean
         is DetailDestination.MoodsGenres -> other is DetailDestination.MoodsGenres
         is DetailDestination.Podcasts -> other is DetailDestination.Podcasts
         is DetailDestination.SearchCollection -> other is DetailDestination.SearchCollection && id == other.id
+        is DetailDestination.Account -> other is DetailDestination.Account && route == other.route
     }
 }
 
@@ -203,7 +217,7 @@ private fun cloudItemToDestination(
     )
 }
 
-private fun com.soundly.cloud.Song.toAppSong(): Song {
+internal fun com.soundly.cloud.Song.toAppSong(): Song {
     val watchUrl = videoUrl.ifBlank { "https://www.youtube.com/watch?v=$id" }
     return Song(
         id = id.hashCode().toLong(),
@@ -221,7 +235,8 @@ private fun com.soundly.cloud.Song.toAppSong(): Song {
 
 internal fun DetailDestination.toPersistedValue(): String = when (this) {
     is DetailDestination.Album -> "album:$id"
-    is DetailDestination.Artist -> "artist:$id"
+    is DetailDestination.Artist -> if (name.isBlank()) "artist:$id" else "artist:$id|${Uri.encode(name)}"
+    is DetailDestination.ArtistCatalog -> "artistcatalog:${Uri.encode(artist)}|${Uri.encode(title)}"
     is DetailDestination.Playlist -> "playlist:$id"
     is DetailDestination.Folder -> "folder:$path"
     is DetailDestination.CloudAlbum -> listOf(
@@ -260,6 +275,7 @@ internal fun DetailDestination.toPersistedValue(): String = when (this) {
         accentArgb.toString(),
         isLocal.toString(),
     ).joinToString("|")
+    is DetailDestination.Account -> "account:$route"
 }
 
 internal fun persistedValueToDetail(value: String): DetailDestination? {
@@ -272,9 +288,21 @@ internal fun persistedValueToDetail(value: String): DetailDestination? {
     if (parts.size != 2) return null
     return when (parts[0]) {
         "album" -> parts[1].toLongOrNull()?.let { DetailDestination.Album(it, transitionKey = null) }
-        "artist" -> parts[1].toLongOrNull()?.let { DetailDestination.Artist(it, transitionKey = null) }
+        "artist" -> {
+            val sub = parts[1].split("|")
+            sub[0].toLongOrNull()?.let { id ->
+                DetailDestination.Artist(id, transitionKey = null, name = sub.getOrNull(1)?.let(Uri::decode).orEmpty())
+            }
+        }
+        "artistcatalog" -> {
+            val sub = parts[1].split("|")
+            if (sub.size == 2) {
+                DetailDestination.ArtistCatalog(artist = Uri.decode(sub[0]), title = Uri.decode(sub[1]))
+            } else null
+        }
         "playlist" -> DetailDestination.Playlist(parts[1], transitionKey = null)
         "folder" -> DetailDestination.Folder(parts[1], transitionKey = null)
+        "account" -> DetailDestination.Account(parts[1], transitionKey = null)
         "cloudalbum" -> {
             val sub = parts[1].split("|")
             if (sub.size == 4) {
@@ -340,15 +368,6 @@ internal fun persistedValueToDetail(value: String): DetailDestination? {
     }
 }
 
-internal val detailStackSaver = listSaver<SnapshotStateList<DetailDestination>, String>(
-    save = { stack -> stack.map(DetailDestination::toPersistedValue) },
-    restore = { values ->
-        mutableStateListOf<DetailDestination>().apply {
-            values.mapNotNullTo(this, ::persistedValueToDetail)
-        }
-    }
-)
-
 /**
  * Contenido principal paginado de [HomeScreen] (Home, Librería, Biblioteca y Búsqueda).
  */
@@ -357,8 +376,9 @@ internal val detailStackSaver = listSaver<SnapshotStateList<DetailDestination>, 
 internal fun HomeMainContent(
     pagerState: PagerState,
     showHomePage: Boolean,
-    homeDetailStack: List<DetailDestination>,
-    searchDetailStack: List<DetailDestination>,
+    homeDetailNavigator: HomeDetailNavigator,
+    homeBarAvatar: HomeBarAvatar,
+    searchDetailNavigator: HomeDetailNavigator,
     isSearchExpanded: Boolean,
     homeListState: LazyListState,
     libraryViewModel: LibraryViewModel,
@@ -374,9 +394,7 @@ internal fun HomeMainContent(
     externalArtistRequest: Long?,
     onExternalRequestConsumed: () -> Unit,
     onOpenHomeDetail: (DetailDestination) -> Unit,
-    onPopHomeDetail: () -> Unit,
     onOpenSearchDetail: (DetailDestination) -> Unit,
-    onPopSearchDetail: () -> Unit,
     onShowQueue: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onPlayCollection: (List<Song>, Boolean) -> Unit,
@@ -385,6 +403,7 @@ internal fun HomeMainContent(
 ) {
     val scope = rememberCoroutineScope()
     val isOnlineMode = appMode == AppMode.ONLINE
+    val isPagerMoving = remember(pagerState) { { pagerState.isScrollInProgress } }
 
     Column(
         modifier = Modifier.fillMaxSize()
@@ -416,62 +435,71 @@ internal fun HomeMainContent(
             } else {
                 if (showHomePage) page else page + 1
             }
+            // La página se activa al terminar el deslizamiento: hacerlo a mitad (`currentPage`) recalculaba la que sale y
+            // la que entra en plena animación, y eran los fotogramas más largos del cambio de pestaña.
             val isActivePage by remember(pagerState, page) {
-                derivedStateOf { pagerState.currentPage == page }
+                derivedStateOf { pagerState.settledPage == page }
             }
 
             CompositionLocalProvider(LocalDetailHeaderHostActive provides isActivePage) {
-                when (pageIndex) {
-                    0 -> HomeDetailPage(
-                        detailStack = homeDetailStack,
-                        libraryViewModel = libraryViewModel,
-                        homeScreenViewModel = homeScreenViewModel,
-                        homeListState = homeListState,
-                        onOpenDetail = onOpenHomeDetail,
-                        onPopDetail = onPopHomeDetail,
-                        onShowQueue = onShowQueue,
-                        onPlaySong = onPlaySong,
-                        onPlayCollection = onPlayCollection,
-                        onSearchClick = onSearchClick
-                    )
-                    1 -> LibraryPage(
-                        viewModel = libraryViewModel,
-                        onAlbumDetailVisibilityChanged = onAlbumDetailVisibilityChanged,
-                        onArtistEdgeToEdgeChanged = onArtistEdgeToEdgeChanged,
-                        onCurrentArtistChanged = onCurrentLibraryArtistChanged,
-                        onViewQueue = onShowQueue,
-                        onPlaySong = onPlaySong,
-                        onPlayCollection = onPlayCollection,
-                        externalArtistRequest = externalArtistRequest,
-                        onExternalRequestConsumed = onExternalRequestConsumed,
-                        isHostPageVisible = isActivePage
-                    )
-                    2 -> BibliotecaPage(
-                        viewModel = bibliotecaViewModel,
-                        onDetailVisibilityChanged = onBibliotecaDetailVisibilityChanged,
-                        onArtistEdgeToEdgeChanged = onBibliotecaArtistEdgeToEdgeChanged,
-                        onCurrentArtistChanged = onCurrentBibliotecaArtistChanged,
-                        onViewQueue = onShowQueue,
-                        onPlaySong = onPlaySong,
-                        onPlayCollection = onPlayCollection,
-                        externalArtistRequest = externalArtistRequest,
-                        onExternalRequestConsumed = onExternalRequestConsumed,
-                        isHostPageVisible = isActivePage
-                    )
-                    3 -> SearchDetailPage(
-                        detailStack = searchDetailStack,
-                        libraryViewModel = libraryViewModel,
-                        searchViewModel = searchViewModel,
-                        homeScreenViewModel = homeScreenViewModel,
-                        onOpenDetail = onOpenSearchDetail,
-                        onPopDetail = onPopSearchDetail,
-                        onShowQueue = onShowQueue,
-                        onPlaySong = onPlaySong,
-                        onPlayCollection = onPlayCollection,
-                        onBackToBiblioteca = remember(scope, pagerState, showHomePage) {
-                            { scope.launch { pagerState.animateScrollToPage(if (showHomePage) 2 else 1) }; Unit }
+                PagerNeighbor(pagerState, page) {
+                    Box(Modifier.drawWhileOnScreen(pagerState, page)) {
+                        when (pageIndex) {
+                            0 -> HomeDetailPage(
+                                navigator = homeDetailNavigator,
+                                avatar = homeBarAvatar,
+                                libraryViewModel = libraryViewModel,
+                                homeScreenViewModel = homeScreenViewModel,
+                                homeListState = homeListState,
+                                onOpenDetail = onOpenHomeDetail,
+                                onShowQueue = onShowQueue,
+                                onPlaySong = onPlaySong,
+                                onPlayCollection = onPlayCollection,
+                                onSearchClick = onSearchClick
+                            )
+                            1 -> LibraryPage(
+                                viewModel = libraryViewModel,
+                                avatar = homeBarAvatar,
+                                onAlbumDetailVisibilityChanged = onAlbumDetailVisibilityChanged,
+                                onArtistEdgeToEdgeChanged = onArtistEdgeToEdgeChanged,
+                                onCurrentArtistChanged = onCurrentLibraryArtistChanged,
+                                onViewQueue = onShowQueue,
+                                onPlaySong = onPlaySong,
+                                onPlayCollection = onPlayCollection,
+                                externalArtistRequest = externalArtistRequest,
+                                onExternalRequestConsumed = onExternalRequestConsumed,
+                                isHostPageVisible = isActivePage,
+                                isHostPagerMoving = isPagerMoving,
+                            )
+                            2 -> BibliotecaPage(
+                                viewModel = bibliotecaViewModel,
+                                avatar = homeBarAvatar,
+                                onDetailVisibilityChanged = onBibliotecaDetailVisibilityChanged,
+                                onArtistEdgeToEdgeChanged = onBibliotecaArtistEdgeToEdgeChanged,
+                                onCurrentArtistChanged = onCurrentBibliotecaArtistChanged,
+                                onViewQueue = onShowQueue,
+                                onPlaySong = onPlaySong,
+                                onPlayCollection = onPlayCollection,
+                                externalArtistRequest = externalArtistRequest,
+                                onExternalRequestConsumed = onExternalRequestConsumed,
+                                isHostPageVisible = isActivePage
+                            )
+                            3 -> SearchDetailPage(
+                                navigator = searchDetailNavigator,
+                                avatar = homeBarAvatar,
+                                libraryViewModel = libraryViewModel,
+                                searchViewModel = searchViewModel,
+                                homeScreenViewModel = homeScreenViewModel,
+                                onOpenDetail = onOpenSearchDetail,
+                                onShowQueue = onShowQueue,
+                                onPlaySong = onPlaySong,
+                                onPlayCollection = onPlayCollection,
+                                onBackToBiblioteca = remember(scope, pagerState, showHomePage) {
+                                    { scope.launch { pagerState.animateScrollToPage(if (showHomePage) 2 else 1) }; Unit }
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -517,6 +545,7 @@ private fun DetailDestinationContent(
         ) {
             ArtistDetailScreen(
                 artistId = dest.id,
+                artistNameHint = dest.name,
                 onAlbumClick = {
                     onOpenDetail(DetailDestination.Album(it, transitionKey = consumePendingContainerTransformKey()))
                 },
@@ -541,9 +570,20 @@ private fun DetailDestinationContent(
         is DetailDestination.Playlist -> DetailContainerTarget(key = dest.transitionKey) {
             val userPlaylists by libraryViewModel.userPlaylists.collectAsStateWithLifecycle()
             val recapTitle = stringResource(R.string.recap_playlist_title)
-            val playlist = remember(userPlaylists, dest.id, recapTitle) {
+            val downloadsTitle = stringResource(R.string.downloads_playlist_title)
+            val playlist = remember(userPlaylists, dest.id, recapTitle, downloadsTitle) {
                 userPlaylists.find { it.id == dest.id }
-                    ?: if (dest.id == MusicRepository.TOP_MONTH_RECAP_ID) {
+                    ?: if (dest.id == com.soundly.data.repository.CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) {
+                        Playlist(
+                            id = com.soundly.data.repository.CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID,
+                            name = downloadsTitle,
+                            songCount = 0,
+                            isAutoGenerated = true,
+                            artworkUri = null,
+                            showOnHome = true,
+                            updatedAt = 0L
+                        )
+                    } else if (dest.id == MusicRepository.TOP_MONTH_RECAP_ID) {
                         Playlist(
                             id = MusicRepository.TOP_MONTH_RECAP_ID,
                             name = recapTitle,
@@ -584,7 +624,7 @@ private fun DetailDestinationContent(
                     ownerName = homeProfileState.username,
                     ownerImageUri = homeProfileState.imageUri,
                     albumArtProvider = libraryViewModel::getAlbumArtUri,
-                    isCloud = false,
+                    isCloud = dest.id == com.soundly.data.repository.CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID,
                     onAlbumClick = {
                         onOpenDetail(DetailDestination.Album(it, transitionKey = consumePendingContainerTransformKey()))
                     },
@@ -695,12 +735,14 @@ private fun DetailDestinationContent(
             )
         }
         is DetailDestination.CloudPlaylist -> DetailContainerTarget(key = dest.transitionKey) {
-            val cloudPlaylist = remember(dest.id, dest.title, dest.thumbnailUrl) {
+            val isDownloadsPlaylist = dest.id == com.soundly.data.repository.CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID
+            val downloadsTitle = stringResource(R.string.downloads_playlist_title)
+            val cloudPlaylist = remember(dest.id, dest.title, dest.thumbnailUrl, isDownloadsPlaylist, downloadsTitle) {
                 Playlist(
                     id = dest.id,
-                    name = dest.title,
+                    name = if (isDownloadsPlaylist) downloadsTitle else dest.title,
                     songCount = 0,
-                    isAutoGenerated = false,
+                    isAutoGenerated = isDownloadsPlaylist,
                     artworkUri = if (dest.thumbnailUrl.isNotEmpty()) Uri.parse(dest.thumbnailUrl) else null
                 )
             }
@@ -811,17 +853,21 @@ private fun DetailDestinationContent(
                 onPlayCollection = onPlayCollection,
             )
         }
+        // AccountCenterScreen dibuja los suyos.
+        is DetailDestination.Account -> Unit
+        // HomeDetailMochiHost lo dibuja con la página de su artista.
+        is DetailDestination.ArtistCatalog -> Unit
     }
 }
 
 @Composable
 private fun HomeDetailPage(
-    detailStack: List<DetailDestination>,
+    navigator: HomeDetailNavigator,
+    avatar: HomeBarAvatar,
     libraryViewModel: LibraryViewModel,
     homeScreenViewModel: HomeScreenViewModel,
     homeListState: LazyListState,
     onOpenDetail: (DetailDestination) -> Unit,
-    onPopDetail: () -> Unit,
     onShowQueue: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onPlayCollection: (List<Song>, Boolean) -> Unit,
@@ -876,25 +922,12 @@ private fun HomeDetailPage(
         { onOpenDetail(DetailDestination.Podcasts(transitionKey = consumePendingContainerTransformKey())) }
     }
 
-    DetailSlideHost(
-        stack = detailStack,
-        backEnabled = detailStack.isNotEmpty() && hostActive && !overlayActive,
-        onBack = onPopDetail,
+    HomeDetailMochiHost(
+        navigator = navigator,
+        avatar = avatar,
+        backEnabled = navigator.isNotEmpty() && hostActive && !overlayActive,
         modifier = Modifier.fillMaxSize().clipToBounds(),
-        transitionSpec = { containerOpenTransition() },
-    ) { dest ->
-        if (dest != null) {
-            DetailDestinationContent(
-                dest = dest,
-                libraryViewModel = libraryViewModel,
-                homeScreenViewModel = homeScreenViewModel,
-                onOpenDetail = onOpenDetail,
-                onPopDetail = onPopDetail,
-                onShowQueue = onShowQueue,
-                onPlaySong = onPlaySong,
-                onPlayCollection = onPlayCollection,
-            )
-        } else {
+        root = {
             HomePage(
                 listState = homeListState,
                 onAlbumClick = onAlbumClick,
@@ -911,18 +944,30 @@ private fun HomeDetailPage(
                 onViewQueue = onShowQueue,
                 onSearchClick = onSearchClick
             )
-        }
-    }
+        },
+        detail = { dest ->
+            DetailDestinationContent(
+                dest = dest,
+                libraryViewModel = libraryViewModel,
+                homeScreenViewModel = homeScreenViewModel,
+                onOpenDetail = onOpenDetail,
+                onPopDetail = navigator::pop,
+                onShowQueue = onShowQueue,
+                onPlaySong = onPlaySong,
+                onPlayCollection = onPlayCollection,
+            )
+        },
+    )
 }
 
 @Composable
 private fun SearchDetailPage(
-    detailStack: List<DetailDestination>,
+    navigator: HomeDetailNavigator,
+    avatar: HomeBarAvatar,
     libraryViewModel: LibraryViewModel,
     searchViewModel: SearchViewModel,
     homeScreenViewModel: HomeScreenViewModel,
     onOpenDetail: (DetailDestination) -> Unit,
-    onPopDetail: () -> Unit,
     onShowQueue: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onPlayCollection: (List<Song>, Boolean) -> Unit,
@@ -982,47 +1027,12 @@ private fun SearchDetailPage(
         { onOpenDetail(DetailDestination.MoodsGenres(transitionKey = consumePendingContainerTransformKey())) }
     }
 
-    DetailSlideHost(
-        stack = detailStack,
-        backEnabled = detailStack.isNotEmpty() && hostActive && !overlayActive,
-        onBack = onPopDetail,
+    HomeDetailMochiHost(
+        navigator = navigator,
+        avatar = avatar,
+        backEnabled = navigator.isNotEmpty() && hostActive && !overlayActive,
         modifier = Modifier.fillMaxSize().clipToBounds(),
-        transitionSpec = { containerOpenTransition() },
-    ) { dest ->
-        if (dest != null) {
-            if (dest is DetailDestination.SearchCollection) {
-                DetailContainerTarget(key = dest.transitionKey) {
-                    SearchCollectionDetailScreen(
-                        collectionId = dest.id,
-                        fallbackTitle = dest.title,
-                        fallbackSubtitle = dest.subtitle,
-                        fallbackCoverUrl = dest.thumbnailUrl,
-                        fallbackAccentArgb = dest.accentArgb,
-                        isLocalFallback = dest.isLocal,
-                        searchViewModel = searchViewModel,
-                        onAlbumClick = onAlbumClick,
-                        onArtistClick = onArtistClick,
-                        onCloudAlbumClick = onCloudAlbumClick,
-                        onCloudArtistClick = onCloudArtistClick,
-                        onBack = onPopDetail,
-                        onViewQueue = onShowQueue,
-                        onPlaySong = onPlaySong,
-                        onPlayCollection = onPlayCollection,
-                    )
-                }
-            } else {
-                DetailDestinationContent(
-                    dest = dest,
-                    libraryViewModel = libraryViewModel,
-                    homeScreenViewModel = homeScreenViewModel,
-                    onOpenDetail = onOpenDetail,
-                    onPopDetail = onPopDetail,
-                    onShowQueue = onShowQueue,
-                    onPlaySong = onPlaySong,
-                    onPlayCollection = onPlayCollection,
-                )
-            }
-        } else {
+        root = {
             SearchPage(
                 viewModel = searchViewModel,
                 onSongClick = onPlaySong,
@@ -1037,8 +1047,21 @@ private fun SearchDetailPage(
                 onMoodsGenresClick = onMoodsGenresClick,
                 onBackToBiblioteca = onBackToBiblioteca,
                 onViewQueue = onShowQueue,
-                isHostPageVisible = hostActive,
+                // Sigue compuesta bajo los detalles: su "atrás" borraría la búsqueda en vez de cerrarlos.
+                isHostPageVisible = hostActive && navigator.isEmpty(),
             )
-        }
-    }
+        },
+        detail = { dest ->
+            DetailDestinationContent(
+                dest = dest,
+                libraryViewModel = libraryViewModel,
+                homeScreenViewModel = homeScreenViewModel,
+                onOpenDetail = onOpenDetail,
+                onPopDetail = navigator::pop,
+                onShowQueue = onShowQueue,
+                onPlaySong = onPlaySong,
+                onPlayCollection = onPlayCollection,
+            )
+        },
+    )
 }

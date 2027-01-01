@@ -1,5 +1,6 @@
 package com.soundly.ui.screens.settings.pages
 
+import com.soundly.ui.componentes.SheetColumnsRow
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -1065,7 +1066,7 @@ fun AutoMixPage(
                     }
                 }
 
-                filteredStyles.forEach { style ->
+                SheetColumnsRow(items = filteredStyles, rowsPerColumn = 5, gutter = 0.dp, rowSpacing = 10.dp) { _, style ->
                     val isSelected = if (sheetPairOverrideMode) {
                         currentOverrideStyle == style
                     } else {

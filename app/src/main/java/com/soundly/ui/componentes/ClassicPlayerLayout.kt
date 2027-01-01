@@ -1,6 +1,7 @@
 @file:OptIn(ExperimentalSharedTransitionApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.soundly.ui.componentes
 
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -22,7 +23,6 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +57,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -81,12 +83,16 @@ import com.soundly.player.PlayerUiState
 import com.soundly.data.repository.ProgressBarType
 import com.soundly.data.repository.ArtworkShape
 import com.soundly.data.repository.AnimationSpeed
+import com.soundly.ui.componentes.ai.DirectorCaption
+import com.soundly.ui.componentes.ai.DirectorPresentation
+import com.soundly.ui.componentes.ai.LocalDirecting
+import com.soundly.ui.componentes.ai.LocalOpenSoundlyChat
 import com.soundly.ui.theme.rememberArtworkShape
-import ir.mahozad.multiplatform.wavyslider.WaveDirection
-import ir.mahozad.multiplatform.wavyslider.material.WavySlider
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun ClassicPlayerLayout(
@@ -124,7 +130,7 @@ fun ClassicPlayerLayout(
     marqueeTextEnabled: Boolean,
     carouselEnabled: Boolean,
     colorScheme: PlayerColorScheme,
-    animatedContainerColor: Color,
+    containerColor: () -> Color,
     animatedOnColor: Color,
     animatedSubColor: Color,
     animatedTertiaryColor: Color,
@@ -165,47 +171,37 @@ fun ClassicPlayerLayout(
 
     val durationMs = max(state.durationMs, 1L)
     
-    // Optimización: Progreso predictivo sincronizado con VSYNC (withFrameNanos)
+    // Optimización: Progreso predictivo entre lecturas del reproductor
     // Pausamos el ticker de alta frecuencia mientras el sheet de control está abierto para evitar contención GPU/CPU.
-    val interpolatedProgressState = produceState(
-        initialValue = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-        state.positionMs, state.durationMs, state.isPlaying, showDeviceSheet
-    ) {
-        if (!state.isPlaying || state.durationMs <= 0 || showDeviceSheet) {
-            value = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-            return@produceState
-        }
-        val startPos = state.positionMs
-        val durationFloat = state.durationMs.toFloat()
-        var startNanos = -1L
-        var lastEmitNanos = -1L
-        while (true) {
-            androidx.compose.runtime.withFrameNanos { frameNanos ->
-                if (startNanos < 0L) startNanos = frameNanos
-                // Throttle M3 Slider state updates to ~30Hz (the wavy track itself keeps animating
-                // at full display refresh rate inside WavyTrack) to cut 120Hz Slider recompositions.
-                if (lastEmitNanos < 0L || frameNanos - lastEmitNanos >= 32_000_000L) {
-                    lastEmitNanos = frameNanos
-                    val elapsedMs = (frameNanos - startNanos) / 1_000_000L
-                    value = ((startPos + elapsedMs).toFloat() / durationFloat).coerceIn(0f, 1f)
-                }
+    // La posición se lee dentro del efecto: avanzar no recompone nada aquí.
+    val playhead = rememberPlayhead(state)
+    val playerAwake = LocalPlayerAwake.current
+    val interpolatedProgress = remember {
+        mutableFloatStateOf(Snapshot.withoutReadObservation { playheadFraction(playhead(), state.durationMs) })
+    }
+    LaunchedEffect(playhead, state.durationMs, state.isPlaying, showDeviceSheet, playerAwake) {
+        val songMs = state.durationMs
+        val advances = state.isPlaying && songMs > 0 && !showDeviceSheet
+        snapshotFlow { playhead() }.collectLatest { positionMs ->
+            interpolatedProgress.floatValue = playheadFraction(positionMs, songMs)
+            if (!advances) return@collectLatest
+            awaitPlayerAwake(playerAwake)
+            val startMs = withFrameMillis { it }
+            // Misma rejilla que la onda de la barra: posición y onda avanzan en un solo fotograma.
+            while (playerAwake()) {
+                val elapsedMs = awaitAmbientFrame(AMBIENT_SMOOTH_FRAME_MS) - startMs
+                interpolatedProgress.floatValue = playheadFraction(positionMs + elapsedMs, songMs)
             }
         }
     }
 
-    var sliderPosition by remember { mutableFloatStateOf(interpolatedProgressState.value) }
+    var sliderPosition by remember { mutableFloatStateOf(0f) }
     var isUserSeeking by remember { mutableStateOf(false) }
     val latestSeek by rememberUpdatedState(onSeek)
 
-    LaunchedEffect(state.positionMs, isUserSeeking) {
-        if (!isUserSeeking) {
-            sliderPosition = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-        }
-    }
-
     val displayProgressProvider = remember {
         {
-            if (isUserSeeking) sliderPosition else interpolatedProgressState.value
+            if (isUserSeeking) sliderPosition else interpolatedProgress.floatValue
         }
     }
 
@@ -232,7 +228,8 @@ fun ClassicPlayerLayout(
 
     if (showSleepSheet) {
         SleepTimerSheet(
-            remainingMs = state.sleepRemainingMs,
+            endsAtMs = state.sleepTimerEndsAtMs,
+            durationMs = state.sleepTimerDurationMs,
             onSelect = onSleepTimerSelected,
             onCancelTimer = onSleepTimerCancel,
             onDismiss = { showSleepSheet = false }
@@ -257,6 +254,7 @@ fun ClassicPlayerLayout(
             onDeleteSong = { onHideSong(currentSong.id) },
             onOpenSleepTimer = { showSleepSheet = true },
             onViewQueue = { showQueueSheet = true },
+            onOpenSoundlyAi = LocalOpenSoundlyChat.current,
             onEditClick = { showEditSheet = true },
             showDeleteOption = false,
             origin = menuOrigin,
@@ -284,7 +282,7 @@ fun ClassicPlayerLayout(
     val lyricsViewModel = hiltViewModel<LyricsViewModel>()
     val playbackViewModel = hiltViewModel<com.soundly.player.PlaybackViewModel>()
 
-    if (showQueueSheet) {
+    if (showQueueSheet) IsolatedScope {
         PlayerQueueSheet(
             isOpen = showQueueSheet,
             onDismiss = { showQueueSheet = false },
@@ -306,8 +304,8 @@ fun ClassicPlayerLayout(
             artist = state.artist,
             artworkUri = state.artworkUri,
             durationMs = state.durationMs,
-            positionMs = state.positionMs,
-            containerColor = animatedContainerColor,
+            position = playhead,
+            containerColor = containerColor(),
             onColor = animatedOnColor,
             queueTiers = state.queueTiers,
             queueSourceTitle = state.queueSourceTitle,
@@ -318,8 +316,10 @@ fun ClassicPlayerLayout(
             onRemoveItems = playbackViewModel::removeQueueItems,
             onClearUserQueue = playbackViewModel::clearUserQueue,
             onQueueTrack = playbackViewModel::queueTrackFromTimeline,
+            onQueueTracks = playbackViewModel::queueTracksFromTimeline,
             onToggleAutoplay = playbackViewModel::toggleAutoplay,
             onUndoQueueChange = playbackViewModel::undoQueueChange,
+            onDismissUndo = playbackViewModel::dismissQueueUndo,
             userPlaylists = userPlaylists,
             onAddSongsToPlaylist = { playlistId, songs ->
                 songs.forEach { song -> onAddToPlaylist(playlistId, song.id) }
@@ -330,10 +330,10 @@ fun ClassicPlayerLayout(
     val musicVideoEnabled by lyricsViewModel.musicVideoEnabled.collectAsStateWithLifecycle()
     val videoAllowed by lyricsViewModel.playerVideoAllowed.collectAsStateWithLifecycle()
 
-    BoxWithConstraints(
+    PlayerViewportBox(
         modifier = modifier
             .fillMaxSize()
-            .background(animatedContainerColor)
+            .drawBehind { drawRect(containerColor()) }
     ) {
         val typography = MaterialTheme.typography
         val currentArtworkShape = rememberArtworkShape(artworkShape)
@@ -417,7 +417,7 @@ fun ClassicPlayerLayout(
                 }
             }
         }
-        val animatedWaveHeight by animateFloatAsState(
+        val animatedWaveHeight = animateFloatAsState(
             targetValue = waveHeightTarget,
             animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
             label = "waveHeight"
@@ -474,14 +474,20 @@ fun ClassicPlayerLayout(
                                     .clickable(onClick = onCollapse)
                             )
                             Column(
+                                modifier = Modifier.weight(1f),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(
-                                    text = stringResource(R.string.player_header_playing),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = animatedOnColor.copy(alpha = 0.7f),
-                                    letterSpacing = 2.sp
-                                )
+                                val directing = LocalDirecting.current
+                                if (directing != null) {
+                                    DirectorCaption(directing, MaterialTheme.typography.labelLarge, animatedOnColor.copy(alpha = 0.8f))
+                                } else {
+                                    Text(
+                                        text = stringResource(R.string.player_header_playing),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = animatedOnColor.copy(alpha = 0.7f),
+                                        letterSpacing = 2.sp
+                                    )
+                                }
                                 if (videoAllowed) {
                                     Spacer(modifier = Modifier.height(4.dp))
                                     PlayerModeSelectorCapsule(
@@ -505,7 +511,7 @@ fun ClassicPlayerLayout(
                             }
                         }
 
-                        val availableWidth = this@BoxWithConstraints.maxWidth - (designParams.horizontalPadding * 2)
+                        val availableWidth = this@PlayerViewportBox.maxWidth - (designParams.horizontalPadding * 2)
                         val idealArtworkWidth = availableWidth * designParams.artworkWidthFraction
                         val artworkSize = idealArtworkWidth.coerceAtMost(designParams.artworkMaxHeight)
                         val artworkSizePx = with(LocalDensity.current) { artworkSize.roundToPx() }
@@ -550,14 +556,14 @@ fun ClassicPlayerLayout(
                                             modifier = Modifier
                                                 .size(artworkSize)
                                                 .clip(designParams.artworkShape)
-                                                .background(animatedContainerColor.copy(alpha = 0.35f))
+                                                .drawBehind { drawRect(containerColor(), alpha = 0.35f) }
                                         )
 
                                         if (isCurrentSettledPage) {
                                             ArtworkMotion(
                                                 song = song,
                                                 lyrics = state.lyrics,
-                                                positionMs = state.positionMs,
+                                                position = playhead,
                                                 isPlaying = state.isPlaying,
                                                 modifier = Modifier
                                                     .size(artworkSize)
@@ -586,13 +592,13 @@ fun ClassicPlayerLayout(
                                         modifier = Modifier
                                             .size(artworkSize)
                                             .clip(designParams.artworkShape)
-                                            .background(animatedContainerColor.copy(alpha = 0.35f))
+                                            .drawBehind { drawRect(containerColor(), alpha = 0.35f) }
                                     )
 
                                     ArtworkMotion(
                                         song = currentSong,
                                         lyrics = state.lyrics,
-                                        positionMs = state.positionMs,
+                                        position = playhead,
                                         isPlaying = state.isPlaying,
                                         modifier = Modifier
                                             .size(artworkSize)
@@ -600,6 +606,7 @@ fun ClassicPlayerLayout(
                                     )
                                 }
                             }
+                            DirectorPresentation(Modifier.size(artworkSize).clip(designParams.artworkShape))
                         }
 
                         var showArtistDialog by remember { mutableStateOf(false) }
@@ -639,7 +646,7 @@ fun ClassicPlayerLayout(
                         if (showLyricsPreview && hasTimedLyricStrip(state)) {
                             CurrentLyricStrip(
                                 state = state,
-                                playheadMs = state.positionMs,
+                                position = playhead,
                                 isPlaying = state.isPlaying,
                                 trackKey = state.currentSongId,
                                 onClick = onOpenLyrics,
@@ -703,15 +710,16 @@ fun ClassicPlayerLayout(
                                     isUserSeeking = true
                                 },
                                 onValueChangeFinished = {
-                                    val seekTo = (sliderPosition * durationMs).toLong()
-                                    latestSeek(seekTo)
-                                    isUserSeeking = false
+                                    if (isUserSeeking) {
+                                        latestSeek((sliderPosition * durationMs).toLong())
+                                        isUserSeeking = false
+                                    }
                                 },
                                 sliderOffsetPx = sliderOffsetPx,
                                 onColor = animatedOnColor,
                                 subColor = animatedSubColor,
                                 showThumb = showThumb,
-                                waveHeight = animatedWaveHeight,
+                                waveHeight = { animatedWaveHeight.value.dp },
                                 progressBarThickness = progressBarThickness,
                                 durationMs = durationMs,
                                 timeStyle = designParams.timeStyle,
@@ -844,7 +852,7 @@ fun ClassicPlayerLayout(
 
                         LyricsContainer(
                             lyrics = state.lyrics,
-                            positionMs = state.positionMs,
+                            position = playhead,
                             onColor = animatedOnColor,
                             isPlaying = state.isPlaying,
                             durationMs = state.durationMs,
@@ -912,7 +920,7 @@ fun ClassicPlayerLayout(
             isPlaying = state.isPlaying,
             isFavorite = state.isCurrentSongFavorite,
             progress = displayProgressProvider,
-            containerColor = animatedContainerColor,
+            containerColor = containerColor,
             onColor = animatedOnColor,
             subColor = animatedTertiaryColor,
             onToggleFavorite = onToggleFavorite,
@@ -942,7 +950,7 @@ private fun FloatingPlayerHeader(
     isPlaying: Boolean,
     isFavorite: Boolean,
     progress: () -> Float,
-    containerColor: Color,
+    containerColor: () -> Color,
     onColor: Color,
     subColor: Color,
     onToggleFavorite: () -> Unit,
@@ -962,16 +970,15 @@ private fun FloatingPlayerHeader(
         val artistId = remember(state?.currentSongId, state?.queue) {
             state?.queue?.find { it.id == state.currentSongId }?.artistId
         }
-        val saturatedColor = remember(containerColor) {
-            val hsv = FloatArray(3)
-            android.graphics.Color.colorToHSV(containerColor.toArgb(), hsv)
-            hsv[1] = (hsv[1] * 1.4f).coerceIn(0f, 1f)
-            Color(android.graphics.Color.HSVToColor(hsv))
-        }
+        val hsv = remember { FloatArray(3) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(saturatedColor)
+                .drawBehind {
+                    android.graphics.Color.colorToHSV(containerColor().toArgb(), hsv)
+                    hsv[1] = (hsv[1] * 1.4f).coerceIn(0f, 1f)
+                    drawRect(Color(android.graphics.Color.HSVToColor(hsv)))
+                }
         ) {
             Row(
                 modifier = Modifier
@@ -1139,148 +1146,6 @@ private fun FloatingPlayerHeader(
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
-internal fun SleepTimerSheet(
-    onSelect: (Int) -> Unit,
-    onCancelTimer: () -> Unit,
-    onDismiss: () -> Unit,
-    remainingMs: Long? = null,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val presets = listOf(10, 20, 30, 45, 60, 90)
-    var showTimePicker by remember { mutableStateOf(false) }
-    val timePickerState = rememberTimePickerState(is24Hour = true)
-    val colors = MaterialTheme.colorScheme
-    val gradient = remember(colors.surfaceVariant, colors.surfaceTint) {
-        Brush.linearGradient(
-            0f to colors.surfaceVariant.copy(alpha = 0.9f),
-            1f to colors.surfaceTint.copy(alpha = 0.15f),
-            start = Offset.Zero,
-            end = Offset(800f, 1200f)
-        )
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.extraLarge)
-                    .background(gradient)
-                    .padding(16.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(R.string.menu_sleep_timer),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        stringResource(R.string.timer_description),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            val isActive = remainingMs != null && remainingMs > 0
-            AnimatedContent(
-                targetState = isActive,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "sleepTimerContent"
-            ) { active ->
-                if (active) {
-                    val remSec = (remainingMs ?: 0L) / 1000
-                    val hours = remSec / 3600
-                    val minutes = (remSec % 3600) / 60
-                    val seconds = (remSec % 60).toInt()
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = stringResource(R.string.timer_active_format, hours, minutes, seconds),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            Button(
-                                onClick = onCancelTimer,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                            ) {
-                                Text(stringResource(R.string.timer_cancel))
-                            }
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            presets.forEach { min ->
-                                ElevatedAssistChip(
-                                    onClick = { onSelect(min) },
-                                    label = { Text(stringResource(R.string.timer_min_label, min)) }
-                                )
-                            }
-                        }
-                        AnimatedVisibility(
-                            visible = true,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
-                        ) {
-                            Button(
-                                onClick = { showTimePicker = true },
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                            ) {
-                                Text(stringResource(R.string.timer_choose_time))
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(onClick = onDismiss) {
-                                Text(stringResource(R.string.button_close))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-
-    if (showTimePicker) {
-        AlertDialog(
-            onDismissRequest = { showTimePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    val totalMinutes = timePickerState.hour * 60 + timePickerState.minute
-                    if (totalMinutes > 0) onSelect(totalMinutes)
-                    showTimePicker = false
-                }) { Text(stringResource(R.string.timer_schedule)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) { Text(stringResource(R.string.button_cancel)) }
-            },
-            title = { Text(stringResource(R.string.timer_dialog_title)) },
-            text = { TimePicker(state = timePickerState) }
-        )
-    }
-}
-
-@Composable
 internal fun IsolatedProgressSection(
     progressProvider: () -> Float,
     progressBarType: ProgressBarType,
@@ -1290,7 +1155,7 @@ internal fun IsolatedProgressSection(
     onColor: Color,
     subColor: Color,
     showThumb: Boolean,
-    waveHeight: Float,
+    waveHeight: () -> Dp,
     progressBarThickness: Float,
     durationMs: Long,
     timeStyle: androidx.compose.ui.text.TextStyle,
@@ -1319,6 +1184,9 @@ internal fun IsolatedProgressSection(
     }
 }
 
+/** Pasos de la barra de progreso: más fino que medio píxel en un teléfono. */
+private const val SLIDER_RESOLUTION = 2_500f
+
 @Composable
 private fun IsolatedProgressSlider(
     progressProvider: () -> Float,
@@ -1328,11 +1196,15 @@ private fun IsolatedProgressSlider(
     sliderOffsetPx: Float,
     onColor: Color,
     showThumb: Boolean,
-    waveHeight: Float,
+    waveHeight: () -> Dp,
     progressBarThickness: Float,
     sliderInteraction: MutableInteractionSource
 ) {
-    val currentProgress = progressProvider()
+    // El avance llega 30 veces por segundo, pero en pantalla tarda en llenar un píxel: solo se recompone entonces.
+    val latestProgress by rememberUpdatedState(progressProvider)
+    val currentProgress by remember {
+        derivedStateOf { (latestProgress() * SLIDER_RESOLUTION).roundToInt() / SLIDER_RESOLUTION }
+    }
     when (progressBarType) {
         ProgressBarType.WAVE, ProgressBarType.PLANE -> {
             SoundlyWavySlider(
@@ -1349,7 +1221,7 @@ private fun IsolatedProgressSlider(
                 thumbColor = onColor,
                 showThumb = showThumb,
                 isWave = progressBarType == ProgressBarType.WAVE,
-                waveHeight = waveHeight.dp,
+                waveHeight = waveHeight,
                 waveLength = 32.dp,
                 waveThickness = progressBarThickness.dp,
                 trackThickness = progressBarThickness.dp
@@ -1392,9 +1264,8 @@ private fun IsolatedProgressTimesRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        ui.feice.mochi.effect.content.MochiCounterText(
-            value = elapsedSec,
-            format = { formatTime(it * 1000L) },
+        PlaybackTimeText(
+            time = formatTime(elapsedSec * 1000L),
             modifier = Modifier.padding(start = 4.dp),
             style = timeStyle,
             color = subColor

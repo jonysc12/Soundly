@@ -135,18 +135,27 @@ internal class PlaybackQueueController(
 
     fun needsCloudResolution(song: Song): Boolean = isUnresolvedCloud(song) || staleCloudAudioId(song) != null
 
-    fun toLocalSong(cloudSong: com.soundly.cloud.Song): Song = Song(
-        id = cloudSong.id.hashCode().toLong(),
-        title = cloudSong.title,
-        artist = cloudSong.artist,
-        artistId = 0L,
-        album = cloudSong.album.ifEmpty { "Cloud" },
-        albumId = 0L,
-        dateAdded = System.currentTimeMillis(),
-        duration = cloudSong.durationSeconds * 1000L,
-        path = cloudSong.videoUrl.ifEmpty { "https://www.youtube.com/watch?v=${cloudSong.id}" },
-        thumbnailUrl = cloudSong.thumbnailUrl,
-    )
+    fun toLocalSong(cloudSong: com.soundly.cloud.Song): Song {
+        val rawStream = cloudSong.streamUrl
+        val resolvedPath = when {
+            !rawStream.isNullOrBlank() && rawStream.startsWith("file:", ignoreCase = true) ->
+                android.net.Uri.parse(rawStream).path ?: rawStream
+            !rawStream.isNullOrBlank() && rawStream.startsWith("/") -> rawStream
+            else -> cloudSong.videoUrl.ifEmpty { "https://www.youtube.com/watch?v=${cloudSong.id}" }
+        }
+        return Song(
+            id = cloudSong.id.hashCode().toLong(),
+            title = cloudSong.title,
+            artist = cloudSong.artist,
+            artistId = 0L,
+            album = cloudSong.album.ifEmpty { "Cloud" },
+            albumId = 0L,
+            dateAdded = System.currentTimeMillis(),
+            duration = cloudSong.durationSeconds * 1000L,
+            path = resolvedPath,
+            thumbnailUrl = cloudSong.thumbnailUrl,
+        )
+    }
 
     suspend fun resolveSongIfNeeded(song: Song, forceRefresh: Boolean = false): Song {
         if (!forceRefresh) {

@@ -155,7 +155,7 @@ class ArtistRepository @Inject constructor(
         const val MAX_BIO_LENGTH = 4000
 
         const val USER_AGENT =
-            "Soundly/1.0 (https://github.com/soundly; contact@soundly.app)"
+            "Soundly/2.0 (https://github.com/jonysc12/Soundly)"
 
         val WORK_TITLE = Regex(
             "\\((canci[oó]n|cancion|song|sencillo|single|[aá]lbum|album|banda sonora|soundtrack|" +

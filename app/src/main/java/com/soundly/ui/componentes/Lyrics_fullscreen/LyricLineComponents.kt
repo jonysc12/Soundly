@@ -25,6 +25,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.soundly.player.LyricLane
 import com.soundly.player.LyricVariant
 import com.soundly.player.StructuredLyricLine
+import com.soundly.ui.componentes.layerBlur
 
 // ==========================
 // Constantes — copiadas tal cual de BitChord
@@ -163,7 +165,7 @@ private val GLOW_ROOM_DP = 10.dp
 internal fun LyricLineItem(
     line: StructuredLyricLine,
     subLine: StructuredLyricLine? = null,
-    positionMs: Long,
+    position: () -> Long,
     clock: MutableLongState,
     distanceFromActive: Int,
     onColor: Color,
@@ -175,8 +177,10 @@ internal fun LyricLineItem(
     modifier: Modifier = Modifier,
     onLineClick: () -> Unit = {}
 ) {
-    val isActive by remember(line, positionMs) {
-        derivedStateOf { positionMs >= line.startMs && positionMs < line.endMs }
+    // Derivados: la posición avanza para toda la lista, pero solo recompone la línea a la que le cambia algo.
+    val latestPosition by rememberUpdatedState(position)
+    val isActive by remember(line) {
+        derivedStateOf { latestPosition().let { it >= line.startMs && it < line.endMs } }
     }
 
     val sharedModifier = if (isActive && sharedTransitionScope != null && animatedVisibilityScope != null) {
@@ -188,8 +192,9 @@ internal fun LyricLineItem(
         }
     } else Modifier
 
-    val activeWeight by remember(line, positionMs) {
+    val activeWeight by remember(line) {
         derivedStateOf {
+            val positionMs = latestPosition()
             val lineDur = (line.endMs - line.startMs).coerceAtLeast(1L)
             val window = LINE_EDGE_WINDOW_MS.coerceAtMost(lineDur / 2L).coerceAtLeast(120L)
             when {
@@ -209,21 +214,13 @@ internal fun LyricLineItem(
         }
     }
 
-    val baseEmphasis by remember(distanceFromActive) {
-        derivedStateOf {
-            when {
-                distanceFromActive <= 0 -> 1f
-                distanceFromActive == 1 -> 0.7f
-                distanceFromActive == 2 -> 0.48f
-                else -> 0.28f
-            }
-        }
+    val baseEmphasis = when {
+        distanceFromActive <= 0 -> 1f
+        distanceFromActive == 1 -> 0.7f
+        distanceFromActive == 2 -> 0.48f
+        else -> 0.28f
     }
-    val emphasis by remember(activeWeight, baseEmphasis) {
-        derivedStateOf {
-            (baseEmphasis * (1f - activeWeight) + 1f * activeWeight).coerceIn(0.28f, 1f)
-        }
-    }
+    val emphasis = (baseEmphasis * (1f - activeWeight) + 1f * activeWeight).coerceIn(0.28f, 1f)
 
     val targetBaseAlpha = 1f - 0.50f * activeWeight
 
@@ -238,7 +235,7 @@ internal fun LyricLineItem(
         animationSpec = tween(durationMillis = 400, easing = SmoothEasing),
         label = "lyricsAlpha"
     )
-    val animatedTranslationAlpha by animateFloatAsState(
+    val animatedTranslationAlpha = animateFloatAsState(
         targetValue = (0.16f + 0.58f * emphasis).coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 320, easing = SmoothEasing),
         label = "lyricsTranslationAlpha"
@@ -254,7 +251,7 @@ internal fun LyricLineItem(
     // a foco, porque lo que se busca entonces es leer, no seguir el canto.
     val targetBlur = if (isActive || isUserScrolling) 0.dp
     else falloffBlur(LYRIC_FALLOFF_BLUR, distanceFromActive)
-    val animatedBlur by animateDpAsState(
+    val animatedBlur = animateDpAsState(
         targetValue = targetBlur,
         animationSpec = tween(durationMillis = 400, easing = SmoothEasing),
         label = "lyricsBlur"
@@ -295,10 +292,7 @@ internal fun LyricLineItem(
                     alpha = animatedAlpha
                     translationY = animatedElevationY
                 }
-                .then(
-                    if (animatedBlur > 0.05.dp) Modifier.blur(animatedBlur, BlurredEdgeTreatment.Unbounded)
-                    else Modifier
-                )
+                .layerBlur { animatedBlur.value }
         ) {
             line.secondaryLines.getOrNull(0)?.let { secondaryLine ->
                 SecondaryLyricLine(
@@ -309,7 +303,7 @@ internal fun LyricLineItem(
                     lane = line.lane,
                     placement = SecondaryPlacement.TOP,
                     visibleWeight = activeWeight,
-                    baseTranslationAlpha = animatedTranslationAlpha * 0.88f
+                    baseTranslationAlpha = { animatedTranslationAlpha.value * 0.88f },
                 )
             }
 
@@ -331,8 +325,8 @@ internal fun LyricLineItem(
                     clock = clock,
                     isActive = isActive,
                     color = onColor,
-                    blur = animatedBlur,
-                    alpha = animatedAlpha,
+                    blur = { animatedBlur.value },
+                    alpha = { animatedAlpha },
                 )
             } else {
                 Text(
@@ -361,7 +355,7 @@ internal fun LyricLineItem(
                     lane = line.lane,
                     placement = SecondaryPlacement.BOTTOM,
                     visibleWeight = activeWeight,
-                    baseTranslationAlpha = animatedTranslationAlpha * 0.84f
+                    baseTranslationAlpha = { animatedTranslationAlpha.value * 0.84f },
                 )
             }
         }
@@ -386,8 +380,8 @@ private fun InstrumentalBreakRow(
     clock: MutableLongState,
     isActive: Boolean,
     color: Color,
-    blur: Dp,
-    alpha: Float,
+    blur: () -> Dp,
+    alpha: () -> Float,
 ) {
     val swell by animateFloatAsState(
         targetValue = if (isActive) 1f else 0f,
@@ -421,7 +415,7 @@ private fun InstrumentalBreakRow(
     ) {
         Box(
             modifier = Modifier
-                .blur(blur, BlurredEdgeTreatment.Unbounded)
+                .layerBlur(blur)
                 .clip(RoundedCornerShape(10.dp))
                 // El mismo margen que lleva cada verso, para que el ritmo de la
                 // lista no se rompa en un silencio.
@@ -435,7 +429,7 @@ private fun InstrumentalBreakRow(
                     scaleX = grow
                     scaleY = grow
                     transformOrigin = TransformOrigin(0f, 0.5f)
-                    this.alpha = alpha * swell
+                    this.alpha = alpha() * swell
                 }
                 .drawBehind {
                     // Se lee aquí y no en composición: el relleno se mueve cada
@@ -474,12 +468,12 @@ internal fun SecondaryLyricLine(
     lane: LyricLane,
     placement: SecondaryPlacement,
     visibleWeight: Float,
-    baseTranslationAlpha: Float,
+    baseTranslationAlpha: () -> Float,
 ) {
     val secondaryStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium)
 
     val effectiveAlpha by animateFloatAsState(
-        targetValue = (baseTranslationAlpha * visibleWeight).coerceIn(0f, 1f),
+        targetValue = visibleWeight.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 420, easing = SmoothEasing),
         label = "secondaryAlpha"
     )
@@ -497,7 +491,7 @@ internal fun SecondaryLyricLine(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
-                alpha = effectiveAlpha
+                alpha = (effectiveAlpha * baseTranslationAlpha()).coerceIn(0f, 1f)
                 translationY = driftY
             }
     ) {

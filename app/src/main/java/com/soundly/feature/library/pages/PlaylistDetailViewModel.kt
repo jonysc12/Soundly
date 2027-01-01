@@ -83,6 +83,21 @@ class PlaylistDetailViewModel @Inject constructor(
         }
         loadedPlaylistId = playlistId
 
+        if (playlistId == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) {
+            _isCloudLoading.value = false
+            cloudLoadJob = viewModelScope.launch {
+                cacheDownloads.downloadedContent.collectLatest {
+                    val cached = withContext(Dispatchers.IO) {
+                        cacheDownloads.getCachedSongs(CacheDownloadRepository.SINGLE_DOWNLOADS_KEY).orEmpty()
+                    }
+                    if (loadedPlaylistId == playlistId) {
+                        _cloudSongs.value = cached
+                    }
+                }
+            }
+            return
+        }
+
         if (isLocalCloud) {
             _cloudSongs.value = localCloudPlaylistStore.getPlaylist(playlistId)?.songs.orEmpty()
             _isCloudLoading.value = false
@@ -134,7 +149,9 @@ class PlaylistDetailViewModel @Inject constructor(
     fun toggleSongFavorite(songId: Long) {
         viewModelScope.launch {
             musicRepository.toggleSongFavorite(songId)
-            if (!musicRepository.isSongFavorite(songId)) {
+            if (loadedPlaylistId != CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID &&
+                !musicRepository.isSongFavorite(songId)
+            ) {
                 _cloudSongs.value = _cloudSongs.value.filter { cloudSong ->
                     cloudSong.id.hashCode().toLong() != songId && cloudSong.id != songId.toString()
                 }
@@ -203,6 +220,18 @@ class PlaylistDetailViewModel @Inject constructor(
         songId: Long,
         onResult: (Boolean) -> Unit = {}
     ) {
+        if (playlistId == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) {
+            val matchingCloudSong = _cloudSongs.value.firstOrNull { cloudSong ->
+                cloudSong.id.hashCode().toLong() == songId || cloudSong.id == songId.toString()
+            }
+            if (matchingCloudSong != null) {
+                cacheDownloads.removeSingleSong(matchingCloudSong.id)
+                onResult(true)
+            } else {
+                onResult(false)
+            }
+            return
+        }
         viewModelScope.launch {
             val isCurrentLoadedPlaylist = loadedPlaylistId?.removePrefix("VL") == playlistId.removePrefix("VL")
             val matchingCloudSong = _cloudSongs.value.firstOrNull { cloudSong ->

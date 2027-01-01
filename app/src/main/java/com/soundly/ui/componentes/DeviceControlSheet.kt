@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.mediarouter.media.MediaControlIntent
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
@@ -70,6 +72,7 @@ import com.soundly.R
 import com.soundly.player.AudioOutputSnapshot
 import com.soundly.player.AudioOutputStatus
 import com.soundly.player.AudioRouting
+import com.soundly.player.PlaybackViewModel
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -90,6 +93,7 @@ import ui.feice.mochi.basic.MochiSheetContent
 import ui.feice.mochi.basic.MochiSheetDetent
 import ui.feice.mochi.basic.MochiSheetHeader
 import ui.feice.mochi.basic.MochiSheetState
+import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.Text as MochiText
 import ui.feice.mochi.basic.rememberMochiSheetState
 import ui.feice.mochi.effect.content.MochiBlurCrossfade
@@ -375,6 +379,14 @@ private fun DeviceControlSheetBody(
         }
     }
 
+    val playbackViewModel: PlaybackViewModel = hiltViewModel()
+    val castVideoState by remember(playbackViewModel) {
+        playbackViewModel.uiState.map { it.isCastVideoEnabled to it.isCastingVideo }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = true to false)
+    val onCastVideoToggle = remember(playbackViewModel) {
+        { enabled: Boolean -> playbackViewModel.setCastVideoEnabled(enabled) }
+    }
+
     MochiNavHost(
         navigator = nav,
         modifier = Modifier.fillMaxSize(),
@@ -389,12 +401,15 @@ private fun DeviceControlSheetBody(
                 routes = castRoutes,
                 selectedId = selectedCastId,
                 isCasting = isCasting,
+                castVideoEnabled = castVideoState.first,
+                isCastingVideo = castVideoState.second,
                 containerColor = containerColor,
                 onColor = onColor,
                 listColors = listColors,
                 onBack = onBack,
                 onClose = onClose,
                 onSelect = onSelectCast,
+                onCastVideoToggle = onCastVideoToggle,
                 onStop = onStopCast,
             )
 
@@ -803,12 +818,15 @@ private fun CastPage(
     routes: List<MediaRouter.RouteInfo>,
     selectedId: String,
     isCasting: Boolean,
+    castVideoEnabled: Boolean,
+    isCastingVideo: Boolean,
     containerColor: Color,
     onColor: Color,
     listColors: MochiListColors,
     onBack: () -> Unit,
     onClose: () -> Unit,
     onSelect: (MediaRouter.RouteInfo) -> Unit,
+    onCastVideoToggle: (Boolean) -> Unit,
     onStop: () -> Unit,
 ) {
     val haptics = rememberMochiHaptics()
@@ -886,6 +904,42 @@ private fun CastPage(
                         }
                     }
                 }
+            }
+
+            MochiListSection(
+                colors = listColors,
+                animateHeight = false,
+            ) {
+                MochiListRow(
+                    title = stringResource(R.string.cast_video_title),
+                    subtitle = stringResource(
+                        if (isCasting && isCastingVideo) R.string.cast_video_active_subtitle
+                        else R.string.cast_video_subtitle,
+                    ),
+                    leadingStyle = MochiListLeadingStyle.Tile,
+                    leading = {
+                        OutputDeviceTile(
+                            icon = Icons.Rounded.OndemandVideo,
+                            selected = castVideoEnabled,
+                            containerColor = containerColor,
+                            onColor = onColor,
+                        )
+                    },
+                    trailing = {
+                        MochiSwitch(
+                            checked = castVideoEnabled,
+                            onCheckedChange = { enabled ->
+                                haptics.confirm()
+                                onCastVideoToggle(enabled)
+                            },
+                        )
+                    },
+                    colors = listColors,
+                    onClick = {
+                        haptics.confirm()
+                        onCastVideoToggle(!castVideoEnabled)
+                    },
+                )
             }
 
             MochiBlurVisibility(visible = isCasting, modifier = Modifier.fillMaxWidth()) {

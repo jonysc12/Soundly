@@ -56,6 +56,27 @@ class AppUpdateInstrumentedTest {
     }
 
     @Test
+    fun releasePrefersTheApkForThisDeviceAndFallsBackToTheUniversalOne() {
+        val universal = "Soundly-3.apk"
+        val arm64 = "Soundly-3-arm64-v8a.apk"
+        val arm32 = "Soundly-3-armeabi-v7a.apk"
+        val phone = listOf("arm64-v8a", "armeabi-v7a")
+
+        fun chosen(names: List<String>, abis: List<String>): String? {
+            val check = readLatestRelease(releaseJson(*names.toTypedArray()), installedVersion = 2, supportedAbis = abis)
+            return (check as? UpdateCheck.Available)?.release?.downloadUrl?.pathSegments?.last()
+        }
+
+        assertEquals(arm64, chosen(listOf(universal, arm32, arm64), phone))
+        assertEquals(arm32, chosen(listOf(universal, arm32, arm64), listOf("armeabi-v7a")))
+        assertEquals(universal, chosen(listOf(universal), phone))
+        assertEquals(universal, chosen(listOf(universal, arm64), listOf("x86_64")))
+        assertEquals(null, chosen(listOf(arm64), listOf("x86_64")))
+        assertEquals(null, chosen(listOf(universal, "Soundly-4-arm64-v8a.apk"), phone))
+        assertEquals(null, chosen(listOf(universal, "Soundly-3.apk"), phone))
+    }
+
+    @Test
     fun releaseNotesKeepFormattingAndDropExternalContent() {
         val json = releaseJson().put(
             "body",
@@ -126,12 +147,16 @@ class AppUpdateInstrumentedTest {
         compose.onNodeWithText(context.getString(R.string.app_update_unavailable)).assertIsDisplayed()
     }
 
-    private fun releaseJson() = JSONObject()
+    private fun releaseJson(vararg apks: String = arrayOf("Soundly-3.apk")) = JSONObject()
         .put("tag_name", "v2.1")
-        .put("assets", JSONArray().put(JSONObject()
-            .put("name", "Soundly-3.apk")
-            .put("state", "uploaded")
-            .put("size", 12_000_000)
-            .put("digest", "sha256:${"a".repeat(64)}")
-            .put("browser_download_url", "https://github.com/jonysc12/Soundly/releases/download/v2.1/Soundly-3.apk")))
+        .put("assets", JSONArray().apply {
+            apks.forEach { name ->
+                put(JSONObject()
+                    .put("name", name)
+                    .put("state", "uploaded")
+                    .put("size", 12_000_000)
+                    .put("digest", "sha256:${"a".repeat(64)}")
+                    .put("browser_download_url", "https://github.com/jonysc12/Soundly/releases/download/v2.1/$name"))
+            }
+        })
 }

@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -59,6 +60,8 @@ class PoTokenWebView private constructor(context: Context) : Closeable {
 
     private val initDone = CompletableDeferred<Unit>()
     private val initFinished = AtomicBoolean(false)
+    private val botguardStarted = AtomicBoolean(false)
+    private val botguardResultHandled = AtomicBoolean(false)
     private val requestCounter = AtomicLong()
     private val pendingContinuations = ConcurrentHashMap<String, Continuation<String>>()
 
@@ -142,6 +145,7 @@ class PoTokenWebView private constructor(context: Context) : Closeable {
     /** Invocado por la página cuando termina de cargar. Se ejecuta en el hilo del puente JS. */
     @JavascriptInterface
     fun downloadAndRunBotguard() {
+        if (closed || isDead || !botguardStarted.compareAndSet(false, true)) return
         scope.launch {
             val createPayload = JSONArray().put(REQUEST_KEY).toString()
             val rawChallenge = botguardRequest(CREATE_URL, createPayload)
@@ -182,6 +186,7 @@ class PoTokenWebView private constructor(context: Context) : Closeable {
     /** Invocado por la página con el resultado del snapshot de BotGuard. */
     @JavascriptInterface
     fun onRunBotguardResult(botguardResponse: String) {
+        if (closed || isDead || !botguardResultHandled.compareAndSet(false, true)) return
         scope.launch {
             val generatePayload = JSONArray().put(REQUEST_KEY).put(botguardResponse).toString()
             val rawIntegrity = botguardRequest(GENERATE_IT_URL, generatePayload)
@@ -329,7 +334,6 @@ class PoTokenWebView private constructor(context: Context) : Closeable {
             webView.stopLoading()
             webView.removeJavascriptInterface(JS_INTERFACE)
             webView.clearHistory()
-            webView.clearCache(true)
             webView.loadUrl("about:blank")
             webView.onPause()
             webView.removeAllViews()
@@ -436,10 +440,13 @@ class PoTokenWebView private constructor(context: Context) : Closeable {
          * salta al hilo principal, que es el único donde se puede crear un WebView.
          */
         suspend fun create(context: Context): PoTokenWebView {
-            val instance = withContext(Dispatchers.Main) {
-                PoTokenWebView(context).also { it.loadPage() }
-            }
+            // Cargar el motor de WebView no exige el hilo principal, y es un tercio de lo que cuesta crearlo. Si
+            // falla, el error que cuenta es el de crearlo.
+            withContext(Dispatchers.IO) { runCatching { CookieManager.getInstance() } }
+            val instance = withContext(Dispatchers.Main) { PoTokenWebView(context) }
             try {
+                // Aparte, para que entre lo uno y lo otro quepa un fotograma.
+                withContext(Dispatchers.Main) { instance.loadPage() }
                 withTimeout(INIT_TIMEOUT_MS) { instance.initDone.await() }
             } catch (e: TimeoutCancellationException) {
                 instance.close()

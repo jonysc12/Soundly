@@ -1,5 +1,11 @@
 package com.soundly.ui.componentes.edit
 
+import ui.feice.mochi.theme.LocalContentColor as MochiContentColor
+import ui.feice.mochi.basic.MochiSheetHeader
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiBarIconButton
+import ui.feice.mochi.basic.MochiActivityIndicator
+import com.soundly.ui.componentes.SoundlyMochiSheet
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,7 +34,6 @@ import com.soundly.R
 import com.soundly.data.model.Song
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SongEditSheet(
     song: Song,
@@ -64,33 +69,30 @@ fun SongEditSheet(
         }
     }
 
-    LaunchedEffect(state.saveCompleted) {
-        if (state.saveCompleted) {
+    SoundlyMochiSheet(
+        title = stringResource(R.string.edit_screen_title),
+        onDismissRequest = {
+            // Se limpia al terminar de cerrar, para no vaciar los campos durante la animación.
+            if (viewModel.state.value.saveCompleted) viewModel.resetState()
             onDismissRequest()
-            viewModel.resetState()
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = null // Usaremos un header personalizado
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxHeight(0.92f)
-                .imePadding()
-        ) {
-            // Header personalizado con acciones fijas
+        },
+        expanded = true,
+        scrollable = false,
+        header = { close ->
             SheetHeader(
                 title = stringResource(R.string.edit_screen_title),
-                onCancel = onDismissRequest,
+                onCancel = close,
                 onSave = { viewModel.saveChanges() },
                 isSaving = state.isSaving,
                 canSave = state.title.isNotBlank() && !state.isLoading
             )
+        }
+    ) { close ->
+        LaunchedEffect(state.saveCompleted) {
+            if (state.saveCompleted) close()
+        }
 
+        Column(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.weight(1f)) {
                 Column(
                     modifier = Modifier
@@ -222,58 +224,37 @@ fun SheetHeader(
     isSaving: Boolean,
     canSave: Boolean
 ) {
-    Column {
-        // Drag handle visual
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            TextButton(onClick = onCancel) {
-                Text(stringResource(R.string.button_cancel))
+    MochiSheetHeader(
+        title = title,
+        navigationIcon = {
+            MochiBarIconButton(onClick = onCancel) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.button_cancel),
+                    tint = MochiContentColor.current,
+                    modifier = Modifier.size(18.dp)
+                )
             }
-            
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-
-            if (isSaving) {
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                }
-            } else {
-                TextButton(
-                    onClick = onSave,
-                    enabled = canSave,
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.primary
+        },
+        actions = {
+            MochiButton(
+                onClick = onSave,
+                enabled = canSave && !isSaving,
+                minHeight = 40.dp
+            ) {
+                if (isSaving) {
+                    MochiActivityIndicator(size = 18.dp)
+                } else {
+                    Text(
+                        text = stringResource(R.string.button_save),
+                        color = MochiContentColor.current,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
-                ) {
-                    Text(stringResource(R.string.button_save), fontWeight = FontWeight.Bold)
                 }
             }
         }
-        
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    }
+    )
 }
 
 @Composable

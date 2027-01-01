@@ -89,8 +89,8 @@ class DownloadManagerViewModel : ViewModel() {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
         )
-        val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
-        val selectionArgs = arrayOf("%SoundlyCloud%")
+        val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+        val selectionArgs = arrayOf("%SoundlyCloud%", "%OremCloud%", "%OrenCloud%")
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
         val resolver = context.contentResolver
         val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")

@@ -2,105 +2,128 @@ package com.soundly.inicio.ui
 
 import android.graphics.RuntimeShader
 import android.os.Build
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import kotlin.math.PI
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlin.math.hypot
-import kotlin.math.sin
 
-private const val LIQUID_EXIT_SHADER = """
+// A wave of ink that grows from the button. Ahead of it the welcome screen is untouched; behind it there is only
+// the next screen's background, so the hand-off between both screens has no cut and no empty wait.
+private const val INK_WAVE_SHADER = """
     uniform float2 iResolution;
     uniform float2 iCenter;
-    uniform float iStretch;
-    uniform float iExpansion;
+    uniform float iFront;
+    uniform float iWake;
+    uniform float iSwell;
     uniform float iTime;
-    layout(color) uniform half4 color;
+    layout(color) uniform half4 iTarget;
+    layout(color) uniform half4 iColor0;
+    layout(color) uniform half4 iColor1;
+    layout(color) uniform half4 iColor2;
+    layout(color) uniform half4 iColor3;
+    layout(color) uniform half4 iColor4;
 
-    float hash(float2 p) {
-        return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
-    }
+    half4 main(float2 coord) {
+        float2 d = coord - iCenter;
+        float dist = length(d);
+        if (dist > iFront + iSwell) return half4(0.0);
 
-    float noise(float2 p) {
-        float2 i = floor(p);
-        float2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float top = mix(hash(i), hash(i + float2(1.0, 0.0)), f.x);
-        float bottom = mix(hash(i + float2(0.0, 1.0)), hash(i + float2(1.0, 1.0)), f.x);
-        return mix(top, bottom, f.y);
-    }
+        float angle = atan(d.y, d.x);
+        float swell = min(iSwell, dist * 0.065);
+        float lead = iFront + swell * (0.55 * sin(angle * 3.0 + iTime * 2.4)
+            + 0.30 * sin(angle * 5.0 - iTime * 3.1 + 1.3) + 0.15 * sin(angle * 9.0 + iTime * 4.0));
+        float cover = clamp(lead - dist + 0.5, 0.0, 1.0);
+        if (cover <= 0.0) return half4(0.0);
 
-    float roundedBox(float2 p, float2 size, float radius) {
-        float2 q = abs(p) - size + radius;
-        return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
-    }
+        float tail = iWake + swell * (0.60 * sin(angle * 4.0 - iTime * 2.2 + 0.7)
+            + 0.40 * sin(angle * 7.0 + iTime * 2.9));
+        float ink = iWake <= 0.0 ? 1.0 : clamp(dist - tail + 0.5, 0.0, 1.0);
+        if (ink <= 0.0) return iTarget;
 
-    half4 main(float2 position) {
-        float2 uv = position / iResolution;
-        float2 p = uv - iCenter;
-        float2 circle = float2(p.x * iResolution.x / iResolution.y, p.y);
-        circle += (noise(circle * 10.0 + iTime * 2.0) - 0.5) * iStretch * 0.05;
+        float2 w = coord / iResolution.y;
+        w += 0.07 * float2(sin(w.y * 6.0 + iTime * 1.7), cos(w.x * 7.0 - iTime * 1.5));
+        float a = smoothstep(0.18, 0.82, 0.5 + 0.5 * sin(w.x * 5.2 + w.y * 3.4 + iTime * 1.9));
+        float b = smoothstep(0.22, 0.78, 0.5 + 0.5 * cos(w.x * 3.1 - w.y * 5.0 + iTime * 1.6));
+        float3 mesh = mix(float3(iColor0.rgb), float3(iColor2.rgb), a);
+        mesh = mix(mesh, float3(iColor1.rgb), (1.0 - a) * b * 0.72);
+        mesh = mix(mesh, float3(iColor3.rgb), a * b * 0.80);
 
-        float2 growth = float2(smoothstep(0.0, 0.6, iExpansion), smoothstep(0.4, 1.0, iExpansion));
-        float2 halfSize = mix(float2(0.02), float2(1.0), growth);
-        float corner = min(min(halfSize.x, halfSize.y), 0.10 * (1.0 - smoothstep(0.8, 1.0, iExpansion)));
-        float morph = smoothstep(0.1, 0.9, iExpansion);
-        float distance = mix(length(circle) - 0.045, roundedBox(p, halfSize, corner), morph);
-        distance -= (noise(uv * 6.0 + iTime) - 0.5) * 0.1 * (1.0 - iExpansion) * iExpansion;
+        // Light gathers on both edges of the wave, as it does on the lip of a real one.
+        float crest = (lead - dist) / max(iSwell * 1.4, 1.0);
+        float lip = (dist - tail) / max(iSwell * 0.9, 1.0);
+        mesh = mix(mesh, float3(iColor4.rgb), exp(-crest * crest) * 0.62);
+        if (iWake > 0.0) mesh = mix(mesh, float3(iColor4.rgb), exp(-lip * lip) * 0.38);
 
-        float mask = 1.0 - smoothstep(-0.004, 0.004, distance);
-        half a = half(mask) * color.a;
-        half rim = half((1.0 - smoothstep(0.0, 0.012, abs(distance))) * (1.0 - morph) * 0.16);
-        return mix(half4(color.rgb * a, a), half4(1.0), rim);
+        float3 color = mix(float3(iTarget.rgb), clamp(mesh, float3(0.0), float3(1.0)), ink);
+        return half4(half3(color * cover), half(cover));
     }
 """
 
+/** [anchor] is the centre of the continue button and [startRadius] its radius, both in pixels. */
 @Composable
 internal fun OnboardingLiquidExit(
     progress: State<Float>,
-    anchor: Offset,
-    isDark: Boolean,
+    anchor: () -> Offset,
+    startRadius: Float,
     modifier: Modifier = Modifier,
     targetBackground: Color = MaterialTheme.colorScheme.background,
 ) {
-    val tint = if (isDark) Color(0xE324364B) else Color(0xD4DCEAF5)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val shader = remember { RuntimeShader(LIQUID_EXIT_SHADER) }
+        val shader = remember { RuntimeShader(INK_WAVE_SHADER) }
         val brush = remember(shader) { ShaderBrush(shader) }
+        SideEffect {
+            shader.setColorUniform("iTarget", targetBackground.toArgb())
+            shader.setColorUniform("iColor0", SoundlyBluePalette.AbyssalIndigo.toArgb())
+            shader.setColorUniform("iColor1", SoundlyBluePalette.DeepCobalt.toArgb())
+            shader.setColorUniform("iColor2", SoundlyBluePalette.ElectricRoyal.toArgb())
+            shader.setColorUniform("iColor3", SoundlyBluePalette.RadiantAzure.toArgb())
+            shader.setColorUniform("iColor4", SoundlyBluePalette.LuminousIce.toArgb())
+        }
         Canvas(modifier) {
-            val time = progress.value
-            val stretch = sin((time / 0.23f).coerceIn(0f, 1f) * PI).toFloat()
-            val expansion = FastOutSlowInEasing.transform(((time - 0.17f) / 0.83f).coerceIn(0f, 1f))
-            // Melt the translucent frosted wave seamlessly into the next screen's background
-            val melt = FastOutSlowInEasing.transform(((time - 0.66f) / 0.34f).coerceIn(0f, 1f))
-            val resolvedColor = lerp(tint, targetBackground, melt)
+            val now = progress.value
+            val center = anchor()
+            val swell = 26.dp.toPx()
+            val reach = reachFrom(center, size.width, size.height) + swell
             shader.setFloatUniform("iResolution", size.width, size.height)
-            shader.setFloatUniform("iCenter", anchor.x, anchor.y)
-            shader.setFloatUniform("iStretch", stretch)
-            shader.setFloatUniform("iExpansion", expansion)
-            shader.setFloatUniform("iTime", time * 5f)
-            shader.setColorUniform("color", resolvedColor.toArgb())
+            shader.setFloatUniform("iCenter", center.x, center.y)
+            shader.setFloatUniform("iFront", lerp(startRadius, reach, OnboardingTimeline.exitFront(now)))
+            shader.setFloatUniform("iWake", reach * OnboardingTimeline.exitWake(now))
+            shader.setFloatUniform("iSwell", swell)
+            shader.setFloatUniform("iTime", now * 1.6f)
             drawRect(brush)
         }
     } else {
         Canvas(modifier) {
-            val time = progress.value
-            val center = Offset(size.width * anchor.x, size.height * anchor.y)
-            val finalRadius = hypot(maxOf(center.x, size.width - center.x), maxOf(center.y, size.height - center.y))
-            val expansion = FastOutSlowInEasing.transform(((time - 0.17f) / 0.83f).coerceIn(0f, 1f))
-            val melt = FastOutSlowInEasing.transform(((time - 0.66f) / 0.34f).coerceIn(0f, 1f))
-            val resolvedColor = lerp(tint, targetBackground, melt)
-            val radius = size.height * 0.045f
-            drawCircle(resolvedColor, radius + (finalRadius - radius) * expansion, center)
+            val now = progress.value
+            val center = anchor()
+            val reach = reachFrom(center, size.width, size.height)
+            val front = lerp(startRadius, reach, OnboardingTimeline.exitFront(now))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to SoundlyBluePalette.AbyssalIndigo,
+                    0.6f to SoundlyBluePalette.ElectricRoyal,
+                    1f to SoundlyBluePalette.RadiantAzure,
+                    center = center,
+                    radius = front,
+                ),
+                radius = front,
+                center = center,
+            )
+            drawCircle(targetBackground, reach * OnboardingTimeline.exitWake(now), center)
         }
     }
 }
+
+private fun reachFrom(center: Offset, width: Float, height: Float): Float =
+    hypot(maxOf(center.x, width - center.x), maxOf(center.y, height - center.y))

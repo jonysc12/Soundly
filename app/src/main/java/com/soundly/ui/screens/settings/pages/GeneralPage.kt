@@ -307,10 +307,12 @@ fun GeneralPageContent(
 @Composable
 internal fun SettingsGroup(
     title: String,
+    footer: String? = null,
     content: @Composable () -> Unit
 ) {
     MochiListSection(
         header = title,
+        footer = footer,
         colors = MochiListDefaults.colors(container = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.mochiPressDeform(scale = 0.98f),
         content = content,

@@ -37,9 +37,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.soundly.R
 import com.soundly.data.preferences.LanguagePreferences
+import com.soundly.data.repository.UserSettingsRepository
 import com.soundly.player.StructuredLyricLine
 import com.soundly.player.lyrics.LyricsTranslation
 import com.soundly.player.lyrics.translationLanguageName
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -48,6 +53,12 @@ import kotlin.math.roundToInt
 private const val SUB_LYRIC_OPEN_MS = 460
 private const val SUB_LYRIC_CLOSE_MS = 260
 private val SmoothEasing = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface LyricsSettingsEntryPoint {
+    fun userSettingsRepository(): UserSettingsRepository
+}
 
 sealed interface LyricsTranslationUiState {
     data object Idle : LyricsTranslationUiState
@@ -122,9 +133,13 @@ fun rememberLyricsTranslation(
 ): LyricsTranslationUi {
     val context = LocalContext.current
     val currentLocale = Locale.getDefault()
-    val userSettings = remember(context) { com.soundly.data.repository.UserSettingsRepository(context.applicationContext) }
-    val lyricsTranslationEnabled by userSettings.lyricsTranslationEnabledFlow.collectAsState(initial = true)
-    val translateCurrentLineOnly by userSettings.translateCurrentLineOnlyFlow.collectAsState(initial = false)
+    // El de la aplicación: crear uno por vista abría todos los flujos de ajustes otra vez y no los cerraba nunca.
+    val userSettings = remember(context) {
+        EntryPointAccessors.fromApplication(context.applicationContext, LyricsSettingsEntryPoint::class.java)
+            .userSettingsRepository()
+    }
+    val lyricsTranslationEnabled by userSettings.lyricsTranslationEnabledFlow.collectAsState()
+    val translateCurrentLineOnly by userSettings.translateCurrentLineOnlyFlow.collectAsState()
     val savedLang by LanguagePreferences.getLanguageCode(context).collectAsState(initial = null)
 
     val translationLanguage = remember(savedLang, currentLocale) {

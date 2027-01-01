@@ -115,9 +115,11 @@ internal fun MarqueeText(
             }
 
             val offsetX = remember { Animatable(0f) }
-            LaunchedEffect(text, travelPx, startDelayMillis) {
+            val awake = LocalPlayerAwake.current
+            LaunchedEffect(text, travelPx, startDelayMillis, awake) {
                 offsetX.snapTo(0f)
                 if (travelPx <= 0) return@LaunchedEffect
+                awaitPlayerAwake(awake)
                 val pxPerMs = with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f
                 val scrollMs = (travelPx / pxPerMs).roundToInt().coerceAtLeast(400)
                 delay(startDelayMillis)

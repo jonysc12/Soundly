@@ -1,11 +1,6 @@
 package com.soundly.feature.home
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,11 +21,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +43,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.soundly.ui.componentes.AMBIENT_SMOOTH_FRAME_MS
+import com.soundly.ui.componentes.ambientPhase
+import com.soundly.ui.componentes.rememberAmbientClock
 
 private val ShimmerShape6 = RoundedCornerShape(6.dp)
 private val ShimmerShape8 = RoundedCornerShape(8.dp)
@@ -59,18 +57,19 @@ private val ShimmerShape24 = RoundedCornerShape(24.dp)
 private val ShimmerShape28 = RoundedCornerShape(28.dp)
 private val ShimmerShape33 = RoundedCornerShape(33.dp)
 
-private val ShimmerAnimSpec = infiniteRepeatable<Float>(
-    animation = tween(durationMillis = 1100, easing = LinearEasing),
-    repeatMode = RepeatMode.Restart
-)
+private const val SHIMMER_PERIOD_MS = 1100
+private const val SHIMMER_REST = -2f
+
 private val ShimmerOverlayEnter = fadeIn(tween(150))
 private val ShimmerOverlayExit = fadeOut(tween(260))
 
 private const val SHIMMER_BAND_WIDTH_PX = 600f
 
 /**
- * Reloj compartido de shimmer para que todos los bloques visibles compartan una única
- * `InfiniteTransition` en lugar de crear decenas de animaciones simultáneas.
+ * Reloj compartido de shimmer: todos los bloques visibles avanzan juntos con [rememberAmbientClock].
+ * Los marcadores viven dentro de la página que captura el vidrio, así que cada paso del reloj obliga a
+ * capturarla y desenfocarla otra vez. A 30 pasos por segundo la banda se ve continua y, en una pantalla
+ * de 120 Hz, cuesta la cuarta parte que redibujar en cada refresco.
  */
 val LocalSharedShimmerProgress = compositionLocalOf<State<Float>?> { null }
 private val LocalSharedShimmerDemand = compositionLocalOf<ShimmerClockDemand?> { null }
@@ -79,47 +78,38 @@ private class ShimmerClockDemand {
     var activeOverlays by mutableIntStateOf(0)
 }
 
-private class DelegatingFloatState(initial: State<Float>) : State<Float> {
-    var delegate by mutableStateOf(initial)
-    override val value: Float get() = delegate.value
+/** Posición de la banda: de -2 a 2 en cada vuelta del reloj. */
+private class ShimmerProgressState : State<Float> {
+    var clock: LongState? by mutableStateOf(null)
+    override val value: Float
+        get() = clock?.let { SHIMMER_REST + 4f * ambientPhase(it.longValue, SHIMMER_PERIOD_MS) } ?: SHIMMER_REST
 }
 
 @Composable
 private fun ShimmerClockDriver(
     active: Boolean,
-    hostVisible: Boolean,
+    hostVisible: @Composable () -> Boolean,
     demand: ShimmerClockDemand,
-    staticState: State<Float>,
-    progressState: DelegatingFloatState,
+    progressState: ShimmerProgressState,
 ) {
-    val running = hostVisible && (active || demand.activeOverlays > 0)
-    progressState.delegate = if (running) {
-        val transition = rememberInfiniteTransition(label = "shared_shimmer")
-        transition.animateFloat(
-            initialValue = -2f,
-            targetValue = 2f,
-            animationSpec = ShimmerAnimSpec,
-            label = "shared_shimmer_offset",
-        )
-    } else {
-        staticState
-    }
+    val running = hostVisible() && (active || demand.activeOverlays > 0)
+    val clock = rememberAmbientClock(running = running, frameMs = AMBIENT_SMOOTH_FRAME_MS)
+    SideEffect { progressState.clock = clock.takeIf { running } }
 }
 
+/** [hostVisible] se evalúa aparte: si la página cambia de visible a oculta, solo se entera el reloj y no su contenido. */
 @Composable
 fun ProvideSharedShimmerClock(
     active: Boolean,
-    hostVisible: Boolean = true,
+    hostVisible: @Composable () -> Boolean = { true },
     content: @Composable () -> Unit,
 ) {
-    val staticState = remember { mutableFloatStateOf(-2f) }
-    val progressState = remember { DelegatingFloatState(staticState) }
+    val progressState = remember { ShimmerProgressState() }
     val demand = remember { ShimmerClockDemand() }
     ShimmerClockDriver(
         active = active,
         hostVisible = hostVisible,
         demand = demand,
-        staticState = staticState,
         progressState = progressState,
     )
     CompositionLocalProvider(
@@ -133,13 +123,8 @@ fun ProvideSharedShimmerClock(
 private fun rememberShimmerProgress(): State<Float> {
     val shared = LocalSharedShimmerProgress.current
     if (shared != null) return shared
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    return transition.animateFloat(
-        initialValue = -2f,
-        targetValue = 2f,
-        animationSpec = ShimmerAnimSpec,
-        label = "shimmer_offset"
-    )
+    val clock = rememberAmbientClock(frameMs = AMBIENT_SMOOTH_FRAME_MS)
+    return remember(clock) { ShimmerProgressState().also { it.clock = clock } }
 }
 
 /**

@@ -104,7 +104,9 @@ import com.soundly.ui.componentes.listas.ItemAlbum
 import com.soundly.ui.componentes.listas.ItemCancionAlbum
 import com.soundly.ui.navigation.LocalActiveContainerCover
 import com.soundly.ui.navigation.WithContainerSection
+import com.soundly.ui.navigation.detailViewModel
 import com.soundly.ui.theme.SoundlyTheme
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -129,7 +131,7 @@ fun AlbumDetailScreen(
     cloudTitle: String? = null,
     cloudArtist: String? = null,
     cloudThumbnailUrl: String? = null,
-    viewModel: AlbumDetailViewModel = hiltViewModel(),
+    viewModel: AlbumDetailViewModel = detailViewModel(),
     onAlbumClick: (Long) -> Unit = {},
     onArtistClick: (Long) -> Unit = {},
     onCloudAlbumClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
@@ -174,7 +176,9 @@ fun AlbumDetailScreen(
                     albumId = 0L,
                     dateAdded = 0L,
                     duration = s.durationSeconds * 1000L,
-                    path = s.streamUrl ?: s.videoUrl,
+                    path = s.streamUrl?.let { raw ->
+                        if (raw.startsWith("file:", ignoreCase = true)) Uri.parse(raw).path ?: raw else raw
+                    } ?: s.videoUrl,
                     thumbnailUrl = (if (!cloudArtUrl.isNullOrBlank() && (s.thumbnailUrl.isBlank() || s.thumbnailUrl.contains("i.ytimg.com"))) cloudArtUrl else s.thumbnailUrl.ifBlank { cloudArtUrl ?: "" })
                         .forceSquareHighRes()
                 )
@@ -424,6 +428,7 @@ private fun AlbumDetailContent(
     onViewQueue: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    SoundlyGlassScrollEffect(listState)
     val density = LocalDensity.current
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val baseBackground = MaterialTheme.colorScheme.background

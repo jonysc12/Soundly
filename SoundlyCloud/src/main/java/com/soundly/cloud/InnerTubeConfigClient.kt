@@ -344,11 +344,12 @@ internal class InnerTubeConfigClient(
         profile
     }
 
-    fun warmUpPoTokens() {
+    fun warmUpPoTokens(awaitQuietUi: suspend () -> Unit = {}) {
         poTokenScope.launch {
             try {
                 if (downloader.getVisitorData().isNullOrBlank()) downloader.fetchVisitorData()
                 val visitorData = downloader.getVisitorData()?.takeIf { it.isNotBlank() } ?: return@launch
+                awaitQuietUi()
                 poTokenProvider.warmUp(visitorData)
             } catch (e: Exception) {
                 android.util.Log.d("InnerTubeConfigClient", "Precalentado de PO tokens omitido: ${e.message}")

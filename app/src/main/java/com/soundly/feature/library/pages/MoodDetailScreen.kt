@@ -44,7 +44,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,10 +65,13 @@ import com.soundly.ui.componentes.RegisterDetailHeader
 import com.soundly.ui.componentes.createHalfFadeBorderBrush
 import com.soundly.ui.componentes.listas.Cancion
 import com.soundly.ui.componentes.listas.ItemCancionAlbum
+import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.componentes.rememberSoundlyShowcasePalette
 import com.soundly.ui.navigation.LocalActiveContainerCover
+import com.soundly.ui.navigation.detailViewModel
 import com.soundly.ui.navigation.hasCachedCover
 import com.soundly.ui.navigation.rememberStableCoverRequest
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
 
 private val MoodHeroShape = RoundedCornerShape(26.dp)
 private val MoodCoverShape = RoundedCornerShape(24.dp)
@@ -82,7 +84,7 @@ fun MoodDetailScreen(
     moodId: String,
     moodTitle: String,
     moodThumbnailUrl: String? = null,
-    viewModel: MoodDetailViewModel = hiltViewModel(),
+    viewModel: MoodDetailViewModel = detailViewModel(),
     onBack: () -> Unit = {},
     onViewQueue: () -> Unit = {},
     onPlaySong: (Song, List<Song>) -> Unit = { _, _ -> },
@@ -119,7 +121,8 @@ fun MoodDetailScreen(
     val playlistMembershipBySong by viewModel.playlistMembershipBySong.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
-    val fallbackPainter = painterResource(R.drawable.carga)
+    SoundlyGlassScrollEffect(listState)
+    val fallbackPainter = rememberCargaPainter()
 
     RegisterDetailHeader(
         title = moodTitle,

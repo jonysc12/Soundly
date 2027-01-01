@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.CompositionLocalProvider
+import com.soundly.player.LyricsRequestEffect
 import com.soundly.ui.theme.rememberSoundlyBackdrop
 import ui.feice.mochi.effect.glass.mochiBackdropSource
 import com.soundly.data.repository.LyricsStyle
@@ -67,6 +68,7 @@ import kotlin.math.min
 import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
 import com.soundly.player.PlayerUiState
+import com.soundly.ui.componentes.ai.DirectorPresentation
 
 /**
  * The widest the two columns are allowed to get between them, centred in
@@ -158,6 +160,7 @@ internal fun LandscapePlayerBody(
     deviceIcon: ImageVector,
     modifier: Modifier = Modifier,
 ) {
+    val playhead = rememberPlayhead(state)
     var pane by remember { mutableStateOf(PlayerPane.Main) }
     val modernLyricLines = remember(state.lyrics) { prepareModernLyricLines(state) }
     val translationUi = rememberLyricsTranslation(
@@ -169,6 +172,7 @@ internal fun LandscapePlayerBody(
     val toggleLyrics: () -> Unit = {
         pane = if (pane == PlayerPane.Lyrics) PlayerPane.Main else PlayerPane.Lyrics
     }
+    LyricsRequestEffect { pane = PlayerPane.Lyrics }
     val toggleQueue: () -> Unit = {
         pane = if (pane == PlayerPane.Queue) PlayerPane.Main else PlayerPane.Queue
     }
@@ -266,6 +270,12 @@ internal fun LandscapePlayerBody(
                                 .shadow(elevation = 10.dp, shape = artShape, clip = false)
                                 .clip(artShape),
                         )
+                        DirectorPresentation(
+                            Modifier
+                                .size(width = artHeight * aspect, height = artHeight)
+                                .graphicsLayer { scaleX = coverScale.value; scaleY = coverScale.value }
+                                .clip(artShape),
+                        )
                     }
                     Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
                     PlayerActionRow(
@@ -330,7 +340,7 @@ internal fun LandscapePlayerBody(
                                     {
                                         CurrentLyricStrip(
                                             state = state,
-                                            playheadMs = state.positionMs,
+                                            position = playhead,
                                             isPlaying = isPlaying,
                                             trackKey = state.currentSongId,
                                             onClick = toggleLyrics,
@@ -342,9 +352,7 @@ internal fun LandscapePlayerBody(
                                 },
                                 scrubber = {
                                     PlayerScrubber(
-                                        shown = {
-                                            if (state.durationMs > 0) state.positionMs.toFloat() / state.durationMs else 0f
-                                        },
+                                        shown = { playheadFraction(playhead(), state.durationMs) },
                                         durationMs = state.durationMs,
                                         onScrub = { fraction -> onSeek((fraction * state.durationMs).toLong()) },
                                         onScrubFinished = {},
@@ -357,7 +365,7 @@ internal fun LandscapePlayerBody(
                                     TransportRow(
                                         isPlaying = isPlaying,
                                         isLoading = state.isLoading || state.isBuffering,
-                                        previousEnabled = state.canSkipPrevious || state.positionMs > 3_000L,
+                                        previousEnabled = rememberCanGoBack(state, playhead),
                                         nextEnabled = state.canSkipNext,
                                         onPrevious = onPrevious,
                                         onPlayPause = onPlayPause,
@@ -382,7 +390,7 @@ internal fun LandscapePlayerBody(
                             LyricsPanel(
                                 state = state,
                                 subLines = translationUi.subLines,
-                                playheadMs = state.positionMs,
+                                position = playhead,
                                 isPlaying = isPlaying,
                                 onSeekToLine = onSeekToLyricLine,
                                 trackKey = state.currentSongId,

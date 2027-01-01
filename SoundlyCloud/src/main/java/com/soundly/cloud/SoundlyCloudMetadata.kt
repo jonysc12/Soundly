@@ -98,7 +98,7 @@ suspend fun getMetadataFromMusicBrainz(title: String, artist: String): SongMetad
         val url = "https://musicbrainz.org/ws/2/recording/?query=$query&limit=3&fmt=json"
 
         val json = sharedHttpClient.newCall(
-            Request.Builder().url(url).addHeader("User-Agent", "SoundlyCloud/1.0")
+            Request.Builder().url(url).addHeader("User-Agent", "Soundly/2.0 (https://github.com/jonysc12/Soundly)")
                 .build()
         ).execute().use { response ->
             if (!response.isSuccessful) return@withContext null

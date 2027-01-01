@@ -84,6 +84,10 @@ import com.soundly.ui.componentes.listas.Cancion
 import com.soundly.ui.componentes.listas.ItemCancion
 import androidx.compose.foundation.clickable
 import com.soundly.ui.componentes.CloudMinimalCard
+import com.soundly.ui.componentes.rememberCargaPainter
+import com.soundly.ui.navigation.CircleCornerRadius
+import com.soundly.ui.navigation.containerTransformSource
+import com.soundly.ui.navigation.markContainerTransformTap
 import com.soundly.ui.screens.settings.SettingsLayout
 import com.soundly.ui.theme.SoundlyTheme
 import kotlinx.coroutines.Dispatchers
@@ -509,6 +513,7 @@ private fun PlaylistContentRows(
                     type = ResultType.PLAYLIST,
                 ),
                 onClick = { onOpenPlaylist(playlist) },
+                transitionKey = "account_playlist:${playlist.id}",
             )
         }
     }
@@ -526,9 +531,13 @@ private fun PeopleContentRows(people: List<ArtistSubscription>, onOpenArtist: (A
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         items(people, key = { it.id }) { person ->
+            val transitionKey = "account_artist:${person.id}"
             Row(
                 modifier = Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
-                    .clickable { onOpenArtist(person) }.padding(8.dp),
+                    .clickable {
+                        markContainerTransformTap(transitionKey, person.thumbnailUrl)
+                        onOpenArtist(person)
+                    }.padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -536,9 +545,12 @@ private fun PeopleContentRows(people: List<ArtistSubscription>, onOpenArtist: (A
                     model = person.thumbnailUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    placeholder = androidx.compose.ui.res.painterResource(R.drawable.carga),
-                    error = androidx.compose.ui.res.painterResource(R.drawable.carga),
-                    modifier = Modifier.size(60.dp).clip(CircleShape),
+                    placeholder = rememberCargaPainter(),
+                    error = rememberCargaPainter(),
+                    modifier = Modifier
+                        .size(60.dp)
+                        .containerTransformSource(transitionKey, CircleCornerRadius, person.thumbnailUrl)
+                        .clip(CircleShape),
                 )
                 Text(
                     text = person.name,

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -96,12 +98,34 @@ class DynamicIslandController @Inject constructor(
             if (enabled) spotifyImportManagerLazy.get().activeImports else flowOf(emptyList())
         }
 
+    /** Cuenta atrás del temporizador; solo late mientras hay uno activo y la isla está encendida. */
+    private val sleepRemainingFlow = combine(
+        preferences.map { it.enabled },
+        playbackManager.uiState.map { it.sleepTimerEndsAtMs },
+    ) { enabled, endsAtMs -> endsAtMs.takeIf { enabled } }
+        .distinctUntilChanged()
+        .flatMapLatest { endsAtMs ->
+            if (endsAtMs == null) {
+                flowOf(0L)
+            } else {
+                flow {
+                    while (true) {
+                        val remainingMs = (endsAtMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                        emit(remainingMs)
+                        if (remainingMs == 0L) break
+                        delay(1_000L)
+                    }
+                }
+            }
+        }
+
     private val activeTaskFlow = combine(
         playbackManager.uiState,
         activeDownloadsFlow,
         activeImportsFlow,
-    ) { player, downloads, imports ->
-        resolveActiveTask(player, downloads, imports)
+        sleepRemainingFlow,
+    ) { player, downloads, imports, sleepRemainingMs ->
+        resolveActiveTask(player, downloads, imports, sleepRemainingMs)
     }.distinctUntilChanged()
 
     private data class ControlFlags(
@@ -342,6 +366,7 @@ class DynamicIslandController @Inject constructor(
         player: PlayerUiState,
         downloads: Map<String, CacheDownloadProgress>,
         imports: List<ActiveSpotifyImport>,
+        sleepRemainingMs: Long,
     ): DynamicIslandTask? {
         val download = downloads.values.firstOrNull { it.error == null }
         if (download != null) {
@@ -392,12 +417,11 @@ class DynamicIslandController @Inject constructor(
             )
         }
 
-        val sleepMs = player.sleepRemainingMs
-        if (sleepMs != null && sleepMs > 0L) {
+        if (sleepRemainingMs > 0L) {
             return DynamicIslandTask(
                 kind = DynamicIslandTaskKind.SLEEP_TIMER,
                 title = context.getString(R.string.dynamic_island_task_sleep_timer),
-                subtitle = modernFormatTime(sleepMs),
+                subtitle = modernFormatTime(sleepRemainingMs),
                 progress = null,
             )
         }

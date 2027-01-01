@@ -1,5 +1,6 @@
 package com.soundly.ui.componentes
 
+import kotlin.math.abs
 import android.content.Context
 import android.database.ContentObserver
 import android.media.AudioManager
@@ -8,21 +9,15 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -35,11 +30,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -70,7 +62,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
@@ -250,20 +241,7 @@ private const val LOADING_MIN_MS = 600L
  */
 @Composable
 private fun MixSheen(heightState: State<Dp>, maxHeight: Dp, color: Color, vibrant: Boolean = false) {
-    val transition = rememberInfiniteTransition(label = "mixSheen")
-    val phaseState = transition.animateFloat(
-        initialValue = -SHEEN_BAND_FRACTION,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
-            // Se invierte en vez de reiniciar: un reinicio teletransporta la
-            // banda de vuelta a la orilla contraria cada segundo, y eso es un
-            // tirón que el ojo atrapa cada vez. El ping-pong no tiene orilla de
-            // la que caerse.
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "mixSheenPhase",
-    )
+    val clock = rememberAmbientClock(frameMs = AMBIENT_SMOOTH_FRAME_MS)
     Canvas(
         Modifier
             .fillMaxWidth()
@@ -274,7 +252,10 @@ private fun MixSheen(heightState: State<Dp>, maxHeight: Dp, color: Color, vibran
         val barH = heightState.value.toPx().coerceIn(1f, size.height)
         val top = (size.height - barH) / 2f
         val band = size.width * SHEEN_BAND_FRACTION
-        val x = phaseState.value * size.width
+        // Va y vuelve en vez de reiniciar: un reinicio teletransporta la banda de vuelta a la orilla
+        // contraria cada segundo, y eso es un tirón que el ojo atrapa cada vez.
+        val pingPong = 1f - abs(1f - 2f * ambientPhase(clock.longValue, 2_000))
+        val x = (-SHEEN_BAND_FRACTION + (1f + SHEEN_BAND_FRACTION) * pingPong) * size.width
         drawRoundRect(
             brush = Brush.horizontalGradient(
                 colorStops = arrayOf(

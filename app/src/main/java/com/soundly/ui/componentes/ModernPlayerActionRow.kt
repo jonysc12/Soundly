@@ -6,12 +6,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -68,6 +63,8 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.soundly.R
+import com.soundly.ui.componentes.ai.DirectorCaption
+import com.soundly.ui.componentes.ai.LocalDirecting
 import com.soundly.ui.theme.SoundlyMochiSurface
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,7 +92,7 @@ internal fun modernPlayerPlayingFromText(album: String?, fallback: String = "Que
 
 /**
  * The small caption naming what the player is playing out of. Tappable, back
- * to that place.
+ * to that place. While Soundly directs it says so instead, and opens the chat.
  */
 @Composable
 internal fun PlaybackOriginCaption(
@@ -106,16 +103,30 @@ internal fun PlaybackOriginCaption(
     modifier: Modifier = Modifier,
 ) {
     val chrome = LocalPlayerChrome.current
+    val style = MaterialTheme.typography.labelSmall.copy(
+        shadow = Shadow(
+            color = Color.Black.copy(alpha = if (chrome) 0.22f else 0.45f),
+            offset = Offset(0f, 1f),
+            blurRadius = if (chrome) 2.5f else 4f,
+        ),
+    )
+    val color = if (chrome) chromeWhite(CHROME_FULL_ALPHA) else LocalPlayerTint.current
+    LocalDirecting.current?.let { directing ->
+        DirectorCaption(
+            directing = directing,
+            style = style,
+            color = color,
+            contentPadding = contentPadding,
+            isCentered = textAlign == TextAlign.Center,
+            modifier = modifier,
+            textModifier = Modifier.additiveChrome(chrome),
+        )
+        return
+    }
     Text(
         text = text,
-        style = MaterialTheme.typography.labelSmall.copy(
-            shadow = Shadow(
-                color = Color.Black.copy(alpha = if (chrome) 0.22f else 0.45f),
-                offset = Offset(0f, 1f),
-                blurRadius = if (chrome) 2.5f else 4f,
-            ),
-        ),
-        color = if (chrome) chromeWhite(CHROME_FULL_ALPHA) else LocalPlayerTint.current,
+        style = style,
+        color = color,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         textAlign = textAlign,
@@ -241,16 +252,7 @@ internal fun ShimmerText(
     modifier: Modifier = Modifier,
     durationMillis: Int = 2200,
 ) {
-    val transition = rememberInfiniteTransition(label = "qualityShimmer")
-    val phase by transition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMillis, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "qualityShimmerPhase",
-    )
+    val clock = rememberAmbientClock(frameMs = AMBIENT_SMOOTH_FRAME_MS)
     Text(
         text = text,
         style = style,
@@ -262,6 +264,7 @@ internal fun ShimmerText(
             .drawWithContent {
                 drawContent()
                 val band = size.width * 0.45f
+                val phase = -0.35f + 1.7f * ambientPhase(clock.longValue, durationMillis)
                 val startX = phase * size.width - band * 0.5f
                 if (startX < size.width && startX + band > 0f && size.width > 0f) {
                     drawRect(
@@ -522,19 +525,26 @@ private fun Pill(
         shadowVisibility = { 0f },
         contentAlignment = Alignment.Center,
     ) {
-        if (chrome) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .vibrantChrome(true)
-                    .background(VibrantChromeInk.copy(alpha = 0.12f)),
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (chrome) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .vibrantChrome(true)
+                        .background(VibrantChromeInk.copy(alpha = 0.12f)),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxHeight(),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
             )
         }
-        Row(
-            modifier = Modifier.fillMaxHeight(),
-            verticalAlignment = Alignment.CenterVertically,
-            content = content,
-        )
     }
 }
 

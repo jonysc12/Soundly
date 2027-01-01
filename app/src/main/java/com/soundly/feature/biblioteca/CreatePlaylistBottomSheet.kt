@@ -6,8 +6,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,24 +15,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,27 +36,47 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.stringResource
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.soundly.R
 import com.soundly.data.service.PlaylistImportResult
+import com.soundly.feature.biblioteca.pages.CreateAccent
+import com.soundly.feature.biblioteca.pages.drawCoverPlates
+import com.soundly.feature.biblioteca.pages.rememberLibraryPress
+import com.soundly.feature.biblioteca.pages.rememberPressShape
+import com.soundly.ui.componentes.SoundlyMochiSheet
 import com.soundly.ui.componentes.SoundlyToast
 import com.soundly.ui.componentes.SoundlyToastState
 import kotlinx.coroutines.launch
+import ui.feice.mochi.basic.MochiActivityIndicator
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.shape.MochiExpressiveShapes
+import ui.feice.mochi.theme.LocalContentColor
+import ui.feice.mochi.theme.MochiDefaults
+import ui.feice.mochi.theme.MochiTheme
 
-private val CreateSheetTopShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
-private val CreateSheetDragHandleShape = RoundedCornerShape(50)
-private val CreateSheetArtworkShape = RoundedCornerShape(32.dp)
-private val CreateSheetControlShape = RoundedCornerShape(20.dp)
+private val SheetButtonHeight = 54.dp
+private val ArtworkRadius = 28.dp
+private val ArtworkShape = RoundedCornerShape(ArtworkRadius)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreatePlaylistBottomSheet(
     visible: Boolean,
@@ -85,7 +95,6 @@ fun CreatePlaylistBottomSheet(
     if (!visible) return
 
     val isEditMode = initialPlaylistId != null
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var playlistName by remember(initialName) { mutableStateOf(initialName ?: "") }
@@ -138,21 +147,12 @@ fun CreatePlaylistBottomSheet(
         }
     )
 
-    ModalBottomSheet(
+    SoundlyMochiSheet(
+        title = stringResource(if (isEditMode) R.string.playlist_edit_title else R.string.playlist_create_title),
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = CreateSheetTopShape,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 16.dp, bottom = 8.dp)
-                    .size(width = 48.dp, height = 6.dp)
-                    .clip(CreateSheetDragHandleShape)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-            )
-        }
-    ) {
+        expanded = true,
+        scrollable = false
+    ) { close ->
         Box(modifier = Modifier.fillMaxSize()) {
             // Toasts de estado de importación
             SoundlyToast(
@@ -181,7 +181,7 @@ fun CreatePlaylistBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -192,28 +192,17 @@ fun CreatePlaylistBottomSheet(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = if (isEditMode) stringResource(R.string.playlist_edit_title) else stringResource(R.string.playlist_create_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
                         text = when {
                             isEditMode -> stringResource(R.string.playlist_edit_desc)
                             isYouTubeDestination -> stringResource(R.string.playlist_create_desc_yt)
                             else -> stringResource(R.string.playlist_create_desc_local)
                         },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+                        style = MochiTheme.textStyles.subhead.copy(textAlign = TextAlign.Center),
+                        color = MochiTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
 
-                    Spacer(modifier = Modifier.height(36.dp))
+                    Spacer(modifier = Modifier.height(28.dp))
 
                     val artworkRequest = remember(context, selectedArtworkUri) {
                         selectedArtworkUri?.let { uri ->
@@ -225,83 +214,31 @@ fun CreatePlaylistBottomSheet(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.65f)
-                            .aspectRatio(1f)
-                            .clip(CreateSheetArtworkShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable(enabled = !isSaving) {
-                                pickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (artworkRequest != null) {
-                            AsyncImage(
-                                model = artworkRequest,
-                                contentDescription = stringResource(R.string.playlist_artwork_cd),
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
+                    PlaylistArtworkPicker(
+                        artwork = artworkRequest,
+                        enabled = !isSaving,
+                        onClick = {
+                            pickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
-                        } else {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AddPhotoAlternate,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(48.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = stringResource(R.string.playlist_add_photo),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
+                        },
+                    )
 
-                    Spacer(modifier = Modifier.height(36.dp))
+                    Spacer(modifier = Modifier.height(32.dp))
 
-                    OutlinedTextField(
+                    MochiTextField(
                         value = playlistName,
                         onValueChange = {
                             playlistName = it
                             errorMessage = null
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = {
-                            Text(
-                                stringResource(R.string.playlist_name_placeholder),
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center
-                            )
-                        },
-                        textStyle = MaterialTheme.typography.titleLarge.copy(textAlign = TextAlign.Center),
-                        singleLine = true,
+                        placeholder = stringResource(R.string.playlist_name_placeholder),
                         enabled = !isSaving,
-                        shape = CreateSheetControlShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                        )
+                        error = errorMessage,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                     )
 
-                    if (errorMessage != null) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    
                     // Espacio extra al final del scroll para que el TextField no quede pegado al borde
                     Spacer(modifier = Modifier.height(24.dp))
                 }
@@ -310,13 +247,13 @@ fun CreatePlaylistBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(
+                    MochiButton(
                         onClick = {
                             if (isEditMode) {
-                                onDismiss()
+                                close()
                             } else {
                                 importLauncher.launch(
                                     arrayOf("audio/x-mpegurl", "application/xspf+xml", "text/plain")
@@ -324,24 +261,25 @@ fun CreatePlaylistBottomSheet(
                             }
                         },
                         enabled = !isSaving,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp),
-                        shape = CreateSheetControlShape
+                        style = MochiButtonStyle.Tonal,
+                        // El tono del botón es el de la hoja: sin relleno propio no se distingue.
+                        colors = MochiButtonDefaults.colors(MochiButtonStyle.Tonal).copy(container = MochiDefaults.fill()),
+                        minHeight = SheetButtonHeight,
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = if (isEditMode) stringResource(R.string.button_cancel) else stringResource(R.string.button_import),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            text = stringResource(if (isEditMode) R.string.button_cancel else R.string.button_import),
+                            color = LocalContentColor.current,
+                            maxLines = 1,
                         )
                     }
 
-                    FilledTonalButton(
+                    MochiButton(
                         onClick = {
                             val artworkUri = selectedArtworkUri
                             if (playlistName.isBlank()) {
                                 errorMessage = context.getString(R.string.playlist_error_name_empty)
-                                return@FilledTonalButton
+                                return@MochiButton
                             }
 
                             isSaving = true
@@ -350,7 +288,7 @@ fun CreatePlaylistBottomSheet(
                                 if (isEditMode) {
                                     val changedArtwork = if (artworkUri == initialArtworkUri) null else artworkUri
                                     onUpdatePlaylist(initialPlaylistId!!, playlistName.trim(), changedArtwork)
-                                        .onSuccess { onDismiss() }
+                                        .onSuccess { close() }
                                         .onFailure { error ->
                                             errorMessage = error.message ?: context.getString(R.string.playlist_error_update_failed)
                                         }
@@ -361,7 +299,7 @@ fun CreatePlaylistBottomSheet(
                                         onCreatePlaylist(playlistName.trim(), artworkUri)
                                     }
                                     
-                                    result.onSuccess { onDismiss() }
+                                    result.onSuccess { close() }
                                         .onFailure { error ->
                                             errorMessage = error.message ?: context.getString(R.string.playlist_error_create_failed)
                                         }
@@ -370,30 +308,73 @@ fun CreatePlaylistBottomSheet(
                             }
                         },
                         enabled = !isSaving,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp),
-                        shape = CreateSheetControlShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
+                        minHeight = SheetButtonHeight,
+                        modifier = Modifier.weight(1f),
                     ) {
                         if (isSaving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.5.dp
-                            )
+                            MochiActivityIndicator(color = LocalContentColor.current)
                         } else {
                             Text(
-                                text = if (isEditMode) stringResource(R.string.button_save) else stringResource(R.string.playlist_btn_create),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                                text = stringResource(if (isEditMode) R.string.button_save else R.string.playlist_btn_create),
+                                color = LocalContentColor.current,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Portada con las láminas que la lista tendrá detrás en la Biblioteca; sin foto, la forma invita a elegir una. */
+@Composable
+private fun PlaylistArtworkPicker(artwork: ImageRequest?, enabled: Boolean, onClick: () -> Unit) {
+    val press = rememberLibraryPress()
+    val cs = MochiTheme.colorScheme
+    val tint = remember(cs) { CreateAccent.copy(alpha = if (cs.isDark) 0.24f else 0.13f).compositeOver(cs.surface) }
+    val plate = remember(cs) { CreateAccent.copy(alpha = if (cs.isDark) 0.34f else 0.22f).compositeOver(cs.surface) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth(0.56f)
+            .padding(vertical = 14.dp)
+            .mochiPressDeform()
+            .aspectRatio(1f)
+            .drawBehind { drawCoverPlates(plate, ArtworkRadius, press.amount) }
+            .clip(ArtworkShape)
+            .background(tint)
+            .clickable(
+                interactionSource = press.source,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.playlist_add_photo),
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (artwork != null) {
+            AsyncImage(
+                model = artwork,
+                contentDescription = stringResource(R.string.playlist_artwork_cd),
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(92.dp)
+                        .background(CreateAccent, rememberPressShape(press, MochiExpressiveShapes.Cookie9Sided, MochiExpressiveShapes.Flower)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, null, Modifier.size(38.dp), Color.White)
+                }
+                Text(
+                    text = stringResource(R.string.playlist_add_photo),
+                    style = MochiTheme.textStyles.subhead.copy(fontWeight = FontWeight.SemiBold),
+                    color = cs.onSurface,
+                )
             }
         }
     }

@@ -85,10 +85,13 @@ import com.soundly.ui.screens.settings.pages.InterfacePage
 import com.soundly.ui.screens.settings.pages.LyricsPage
 import com.soundly.ui.screens.settings.pages.MiniPlayerAnimationsPage
 import com.soundly.ui.screens.settings.pages.MiniPlayerStylePage
+import com.soundly.ui.screens.settings.pages.SoundlyCoreAiSettingsPage
+import com.soundly.ui.screens.settings.pages.SoundlySettingsPage
 import com.soundly.ui.screens.settings.pages.PlayerAnimationsPage
 import com.soundly.ui.screens.settings.pages.PlayerStylePage
 import com.soundly.ui.screens.settings.pages.SafePlaybackPage
 import com.soundly.ui.screens.settings.pages.SoundCloudSettingsPage
+import com.soundly.ui.screens.settings.pages.StoragePage
 import com.soundly.ui.screens.settings.pages.VisualEffectsPage
 import com.soundly.ui.screens.settings.pages.ThemeSettingsPage
 import com.soundly.ui.screens.settings.pages.VocalRemovalPage
@@ -183,6 +186,8 @@ internal fun SettingsScreen(
             "vocal_removal" -> viewModel.navigateTo(SettingsSection.VocalRemoval)
             "audio_output" -> viewModel.navigateTo(SettingsSection.AudioOutput)
             "visual_effects" -> viewModel.navigateTo(SettingsSection.VisualEffects)
+            "soundly" -> viewModel.navigateTo(SettingsSection.Soundly)
+            "soundly_core_ai" -> viewModel.navigateTo(SettingsSection.SoundlyCoreAi)
             "dynamic_island" -> showFeatureInDevelopment(
                 FeatureInDevelopmentRequest(
                     featureName = dynamicIslandTitle,
@@ -364,7 +369,17 @@ internal fun SettingsScreenContent(
                     )
                 }
 
+                SettingsSection.Soundly -> SoundlySettingsPage(
+                    onBack = popSection,
+                    onOpenSoundlyCloud = { pushSection(SettingsSection.SoundCloud) },
+                    onOpenSoundlyCoreAi = { pushSection(SettingsSection.SoundlyCoreAi) },
+                )
+
                 SettingsSection.SoundCloud -> SoundCloudSettingsPage(onBack = popSection)
+
+                SettingsSection.SoundlyCoreAi -> SoundlyCoreAiSettingsPage(onBack = popSection)
+
+                SettingsSection.Storage -> StoragePage(navigator = mochiNav, onBack = popSection)
 
                 SettingsSection.Audio -> AudioPage(
                     onBack = popSection,
@@ -868,7 +883,10 @@ private fun SettingsSection.routeKey(): String = when (this) {
     SettingsSection.AutoMix -> "automix"
     SettingsSection.VocalRemoval -> "vocal_removal"
     SettingsSection.General -> "general"
+    SettingsSection.Soundly -> "soundly"
     SettingsSection.SoundCloud -> "soundcloud"
+    SettingsSection.SoundlyCoreAi -> "soundly_core_ai"
+    SettingsSection.Storage -> "storage"
     SettingsSection.Interface -> "interface"
     SettingsSection.DynamicIsland -> "dynamic_island"
     SettingsSection.Theme -> "theme"
@@ -896,7 +914,10 @@ private fun sectionFromRoute(route: String): SettingsSection = when (route) {
     "automix" -> SettingsSection.AutoMix
     "vocal_removal" -> SettingsSection.VocalRemoval
     "general" -> SettingsSection.General
+    "soundly" -> SettingsSection.Soundly
     "soundcloud" -> SettingsSection.SoundCloud
+    "soundly_core_ai" -> SettingsSection.SoundlyCoreAi
+    "storage" -> SettingsSection.Storage
     "interface" -> SettingsSection.Interface
     "dynamic_island" -> SettingsSection.DynamicIsland
     "theme" -> SettingsSection.Theme

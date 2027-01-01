@@ -132,7 +132,7 @@ private interface MusicVideoEntryPoint {
 fun ArtworkMotion(
     song: Song?,
     lyrics: LyricsUiState,
-    positionMs: Long,
+    position: () -> Long,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
     onCoverChanged: (Float) -> Unit = {},
@@ -180,7 +180,7 @@ fun ArtworkMotion(
             MusicVideoLayer(
                 song = song,
                 lyrics = lyrics,
-                positionMs = positionMs,
+                position = position,
                 isPlaying = isPlaying,
                 play = true,
                 showLyrics = false,
@@ -263,7 +263,7 @@ private fun CoverMotionChip(
 internal fun MusicVideoLayer(
     song: Song,
     lyrics: LyricsUiState,
-    positionMs: Long,
+    position: () -> Long,
     isPlaying: Boolean,
     play: Boolean,
     showLyrics: Boolean,
@@ -285,7 +285,7 @@ internal fun MusicVideoLayer(
         val timed = parsed.count { it.endMs > it.startMs && it.startMs > 0L }
         if (timed >= 2) parsed else emptyList()
     }
-    val clock = rememberLyricClock(key = song.id, positionMs = positionMs, isPlaying = isPlaying)
+    val clock = rememberLyricClock(key = song.id, position = position, isPlaying = isPlaying)
     var video by remember(song.id) { mutableStateOf<PlayingVideo?>(null) }
     var attempt by remember(song.id) { mutableIntStateOf(0) }
     val videoQuality by cloud.effectiveVideoQuality.collectAsStateWithLifecycle()

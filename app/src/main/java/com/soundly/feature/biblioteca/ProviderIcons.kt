@@ -4,15 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,8 +24,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.soundly.R
 import com.soundly.data.importer.ImportProvider
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Iconos vectoriales propios y nítidos de cada servicio musical soportado por el importador
@@ -80,57 +72,6 @@ fun ProviderBrandIcon(
             ImportProvider.TIDAL -> TidalDiamondsGlyph(Modifier.size(size * 0.58f))
             ImportProvider.DEEZER -> DeezerHeartGlyph(Modifier.size(size * 0.54f))
             ImportProvider.SOUNDCLOUD -> SoundCloudGlyph(Modifier.size(size * 0.64f))
-        }
-    }
-}
-
-/**
- * Composición visual de los 6 proveedores soportados para la tarjeta **"Importar playlists"**
- * en la Biblioteca de Soundly (reemplazando el único icono verde de Spotify).
- */
-@Composable
-fun MultiProviderLibraryArt(modifier: Modifier = Modifier) {
-    val primary = MaterialTheme.colorScheme.primary
-    val topProviders = listOf(
-        ImportProvider.SPOTIFY,
-        ImportProvider.APPLE_MUSIC,
-        ImportProvider.YOUTUBE_MUSIC,
-    )
-    val bottomProviders = listOf(
-        ImportProvider.TIDAL,
-        ImportProvider.DEEZER,
-        ImportProvider.SOUNDCLOUD,
-    )
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        primary.copy(alpha = 0.18f),
-                        Color(0xFF171620),
-                        Color(0xFF111319),
-                    ),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                topProviders.forEach { provider ->
-                    ProviderBrandIcon(provider = provider, size = 38.dp, cornerRadius = 11.dp)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                bottomProviders.forEach { provider ->
-                    ProviderBrandIcon(provider = provider, size = 38.dp, cornerRadius = 11.dp)
-                }
-            }
         }
     }
 }

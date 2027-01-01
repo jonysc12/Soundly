@@ -1,5 +1,8 @@
 package com.soundly.feature.library.components
 
+import kotlinx.coroutines.delay
+import com.soundly.ui.componentes.PlaylistPickerSheet
+import androidx.compose.runtime.LaunchedEffect
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -15,36 +18,31 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
@@ -64,7 +62,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -72,23 +69,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soundly.R
 import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
 import com.soundly.data.model.generateArtistId
-import com.soundly.data.repository.MusicRepository
+import com.soundly.data.repository.CacheDownloadRepository
 import com.soundly.ui.componentes.edit.SongEditSheet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
-private val PlaylistSheetTopShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 private val SongDialogShape = RoundedCornerShape(24.dp)
 private val QuickActionChipShape = RoundedCornerShape(14.dp)
-private val PlaylistItemShape = RoundedCornerShape(14.dp)
-private val PlaylistItemThumbShape = RoundedCornerShape(12.dp)
+
+/** Margen para que un diálogo de Mochi termine su animación de salida antes de desmontarlo. */
+internal const val DIALOG_EXIT_MS = 260L
+
+/** Paso que reemplaza al menú al elegir una acción que necesita otra superficie. */
+private enum class SongMenuFollowUp { Playlists, Info, Artists, Delete }
 private val ArtistChoiceRowShape = RoundedCornerShape(12.dp)
 
 @Immutable
@@ -103,7 +102,6 @@ sealed interface SongMenuSource {
     ) : SongMenuSource
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SongOverflowMenuButton(
     song: Song,
@@ -246,7 +244,6 @@ private fun SongOverflowMenuButtonSheetHost(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SongOverflowMenu(
     song: Song,
@@ -266,6 +263,7 @@ fun SongOverflowMenu(
     onDeleteSong: () -> Unit,
     onOpenSleepTimer: (() -> Unit)? = null,
     onViewQueue: (() -> Unit)? = null,
+    onOpenSoundlyAi: (() -> Unit)? = null,
     onEditClick: (() -> Unit)? = null,
     showDeleteOption: Boolean = true,
     origin: Rect? = null,
@@ -273,10 +271,18 @@ fun SongOverflowMenu(
 ) {
     if (!showMenu) return
 
-    var showPlaylistSheet by remember(song.id) { mutableStateOf(false) }
-    var showInfoDialog by remember(song.id) { mutableStateOf(false) }
-    var showDeleteDialog by remember(song.id) { mutableStateOf(false) }
-    var showArtistChoiceDialog by remember(song.id) { mutableStateOf(false) }
+    // El menú vive en su propia ventana, por encima de las hojas y diálogos de Mochi: en cuanto se
+    // abre uno, lo reemplaza. Al cerrarse termina todo el flujo en vez de volver al menú.
+    var followUp by remember(song.id) { mutableStateOf<SongMenuFollowUp?>(null) }
+    var closingFollowUp by remember(song.id) { mutableStateOf(false) }
+    val closeFollowUp = { closingFollowUp = true }
+    val latestDismissRequest by rememberUpdatedState(onDismissRequest)
+    LaunchedEffect(closingFollowUp) {
+        if (closingFollowUp) {
+            delay(DIALOG_EXIT_MS)
+            latestDismissRequest()
+        }
+    }
 
     val artistNames = remember(song.artist) { song.artistNames }
     val navigation = LocalMediaNavigation.current
@@ -295,7 +301,16 @@ fun SongOverflowMenu(
     val launchShareFlow = LocalSongShareLauncher.current
     val menuScope = rememberCoroutineScope()
     var findingAlbum by remember(song) { mutableStateOf(false) }
-    val online = song.path.startsWith("http") || (song.albumId == 0L && song.thumbnailUrl?.startsWith("http") == true)
+    val ytVideoId = remember(song.id, song.path) { mediaActions.resolveYouTubeVideoId(song) }
+    val online = song.path.startsWith("http") ||
+        (song.albumId == 0L && song.thumbnailUrl?.startsWith("http") == true) ||
+        ytVideoId != null
+    val singleDownloadProgressMap by mediaActions.singleDownloadProgress.collectAsStateWithLifecycle()
+    val singleDownloadedIds by mediaActions.singleDownloadedVideoIds.collectAsStateWithLifecycle()
+    val allDownloadedIds by mediaActions.allDownloadedVideoIds.collectAsStateWithLifecycle()
+    val songDownloadPercent = ytVideoId?.let { singleDownloadProgressMap[it] }
+    val isInSingleDownloads = ytVideoId != null && ytVideoId in singleDownloadedIds
+    val isDownloadedElsewhere = ytVideoId != null && !isInSingleDownloads && ytVideoId in allDownloadedIds
 
     val deleteContext = remember(source, context) {
         when (source) {
@@ -305,7 +320,13 @@ fun SongOverflowMenu(
                 deleteMessageForSource(context, source)
             )
             is SongMenuSource.Playlist -> {
-                if (source.isAutoGenerated) {
+                if (source.playlistId == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) {
+                    Triple(
+                        context.getString(R.string.quick_action_remove_download),
+                        context.getString(R.string.quick_action_remove_download),
+                        deleteMessageForSource(context, source)
+                    )
+                } else if (source.isAutoGenerated) {
                     Triple(
                         context.getString(R.string.menu_remove_from_favorites),
                         context.getString(R.string.dialog_remove_from_favorites_title),
@@ -325,7 +346,7 @@ fun SongOverflowMenu(
     val artworkUri = remember(song.id, song.albumId, song.thumbnailUrl) { song.artworkUri }
     val isPlayerPopover = presentation == MediaMenuPresentation.PlayerPopover
 
-    if (!showPlaylistSheet) {
+    if (followUp == null) {
         MediaContextMenuDialog(
             itemKey = song.id,
             onDismissRequest = onDismissRequest,
@@ -369,8 +390,60 @@ fun SongOverflowMenu(
                     text = stringResource(R.string.menu_add_to_playlist),
                     icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     isPlayerPopover = isPlayerPopover,
-                    onClick = { showPlaylistSheet = true },
+                    onClick = { followUp = SongMenuFollowUp.Playlists },
                 )
+            }
+            if (ytVideoId != null) {
+                item(key = "download_song", contentType = "menu_item") {
+                    when {
+                        songDownloadPercent != null -> SongOverflowActionRow(
+                            text = stringResource(R.string.quick_action_download_progress, songDownloadPercent),
+                            icon = Icons.Rounded.Close,
+                            isPlayerPopover = isPlayerPopover,
+                            onClick = {
+                                mediaActions.cancelSongDownload(ytVideoId)
+                                onDismissRequest()
+                            },
+                        )
+                        isInSingleDownloads -> SongOverflowActionRow(
+                            text = stringResource(R.string.quick_action_remove_download),
+                            icon = Icons.Rounded.DownloadDone,
+                            tintOverride = MaterialTheme.colorScheme.primary,
+                            isPlayerPopover = isPlayerPopover,
+                            onClick = {
+                                mediaActions.removeDownloadedSong(ytVideoId)
+                                onDismissRequest()
+                            },
+                        )
+                        isDownloadedElsewhere -> SongOverflowActionRow(
+                            text = stringResource(R.string.menu_download_already_saved),
+                            icon = Icons.Rounded.DownloadDone,
+                            tintOverride = MaterialTheme.colorScheme.primary,
+                            isPlayerPopover = isPlayerPopover,
+                            onClick = {
+                                mediaActions.downloadSong(song)
+                                Toast.makeText(
+                                    context,
+                                    context.getString(
+                                        R.string.toast_song_saved_to_downloads,
+                                        context.getString(R.string.downloads_playlist_title),
+                                    ),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                onDismissRequest()
+                            },
+                        )
+                        else -> SongOverflowActionRow(
+                            text = stringResource(R.string.quick_action_download),
+                            icon = Icons.Rounded.Download,
+                            isPlayerPopover = isPlayerPopover,
+                            onClick = {
+                                mediaActions.downloadSong(song)
+                                onDismissRequest()
+                            },
+                        )
+                    }
+                }
             }
             if (song.albumId != 0L || (online && navigation != null)) item(key = "go_album", contentType = "menu_item") {
                 SongOverflowActionRow(
@@ -412,7 +485,7 @@ fun SongOverflowMenu(
                     isPlayerPopover = isPlayerPopover,
                     onClick = {
                         if (artistNames.size > 1) {
-                            showArtistChoiceDialog = true
+                            followUp = SongMenuFollowUp.Artists
                         } else {
                             onDismissRequest()
                             openArtist(generateArtistId(artistNames.first()))
@@ -427,6 +500,14 @@ fun SongOverflowMenu(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
                     )
                 }
+            }
+            if (isPlayerPopover && onOpenSoundlyAi != null) item(key = "soundly_ai", contentType = "menu_item") {
+                SongOverflowActionRow(
+                    text = stringResource(R.string.soundly_chat_title),
+                    icon = Icons.Rounded.AutoAwesome,
+                    isPlayerPopover = true,
+                    onClick = { onDismissRequest(); onOpenSoundlyAi() },
+                )
             }
             if (isPlayerPopover && openQueue != null) item(key = "queue", contentType = "menu_item") {
                 SongOverflowActionRow(
@@ -468,7 +549,7 @@ fun SongOverflowMenu(
                     text = stringResource(R.string.menu_information),
                     icon = Icons.Rounded.Info,
                     isPlayerPopover = isPlayerPopover,
-                    onClick = { showInfoDialog = true },
+                    onClick = { followUp = SongMenuFollowUp.Info },
                 )
             }
             if (onEditClick != null && !song.path.startsWith("http")) item(key = "edit", contentType = "menu_item") {
@@ -501,105 +582,42 @@ fun SongOverflowMenu(
                     icon = Icons.Rounded.Delete,
                     tintOverride = MaterialTheme.colorScheme.error,
                     isPlayerPopover = isPlayerPopover,
-                    onClick = { showDeleteDialog = true },
+                    onClick = { followUp = SongMenuFollowUp.Delete },
                 )
             }
         }
-    } else {
-        val playlistSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showPlaylistSheet = false },
-            sheetState = playlistSheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
-            scrimColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.32f),
-            shape = PlaylistSheetTopShape,
-            dragHandle = {
-                Box(
-                    modifier = Modifier
-                        .padding(vertical = 12.dp)
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f))
-                )
-            }
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showPlaylistSheet = false }) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, null)
-                    }
-                    Text(
-                        text = stringResource(R.string.menu_add_to_playlist_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.menu_manage_playlists_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-
-                if (userPlaylists.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.menu_no_playlists),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 20.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(userPlaylists, key = { it.id }, contentType = { "playlist_row" }) { playlist ->
-                            val normalizedId = playlist.id.removePrefix("VL")
-                            val alreadyAdded = playlist.id in playlistIdsContainingSong ||
-                                playlistIdsContainingSong.any { it.removePrefix("VL") == normalizedId }
-                            PlaylistItem(
-                                playlist = playlist,
-                                alreadyAdded = alreadyAdded,
-                                onClick = {
-                                    if (alreadyAdded) {
-                                        val customRemove = onRemoveFromPlaylist
-                                        if (customRemove != null) {
-                                            customRemove(playlist.id)
-                                        } else {
-                                            mediaActions.removeFromPlaylist(song, playlist.id)
-                                        }
-                                    } else {
-                                        onAddToPlaylist(playlist.id)
-                                    }
-                                    showPlaylistSheet = false
-                                    onDismissRequest()
-                                }
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-            }
+    } else if (followUp == SongMenuFollowUp.Playlists) {
+        val containingIds = remember(playlistIdsContainingSong) {
+            playlistIdsContainingSong.mapTo(HashSet()) { it.removePrefix("VL") }
         }
+        val isAdded = { playlist: Playlist -> playlist.id.removePrefix("VL") in containingIds }
+        PlaylistPickerSheet(
+            title = stringResource(R.string.menu_add_to_playlist_title),
+            description = stringResource(R.string.menu_manage_playlists_desc),
+            playlists = userPlaylists,
+            addedLabel = stringResource(R.string.playlist_item_tap_to_remove),
+            isAdded = isAdded,
+            onDismissRequest = onDismissRequest,
+            onSelect = { playlist ->
+                when {
+                    !isAdded(playlist) -> onAddToPlaylist(playlist.id)
+                    onRemoveFromPlaylist != null -> onRemoveFromPlaylist(playlist.id)
+                    else -> mediaActions.removeFromPlaylist(song, playlist.id)
+                }
+            },
+        )
     }
 
     MochiDialog(
-        visible = showInfoDialog,
-        onDismissRequest = { showInfoDialog = false },
+        visible = followUp == SongMenuFollowUp.Info && !closingFollowUp,
+        onDismissRequest = closeFollowUp,
         title = stringResource(R.string.dialog_info_title),
         dismissOnOutsideTap = true,
         actions = persistentListOf(
             MochiDialogAction(
                 label = stringResource(R.string.button_close),
                 role = MochiDialogActionRole.Primary,
-                onClick = { showInfoDialog = false },
+                onClick = closeFollowUp,
             ),
         ),
     ) {
@@ -608,20 +626,26 @@ fun SongOverflowMenu(
             SongInfoRow(label = stringResource(R.string.info_label_artist), value = song.artist)
             SongInfoRow(label = stringResource(R.string.info_label_album), value = song.album)
             SongInfoRow(label = stringResource(R.string.info_label_duration), value = remember(song.duration) { song.duration.formatDuration() })
-            SongInfoRow(label = stringResource(R.string.info_label_path), value = song.path)
+            // La ruta de un tema en línea es una URL firmada y caduca; el enlace público sí sirve.
+            when {
+                !song.path.startsWith("http") && song.path.isNotBlank() ->
+                    SongInfoRow(label = stringResource(R.string.info_label_path), value = song.path)
+                ytVideoId != null ->
+                    SongInfoRow(label = stringResource(R.string.info_label_link), value = "music.youtube.com/watch?v=$ytVideoId")
+            }
         }
     }
 
     MochiDialog(
-        visible = showArtistChoiceDialog,
-        onDismissRequest = { showArtistChoiceDialog = false },
+        visible = followUp == SongMenuFollowUp.Artists && !closingFollowUp,
+        onDismissRequest = closeFollowUp,
         title = stringResource(R.string.dialog_select_artist_title),
         dismissOnOutsideTap = true,
         actions = persistentListOf(
             MochiDialogAction(
                 label = stringResource(R.string.button_cancel),
                 role = MochiDialogActionRole.Cancel,
-                onClick = { showArtistChoiceDialog = false },
+                onClick = closeFollowUp,
             ),
         ),
     ) {
@@ -632,7 +656,6 @@ fun SongOverflowMenu(
                         .fillMaxWidth()
                         .clip(ArtistChoiceRowShape)
                         .clickable {
-                            showArtistChoiceDialog = false
                             onDismissRequest()
                             openArtist(generateArtistId(name))
                         }
@@ -648,21 +671,20 @@ fun SongOverflowMenu(
     }
 
     MochiDialog(
-        visible = showDeleteDialog,
-        onDismissRequest = { showDeleteDialog = false },
+        visible = followUp == SongMenuFollowUp.Delete && !closingFollowUp,
+        onDismissRequest = closeFollowUp,
         title = deleteContext.second,
         message = deleteContext.third,
         actions = persistentListOf(
             MochiDialogAction(
                 label = stringResource(R.string.button_cancel),
                 role = MochiDialogActionRole.Cancel,
-                onClick = { showDeleteDialog = false },
+                onClick = closeFollowUp,
             ),
             MochiDialogAction(
                 label = stringResource(R.string.button_delete),
                 role = MochiDialogActionRole.Destructive,
                 onClick = {
-                    showDeleteDialog = false
                     onDeleteSong()
                     onDismissRequest()
                 },
@@ -899,88 +921,6 @@ internal fun MenuItemWithIcon(text: String, icon: ImageVector, tintOverride: Col
 }
 
 @Composable
-private fun PlaylistItem(playlist: Playlist, alreadyAdded: Boolean, onClick: () -> Unit) {
-    val context = LocalContext.current
-    val artRequest = remember(context, playlist.artworkUri) {
-        playlist.artworkUri?.let { uri ->
-            ImageRequest.Builder(context)
-                .data(uri)
-                .size(126)
-                .crossfade(true)
-                .allowHardware(true)
-                .build()
-        }
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(PlaylistItemShape)
-            .background(
-                if (alreadyAdded) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-            )
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(PlaylistItemThumbShape)
-                .background(
-                    if (alreadyAdded) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (artRequest != null) {
-                AsyncImage(
-                    model = artRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize()
-                )
-            } else {
-                Icon(
-                    imageVector = if (alreadyAdded) Icons.Rounded.CheckCircle else Icons.Rounded.LibraryMusic,
-                    contentDescription = null,
-                    tint = if (alreadyAdded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.size(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            val playlistName = if (playlist.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID) {
-                stringResource(R.string.liked_songs_title)
-            } else {
-                playlist.name
-            }
-            Text(
-                text = playlistName,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = if (alreadyAdded) stringResource(R.string.playlist_item_tap_to_remove) else stringResource(R.string.playlist_item_add_here),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (alreadyAdded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (alreadyAdded) {
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun SongInfoRow(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -990,7 +930,14 @@ private fun SongInfoRow(label: String, value: String) {
 
 private fun deleteMessageForSource(context: Context, source: SongMenuSource): String = when (source) {
     SongMenuSource.Library -> context.getString(R.string.dialog_delete_from_library_message)
-    is SongMenuSource.Playlist -> if (source.isAutoGenerated) context.getString(R.string.dialog_remove_from_favorites_message) else context.getString(R.string.dialog_remove_from_playlist_message)
+    is SongMenuSource.Playlist -> when {
+        source.playlistId == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID ->
+            context.getString(R.string.dialog_remove_download_message)
+        source.isAutoGenerated ->
+            context.getString(R.string.dialog_remove_from_favorites_message)
+        else ->
+            context.getString(R.string.dialog_remove_from_playlist_message)
+    }
 }
 
 private fun Long.formatDuration(): String {

@@ -20,15 +20,21 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -38,6 +44,8 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -46,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.unit.sp
@@ -55,7 +64,12 @@ import androidx.lifecycle.compose.currentStateAsState
 import com.soundly.R
 import com.soundly.data.model.Song
 import com.soundly.data.repository.LyricsStyle
+import com.soundly.player.LyricsRequestEffect
 import com.soundly.player.PlayerUiState
+import com.soundly.ui.componentes.ai.DirectorCaption
+import com.soundly.ui.componentes.ai.DirectorPresentation
+import com.soundly.ui.componentes.ai.LocalDirecting
+import com.soundly.ui.componentes.ai.PresentationScrim
 import com.soundly.ui.theme.rememberSoundlyBackdrop
 import ui.feice.mochi.effect.elastic.mochiPressDeform
 import ui.feice.mochi.effect.glass.mochiBackdropSource
@@ -99,6 +113,7 @@ internal fun VinylPlayerBody(
     preview: Boolean = false,
     covered: Boolean = false,
     windowInsets: WindowInsets = WindowInsets.safeDrawing,
+    stageTint: () -> Color = { tint },
 ) {
     val slot = LocalMusicVideoPresented.current
     val expanded by remember(slot) { derivedStateOf { slot() } }
@@ -107,11 +122,11 @@ internal fun VinylPlayerBody(
     val video = videoAllowed && videoEnabled
     val stageColor = lerp(Color(0xFF171518), tint, 0.34f)
     val ink = lerp(Color.White, tint, 0.16f)
-    val progress = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
+    val playhead = rememberPlayhead(state)
+    val durationMs = state.durationMs
+    val progress: () -> Float = remember(playhead, durationMs) { { playheadFraction(playhead(), durationMs) } }
+    val canStageLyrics = rememberCanStageContent() && !preview
+    val playerAwake = LocalPlayerAwake.current
 
     var lyricsOpen by remember { mutableStateOf(false) }
     val hasLyrics = state.lyrics.syncedLines.isNotEmpty() ||
@@ -133,9 +148,12 @@ internal fun VinylPlayerBody(
     LaunchedEffect(expanded) {
         if (!expanded) lyricsOpen = false
     }
+    // Solo desplegado: al plegarse se cierra la letra, y una petición atendida antes se perdería.
+    if (expanded && !preview) LyricsRequestEffect { lyricsOpen = true }
 
-    BackHandler(enabled = lyricsOpen) {
-        lyricsOpen = false
+    // Se registra al abrir la letra: el reproductor se monta antes de verse, y atiende el gesto el último en llegar.
+    if (lyricsOpen) {
+        BackHandler { lyricsOpen = false }
     }
 
     val toggleLyrics: () -> Unit = {
@@ -162,7 +180,7 @@ internal fun VinylPlayerBody(
         LocalPlayerTint provides ink,
         LocalPlayerMochiBackdrop provides vinylBackdrop,
     ) {
-        BoxWithConstraints(
+        Box(
             modifier
                 .fillMaxSize(),
         ) {
@@ -170,19 +188,39 @@ internal fun VinylPlayerBody(
                 Modifier
                     .matchParentSize()
                     .mochiBackdropSource(vinylBackdrop)
-                    .background(Brush.verticalGradient(listOf(stageColor, Color(0xFF100F12)))),
+                    .drawWithCache {
+                        val stage = Brush.verticalGradient(
+                            listOf(lerp(Color(0xFF171518), stageTint(), 0.34f), Color(0xFF100F12)),
+                        )
+                        onDrawBehind { drawRect(stage) }
+                    },
             )
-            BoxWithConstraints(
+            // Lo que medirá la zona útil, para componerla con el resto y no durante la medida.
+            val viewport = LocalPlayerViewport.current
+            val density = LocalDensity.current
+            val layoutDirection = LocalLayoutDirection.current
+            val expectedRoot = remember(viewport, density, layoutDirection, windowInsets) {
+                if (viewport == IntSize.Zero) IntSize.Zero else Snapshot.withoutReadObservation {
+                    IntSize(
+                        viewport.width - windowInsets.getLeft(density, layoutDirection) -
+                            windowInsets.getRight(density, layoutDirection),
+                        viewport.height - windowInsets.getTop(density) - windowInsets.getBottom(density),
+                    )
+                }
+            }
+            KnownSizeBox(
+                expectedRoot,
                 Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(windowInsets),
             ) {
+            val rootSize = IntSize(constraints.maxWidth, constraints.maxHeight)
             val rootW = maxWidth
             val rootH = maxHeight
             val wide = rootW > rootH && rootW >= 540.dp
             val short = rootH < 610.dp
             val sideControls = !wide && !short && !video
-            val previousAvailable = state.canSkipPrevious || state.positionMs > 3_000L
+            val previousAvailable = rememberCanGoBack(state, playhead)
             val swipeNext by rememberUpdatedState(onNext)
             val swipePrevious by rememberUpdatedState(onPrevious)
             val swipeRecord = if (preview || lyricsOpen) {
@@ -210,22 +248,53 @@ internal fun VinylPlayerBody(
                         .padding(top = 10.dp, bottom = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val directing = LocalDirecting.current
                     Box(
                         modifier = Modifier
-                            .width(36.dp)
                             .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(ink.copy(alpha = 0.28f)),
-                    )
+                            .then(
+                                if (directing != null) {
+                                    Modifier
+                                } else {
+                                    Modifier.width(36.dp).clip(RoundedCornerShape(2.dp)).background(ink.copy(alpha = 0.28f))
+                                },
+                            ),
+                    ) {
+                        // Ocupa el sitio del asa y nada más: el disco llega casi hasta arriba.
+                        if (directing != null) {
+                            DirectorCaption(
+                                directing = directing,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ink.copy(alpha = 0.82f),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                modifier = Modifier
+                                    .wrapContentHeight(unbounded = true)
+                                    .offset(y = (-3).dp)
+                                    .widthIn(max = 320.dp),
+                            )
+                        }
+                    }
                 }
 
                 // ==================== MAIN STAGE + INTEGRATED CHOREOGRAPHED MORPH ====================
                 if (!wide && !short) {
-                    BoxWithConstraints(
+                    // Lo que dejan el asa de arriba y la fila de botones de abajo.
+                    val expectedStage = remember(rootSize, viewport, density) {
+                        if (viewport == IntSize.Zero) IntSize.Zero else with(density) {
+                            IntSize(
+                                rootSize.width,
+                                rootSize.height - (10.dp.roundToPx() + 4.dp.roundToPx() * 2) -
+                                    (8.dp.roundToPx() + 14.dp.roundToPx() + BOTTOM_ACTION_SIZE.roundToPx()),
+                            )
+                        }
+                    }
+                    KnownSizeBox(
+                        expectedStage,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
                     ) {
+                        val stageSize = IntSize(constraints.maxWidth, constraints.maxHeight)
                         val bodyW = maxWidth
                         val bodyH = maxHeight
                         val sideInset = ((bodyW - 540.dp) / 2).coerceAtLeast(0.dp)
@@ -287,6 +356,7 @@ internal fun VinylPlayerBody(
                                     collapsedWidth = MINI_CRT_WIDTH,
                                     stageHeightOverride = stageH,
                                     lyricsOpen = lyricsOpen,
+                                    knownSize = stageSize,
                                     modifier = Modifier.fillMaxSize().then(swipeRecord),
                                 )
                             } else {
@@ -306,10 +376,20 @@ internal fun VinylPlayerBody(
                                     collapsedRadius = MINI_VINYL_RADIUS,
                                     stageHeightOverride = stageH,
                                     tonearmRetracted = lyricsOpen,
+                                    knownSize = stageSize,
                                     modifier = Modifier.fillMaxSize().then(swipeRecord),
                                 )
                             }
                         }
+
+                        // La presentación de cada tema, sobre el disco.
+                        DirectorPresentation(
+                            scrim = PresentationScrim.HALO,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(minOf(stageH, bodyW * 1.3f))
+                                .graphicsLayer { alpha = (1f - 3f * lyricsT()).coerceIn(0f, 1f) },
+                        )
 
                         // 2. Staggered side transport pills (Audio mode) or horizontal transport rail (Video mode)
                         if (sideControls) {
@@ -378,7 +458,7 @@ internal fun VinylPlayerBody(
                             ) {
                                 CurrentLyricStrip(
                                     state = state,
-                                    playheadMs = state.positionMs,
+                                    position = playhead,
                                     isPlaying = state.isPlaying && presented && !preview && !lyricsOpen,
                                     trackKey = state.currentSongId,
                                     onClick = { if (!lyricsOpen) lyricsOpen = true },
@@ -389,22 +469,33 @@ internal fun VinylPlayerBody(
                         }
 
                         // 4. Rising Full-Height Lyrics Stage (mounted only while visible, zero inline style bar!)
-                        if (lyricsMounted) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = LYRICS_STAGE_TOP)
-                                    .graphicsLayer {
-                                        val panelT = ((lyricsT() - 0.16f) / 0.84f).coerceIn(0f, 1f)
-                                        alpha = panelT
-                                        translationY = (1f - panelT) * 44.dp.toPx()
-                                        val s = 0.965f + 0.035f * panelT
-                                        scaleX = s
-                                        scaleY = s
-                                    },
-                            ) {
+                        //    La letra se prepara con el reproductor ya abierto y quieto; al tocarla solo sube.
+                        val lyricsInput = remember(
+                            state.lyrics, state.isPlaying, state.currentSongId, state.title, state.artist,
+                            state.durationMs, state.vocalLevel, state.isVocalProcessing, state.vocalModelAvailable,
+                        ) { state }
+                        StagedContent(
+                            visible = { lyricsMounted },
+                            input = lyricsInput,
+                            prepare = { canStageLyrics && expanded },
+                            prepareDelayMs = PANEL_PREPARE_DELAY_MS,
+                            urgent = { lyricsOpen },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = LYRICS_STAGE_TOP)
+                                .graphicsLayer {
+                                    val panelT = ((lyricsT() - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                                    alpha = panelT
+                                    translationY = (1f - panelT) * 44.dp.toPx()
+                                    val s = 0.965f + 0.035f * panelT
+                                    scaleX = s
+                                    scaleY = s
+                                },
+                        ) { panelState ->
+                            val panelAwake = remember(playerAwake) { { lyricsMounted && playerAwake() } }
+                            CompositionLocalProvider(LocalPlayerAwake provides panelAwake) {
                                 VinylLyricsStage(
-                                    state = state,
+                                    state = panelState,
                                     lyricsStyle = lyricsStyle,
                                     onSeek = onSeek,
                                     onVocalLevelChange = onVocalLevelChange,
@@ -461,7 +552,11 @@ internal fun VinylPlayerBody(
                                     ).roundToPx()
                                     val endPad = lerpDp(sideInset + 24.dp, sideInset + headerRightReserve, t).roundToPx()
                                     val y = lerpDp(creditsRestY, HEADER_TOP + 4.dp, t).roundToPx()
-                                    val targetW = (constraints.maxWidth - startX - endPad).coerceAtLeast(100.dp.roundToPx())
+                                    val room = (constraints.maxWidth - startX - endPad).coerceAtLeast(100.dp.roundToPx())
+                                    // En vuelo el ancho avanza a saltos: volver a componer las dos líneas de texto en
+                                    // cada fotograma no se nota y era lo más caro del recorrido.
+                                    val step = if (t > 0f && t < 1f && !textAlignCentered) 8.dp.roundToPx() else 1
+                                    val targetW = room - room % step
                                     val placeable = measurable.measure(
                                         Constraints(
                                             minWidth = targetW,
@@ -641,10 +736,11 @@ internal fun VinylPlayerBody(
                                                 modifier = Modifier.fillMaxSize().then(swipeRecord),
                                             )
                                         }
+                                        DirectorPresentation(Modifier.fillMaxSize(), PresentationScrim.HALO)
                                     }
                                     if (showLyricsPreview) {
                                         CurrentLyricStrip(
-                                            state = state, playheadMs = state.positionMs,
+                                            state = state, position = playhead,
                                             isPlaying = state.isPlaying && presented && !preview,
                                             trackKey = state.currentSongId, onClick = { lyricsOpen = true },
                                             modifier = Modifier.padding(horizontal = 24.dp), preview = preview,
@@ -701,10 +797,11 @@ internal fun VinylPlayerBody(
                                                 modifier = Modifier.fillMaxSize().then(swipeRecord),
                                             )
                                         }
+                                        DirectorPresentation(Modifier.fillMaxSize(), PresentationScrim.HALO)
                                     }
                                     if (showLyricsPreview) {
                                         CurrentLyricStrip(
-                                            state = state, playheadMs = state.positionMs,
+                                            state = state, position = playhead,
                                             isPlaying = state.isPlaying && presented && !preview,
                                             trackKey = state.currentSongId, onClick = { lyricsOpen = true },
                                             modifier = Modifier.padding(horizontal = 24.dp), preview = preview,
@@ -823,6 +920,8 @@ private fun VinylTransport(
         initializedFav = true
     }
 
+    val previousEnabled = rememberCanGoBack(state, rememberPlayhead(state))
+
     fun Modifier.staggeredExit(index: Int): Modifier = if (horizontal) {
         this
     } else {
@@ -848,14 +947,14 @@ private fun VinylTransport(
             enabled = interactive,
             highlighted = state.isCurrentSongFavorite,
             iconSize = 21.dp,
-            iconScale = heartBounce.value,
+            iconScale = { heartBounce.value },
             modifier = Modifier.staggeredExit(0),
         )
         VinylPainterPill(
             painter = painterResource(R.drawable.ic_player_previous),
             label = stringResource(R.string.cd_previous),
             onClick = onPrevious,
-            enabled = interactive && (state.canSkipPrevious || state.positionMs > 3_000L),
+            enabled = interactive && previousEnabled,
             iconSize = 24.dp,
             heightScale = PLAYER_SKIP_HEIGHT_SCALE,
             modifier = Modifier.staggeredExit(1),
@@ -894,7 +993,7 @@ private fun VinylVectorPill(
     highlighted: Boolean = false,
     loading: Boolean = false,
     iconSize: Dp = 22.dp,
-    iconScale: Float = 1f,
+    iconScale: () -> Float = { 1f },
 ) {
     Surface(
         onClick = onClick,
@@ -917,8 +1016,8 @@ private fun VinylVectorPill(
                     modifier = Modifier
                         .size(iconSize)
                         .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            scaleX = iconScale()
+                            scaleY = iconScale()
                         },
                 )
             }

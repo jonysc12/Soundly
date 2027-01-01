@@ -200,7 +200,8 @@ class CloudRepository @Inject constructor(
     suspend fun fetchTrackingPlayerResponse(videoId: String): JSONObject? =
         playbackTracker.fetchTrackingPlayerResponse(videoId)
 
-    fun warmUpPoTokens() = configClient.warmUpPoTokens()
+    /** @param awaitQuietUi se espera justo antes de crear el WebView, que ocupa el hilo principal. */
+    fun warmUpPoTokens(awaitQuietUi: suspend () -> Unit = {}) = configClient.warmUpPoTokens(awaitQuietUi)
 
     fun updateCookies(cookies: String?) = configClient.updateCookies(cookies)
 
@@ -234,6 +235,13 @@ class CloudRepository @Inject constructor(
 
     suspend fun resolveMutedVideo(videoId: String, forceRefresh: Boolean = false): MutedVideo? =
         captionsSponsorBlock.resolveMutedVideo(videoId, forceRefresh)
+
+    suspend fun resolveCastVideo(
+        videoId: String?,
+        title: String,
+        artist: String,
+        forceRefresh: Boolean = false,
+    ): CastVideoStream? = captionsSponsorBlock.resolveCastVideo(videoId, title, artist, forceRefresh)
 
     suspend fun fetchMusicVideoIntroOffsetMs(videoId: String): Long? =
         captionsSponsorBlock.fetchMusicVideoIntroOffsetMs(videoId)
@@ -286,6 +294,9 @@ class CloudRepository @Inject constructor(
         artist: String,
         limit: Int = 25,
     ): List<Song> = catalogService.getAutoplayQueue(videoId, title, artist, limit)
+
+    /** Pistas afines a una canción concreta (la radio de YouTube Music). */
+    suspend fun getSongRadio(videoId: String): List<Song> = catalogService.getSongRadio(videoId)
 
     fun tasteShelves(seeds: List<CloudHomeItem>): Flow<CloudHomeSection> =
         catalogService.tasteShelves(seeds)
@@ -377,6 +388,7 @@ class CloudRepository @Inject constructor(
         onProgress: (Int) -> Unit = {},
         notify: Boolean = true,
         onWaitingForNetwork: (Boolean) -> Unit = {},
+        onError: (String) -> Unit = {},
     ): String? {
         return com.soundly.cloud.downloadSong(
             context = context,
@@ -385,6 +397,7 @@ class CloudRepository @Inject constructor(
             targetDir = targetDir,
             notify = notify,
             onWaitingForNetwork = onWaitingForNetwork,
+            onError = onError,
             onProgress = onProgress,
         )
     }

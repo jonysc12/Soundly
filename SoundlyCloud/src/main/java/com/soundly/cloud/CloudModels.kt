@@ -173,6 +173,19 @@ data class MutedVideo(
     val topicAudio: Boolean,
 )
 
+/**
+ * Stream de vídeo con audio multiplexado (ej. MP4 H.264 + AAC) listo para
+ * transmitirse directamente a un receptor Chromecast / TV.
+ */
+@Immutable
+data class CastVideoStream(
+    val videoId: String,
+    val url: String,
+    val mimeType: String,
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
 /** Un subtítulo con el momento en que se dice, en milisegundos del vídeo. */
 @Immutable
 data class TimedCaption(

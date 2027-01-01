@@ -46,11 +46,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AllInclusive
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
@@ -58,7 +56,6 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
@@ -69,6 +66,8 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -123,20 +122,17 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.soundly.R
+import com.soundly.ai.director.SoundlyDirector
 import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
 import com.soundly.player.QueueTier
+import com.soundly.ui.componentes.ai.rememberDirectorState
+import com.soundly.ui.componentes.ai.resolve
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiCheckbox
-import ui.feice.mochi.basic.MochiSheet
-import ui.feice.mochi.basic.MochiSheetDetent
-import ui.feice.mochi.basic.MochiSheetHeader
-import ui.feice.mochi.basic.MochiSheetScaffold
-import ui.feice.mochi.basic.rememberMochiSheetState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -351,6 +347,12 @@ internal fun InlineQueue(
     gutter: Dp = PLAYER_GUTTER,
     bottomPadding: Dp = 8.dp,
     onScrollStateChange: ((Boolean) -> Unit)? = null,
+    /** Alto de la barra del sistema cuando la lista llega hasta el borde de la pantalla (hoja del estilo clásico). */
+    bottomInset: Dp = 0.dp,
+    /** false si el contenedor se cierra arrastrando la lista desde arriba, como una hoja. */
+    keepScrollInside: Boolean = true,
+    /** Monta las filas poco a poco mientras el contenedor se abre: de golpe, la apertura pierde fotogramas. */
+    stagedEntrance: Boolean = false,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -368,6 +370,8 @@ internal fun InlineQueue(
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialAnchor)
     var footerOverlayHeight by remember { mutableStateOf(0.dp) }
+    val entrance = remember { QueueEntrance(currentIndex, stagedEntrance) }
+    LaunchedEffect(entrance) { entrance.run() }
 
     val drag = rememberQueueDrag(
         listState = listState,
@@ -491,6 +495,11 @@ internal fun InlineQueue(
         ) {
             val keepScroll = remember(listState) { modernKeepScrollInList(listState) }
             val nextInQueueTitle = stringResource(R.string.queue_next_in_queue)
+            // Mientras Soundly dirige, lo que viene son sus sugerencias, partidas por temas.
+            val directed = rememberDirectorState()?.takeIf { queueSourceTitle == SoundlyDirector.SOURCE }
+            val themes = remember(directed, tracks.context) { directed?.byTheme(tracks.context) { it.song.id }.orEmpty() }
+            val themeTitles = themes.map { (theme, _) -> theme?.title?.resolve() }
+            val suggestionsTitle = stringResource(R.string.soundly_chat_dj_queue_title)
             val contextSectionTitle = if (!queueSourceTitle.isNullOrBlank()) {
                 stringResource(R.string.queue_next_from, queueSourceTitle)
             } else {
@@ -508,11 +517,11 @@ internal fun InlineQueue(
                     start = gutter,
                     end = gutter,
                     top = 4.dp,
-                    bottom = bottomPadding + footerOverlayHeight,
+                    bottom = bottomPadding + footerOverlayHeight + bottomInset,
                 ),
                 modifier = Modifier
                     .fillMaxSize()
-                    .nestedScroll(keepScroll)
+                    .then(if (keepScrollInside) Modifier.nestedScroll(keepScroll) else Modifier)
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
@@ -559,6 +568,7 @@ internal fun InlineQueue(
                     ) { track ->
                         QueueTrackItem(
                             track = track,
+                            entrance = entrance,
                             drag = drag,
                             selection = selection,
                             gesturesEnabled = gesturesEnabled && !selection.active && drag.held == null,
@@ -601,6 +611,7 @@ internal fun InlineQueue(
                         title = nextInQueueTitle,
                         rows = tracks.user,
                         isFirstVisibleUpcoming = !hasHistory,
+                        entrance = entrance,
                         drag = drag,
                         selection = selection,
                         gesturesEnabled = gesturesEnabled,
@@ -639,12 +650,19 @@ internal fun InlineQueue(
 
                 // 3. Siguiente de <origen> (CONTEXT)
                 if (hasContext) {
-                    queueSection(
-                        id = "context",
+                    val groups = if (themes.isEmpty()) listOf(tracks.context) else themes.map { it.second }
+                    groups.forEachIndexed { i, rows -> queueSection(
+                        id = if (i == 0) "context" else "context$i",
                         section = QueueSection.CONTEXT,
-                        title = contextSectionTitle,
-                        rows = tracks.context,
-                        isFirstVisibleUpcoming = !hasHistory && !hasUser,
+                        title = when {
+                            themes.isEmpty() -> contextSectionTitle
+                            i == 0 -> suggestionsTitle
+                            else -> null
+                        },
+                        subtitle = themeTitles.getOrNull(i),
+                        rows = rows,
+                        isFirstVisibleUpcoming = !hasHistory && !hasUser && i == 0,
+                        entrance = entrance,
                         drag = drag,
                         selection = selection,
                         gesturesEnabled = gesturesEnabled,
@@ -658,7 +676,7 @@ internal fun InlineQueue(
                         onRemove = onRemove,
                         onQueueTrack = onQueueTrack ?: onQueueTracks?.let { fn -> { idx, next -> fn(listOf(idx), next) } },
                         headingTrailing = {
-                            if (onAddSongsToPlaylist != null && userPlaylists.isNotEmpty()) {
+                            if (i == 0 && onAddSongsToPlaylist != null && userPlaylists.isNotEmpty()) {
                                 QueueAddAllButton(
                                     locked = selection.active,
                                     contentColor = contentColor,
@@ -667,11 +685,11 @@ internal fun InlineQueue(
                                 )
                             }
                         },
-                    )
+                    ) }
                 }
 
                 // 4. Reproducción automática (AUTOPLAY)
-                val showAutoplayBlock = tracks.autoplay.isNotEmpty() || autoplayEnabled
+                val showAutoplayBlock = tracks.autoplay.isNotEmpty() || (autoplayEnabled && directed == null)
                 if (showAutoplayBlock) {
                     item(key = "heading:autoplay", contentType = "autoplay_heading") {
                         AutoplayHeading(
@@ -707,6 +725,7 @@ internal fun InlineQueue(
                             }
                             QueueTrackItem(
                                 track = track,
+                                entrance = entrance,
                                 drag = drag,
                                 selection = selection,
                                 gesturesEnabled = gesturesEnabled && !selection.active && drag.held == null,
@@ -800,6 +819,7 @@ internal fun InlineQueue(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .padding(bottom = bottomInset)
                     .padding(horizontal = gutter, vertical = 6.dp)
                     .onSizeChanged { size ->
                         footerOverlayHeight = with(density) { size.height.toDp() }
@@ -906,12 +926,12 @@ internal fun InlineQueue(
     // Hoja Mochi para elegir playlist destino al pulsar "Añadir todo" o desde multiselección
     val songsToAdd = playlistPickerSongs
     if (songsToAdd != null && onAddSongsToPlaylist != null) {
-        QueuePlaylistPickerSheet(
-            playlists = userPlaylists,
-            onDismiss = { playlistPickerSongs = null },
-            onSelectPlaylist = { playlist ->
+        PlaylistPickerSheet(
+            title = stringResource(R.string.queue_pick_playlist_title),
+            playlists = remember(userPlaylists) { userPlaylists.filterNot { it.isAutoGenerated } },
+            onDismissRequest = { playlistPickerSongs = null },
+            onSelect = { playlist ->
                 onAddSongsToPlaylist(playlist.id, songsToAdd)
-                playlistPickerSongs = null
                 selection.clear()
                 Toast.makeText(
                     context,
@@ -926,9 +946,10 @@ internal fun InlineQueue(
 private fun LazyListScope.queueSection(
     id: String,
     section: QueueSection,
-    title: String,
+    title: String?,
     rows: List<QueueTrack>,
     isFirstVisibleUpcoming: Boolean,
+    entrance: QueueEntrance,
     drag: QueueDrag,
     selection: QueueSelectionState,
     gesturesEnabled: Boolean,
@@ -938,11 +959,13 @@ private fun LazyListScope.queueSection(
     onTap: (QueueTrack) -> Unit,
     onRemove: (Int) -> Unit,
     onQueueTrack: ((Int, Boolean) -> Unit)?,
+    subtitle: String? = null,
     headingTrailing: @Composable () -> Unit = {},
 ) {
     item(key = "heading:$id", contentType = "heading") {
         QueueHeading(
             title = title,
+            subtitle = subtitle,
             contentColor = contentColor,
             trailing = headingTrailing,
             modifier = queueMotion()
@@ -962,6 +985,7 @@ private fun LazyListScope.queueSection(
         }
         QueueTrackItem(
             track = track,
+            entrance = entrance,
             drag = drag,
             selection = selection,
             gesturesEnabled = gesturesEnabled && !selection.active && drag.held == null,
@@ -990,9 +1014,31 @@ private fun LazyListScope.queueSection(
     }
 }
 
+/** Alto de una fila: carátula de 44 dp y 5 dp de aire arriba y abajo. */
+private val QUEUE_ROW_HEIGHT = 54.dp
+
+/** Con estas filas ya está llena cualquier pantalla; las demás se componen al desplazarse, como siempre. */
+private const val QUEUE_ROWS_ON_OPEN = 20
+
+/** Reparte por fotogramas las filas que se ven al abrir, desde la canción actual hacia fuera. */
+@Stable
+private class QueueEntrance(private val anchor: Int, staged: Boolean) {
+    private var reach by mutableIntStateOf(if (staged) 0 else Int.MAX_VALUE)
+
+    fun isReady(timelineIndex: Int): Boolean = abs(timelineIndex - anchor) <= reach
+
+    suspend fun run() {
+        if (reach == Int.MAX_VALUE) return
+        withFrameNanos { }
+        while (reach < QUEUE_ROWS_ON_OPEN) withFrameNanos { reach++ }
+        reach = Int.MAX_VALUE
+    }
+}
+
 @Composable
 private fun QueueTrackItem(
     track: QueueTrack,
+    entrance: QueueEntrance,
     drag: QueueDrag,
     selection: QueueSelectionState,
     gesturesEnabled: Boolean,
@@ -1011,6 +1057,11 @@ private fun QueueTrackItem(
     onDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val ready by remember(entrance, track.timelineIndex) { derivedStateOf { entrance.isReady(track.timelineIndex) } }
+    if (!ready) {
+        Spacer(modifier.fillMaxWidth().height(QUEUE_ROW_HEIGHT))
+        return
+    }
     val isHeld = drag.held?.key == track.key
     val selectionChecked = if (selection.active) selection.isSelected(track) else null
     val canSwipe = gesturesEnabled && !isHeld && (canSwipeRemove || canSwipeQueue)
@@ -1274,23 +1325,36 @@ private fun QueueSwipeRow(
 
 @Composable
 private fun QueueHeading(
-    title: String,
+    title: String?,
     contentColor: Color,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = contentColor.copy(alpha = 0.78f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f)) {
+            if (title != null) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = contentColor.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor.copy(alpha = 0.60f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         trailing()
     }
 }
@@ -1846,99 +1910,6 @@ private fun InlineQueueRow(
         when {
             selectionChecked != null -> Spacer(Modifier.width(4.dp))
             ltr -> handle()
-        }
-    }
-}
-
-@Composable
-private fun QueuePlaylistPickerSheet(
-    playlists: List<Playlist>,
-    onDismiss: () -> Unit,
-    onSelectPlaylist: (Playlist) -> Unit,
-) {
-    val sheetState = rememberMochiSheetState(detents = listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large))
-    LaunchedEffect(Unit) { sheetState.show() }
-
-    MochiSheet(
-        state = sheetState,
-        onDismiss = onDismiss,
-    ) {
-        MochiSheetScaffold(
-            header = {
-                MochiSheetHeader(
-                    title = stringResource(R.string.queue_pick_playlist_title),
-                    actions = {
-                        MochiBarIconButton(onClick = { sheetState.hide() }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(android.R.string.cancel),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    },
-                )
-            },
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            playlists.filterNot { it.isAutoGenerated }.forEach { playlist ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
-                        .clickable {
-                            onSelectPlaylist(playlist)
-                            sheetState.hide()
-                        }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (playlist.artworkUri != null) {
-                            AsyncImage(
-                                model = playlist.artworkUri,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = playlist.name,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = stringResource(R.string.songs_count, playlist.songCount),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
         }
     }
 }

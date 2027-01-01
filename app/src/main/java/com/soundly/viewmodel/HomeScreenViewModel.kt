@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.soundly.cloud.CloudRepository
 import com.soundly.cloud.YouTubeProfile
 import com.soundly.data.repository.AppMode
+import com.soundly.data.repository.MusicRepository
 import com.soundly.data.repository.SavedYouTubeAccount
 import com.soundly.data.repository.SubscriptionRepository
 import com.soundly.data.repository.TasteProfileRepository
@@ -48,6 +49,7 @@ class HomeScreenViewModel @Inject constructor(
     private val cloudRepository: CloudRepository,
     private val tasteProfileRepository: TasteProfileRepository,
     private val subscriptionRepository: SubscriptionRepository,
+    private val musicRepository: MusicRepository,
 ) : ViewModel() {
 
     private val _ytProfile = MutableStateFlow<YouTubeProfile?>(null)
@@ -145,6 +147,7 @@ class HomeScreenViewModel @Inject constructor(
         viewModelScope.launch {
             userSettingsRepository.removeYouTubeAccount(accountId)
             subscriptionRepository.clearAccountSubscriptions(accountId)
+            musicRepository.clearAllProfileData(accountId)
         }
     }
 
@@ -160,6 +163,7 @@ class HomeScreenViewModel @Inject constructor(
             if (activeId != null) {
                 userSettingsRepository.removeYouTubeAccount(activeId)
                 subscriptionRepository.clearAccountSubscriptions(activeId)
+                musicRepository.clearAllProfileData(activeId)
             } else {
                 userSettingsRepository.switchToGuestMode()
                 withContext(Dispatchers.IO) {

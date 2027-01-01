@@ -1,5 +1,6 @@
 package com.soundly.ui.screens.settings.pages
 
+import com.soundly.ui.componentes.SheetColumnsRow
 import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
@@ -805,7 +806,7 @@ fun EqualizerPage(
                 },
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ALL_SELECTABLE_PRESETS.forEach { preset ->
+                SheetColumnsRow(items = ALL_SELECTABLE_PRESETS, rowsPerColumn = 5, gutter = 0.dp, rowSpacing = 10.dp) { _, preset ->
                     PresetPickerRow(
                         preset = preset,
                         selected = activePreset == preset,

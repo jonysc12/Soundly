@@ -331,8 +331,8 @@ fun SoundlyCloudScreen(
 
     val outerSharedScope = LocalContainerTransformScope.current
 
-    if (outerSharedScope != null) {
-        // Embebido dentro de :app (p. ej. HomeScreen / DetailSlideHost):
+    if (outerSharedScope != null || LocalMochiContainerHost.current != null) {
+        // Embebido dentro de :app (p. ej. HomeScreen / HomeDetailMochiHost):
         // NO crear un SharedTransitionLayout anidado; las tarjetas se registran directamente
         // en el LocalContainerTransformScope y LocalContainerTransformVisibility de :app.
         val hasInternalDetail = uiState.artistDetailState != null || uiState.detailState != null
@@ -340,6 +340,13 @@ fun SoundlyCloudScreen(
             viewModel.onBackToSearch()
         }
 
+        Box(
+            Modifier
+                .fillMaxSize()
+                .interceptSwipeBack(enabled = hasInternalDetail || uiState.isSearchCommitted) {
+                    viewModel.onBackToSearch()
+                },
+        ) {
         when {
             uiState.artistDetailState != null -> {
                 ArtistDetailScreen(
@@ -374,6 +381,7 @@ fun SoundlyCloudScreen(
                     onDownloadManagerClick = openDownloadManager,
                 )
             }
+        }
         }
     } else {
         // Ejecutándose standalone en SoundlyCloudActivity:

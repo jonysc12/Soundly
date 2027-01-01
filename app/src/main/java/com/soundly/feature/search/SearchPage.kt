@@ -12,9 +12,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import com.soundly.ai.NaturalLanguageQueryDetector
+import com.soundly.ai.SoundlyCoreAiViewModel
+import com.soundly.ai.chat.ChatOrigin
+import com.soundly.ui.componentes.ai.SoundlyChatSheet
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +57,7 @@ import com.soundly.data.model.Artist
 import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
 import com.soundly.data.repository.AppMode
+import com.soundly.data.repository.matchingSearchHistory
 import com.soundly.feature.library.LibraryViewModel
 import com.soundly.feature.library.components.SongMenuSource
 import com.soundly.feature.library.components.SongOverflowMenu
@@ -61,6 +71,9 @@ import com.soundly.ui.componentes.soundlyAnimateItem
 import com.soundly.ui.navigation.LocalBackStackCoordinator
 import com.soundly.ui.navigation.WithContainerSection
 import com.soundly.ui.theme.SoundlyTheme
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
 
 private val SuggestionItemShape = RoundedCornerShape(12.dp)
@@ -104,6 +117,7 @@ fun SearchPage(
     val localCollections by viewModel.localCollections.collectAsStateWithLifecycle()
     val discoveryMoods by viewModel.discoveryMoods.collectAsStateWithLifecycle()
     val isDiscoveryLoading by viewModel.isDiscoveryLoading.collectAsStateWithLifecycle()
+    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
 
     val cloudDetailState by viewModel.cloudDetailState.collectAsStateWithLifecycle()
     val cloudArtistDetailState by viewModel.cloudArtistDetailState.collectAsStateWithLifecycle()
@@ -120,15 +134,42 @@ fun SearchPage(
         }
     }
 
-    val onSongClickStable = remember(onSongClick) { { s: Song, q: List<Song> -> onSongClick(s, q) } }
-    val onAlbumClickStable = remember(onAlbumClick) { { id: Long -> onAlbumClick(id) } }
-    val onArtistClickStable = remember(onArtistClick) { { id: Long -> onArtistClick(id) } }
-    val onPlaylistClickStable = remember(onPlaylistClick) { { id: String -> onPlaylistClick(id) } }
+    val onSongClickStable = remember(viewModel, onSongClick) {
+        { s: Song, q: List<Song> ->
+            viewModel.rememberCurrentQuery()
+            onSongClick(s, q)
+        }
+    }
+    val onAlbumClickStable = remember(viewModel, onAlbumClick) {
+        { id: Long ->
+            viewModel.rememberCurrentQuery()
+            onAlbumClick(id)
+        }
+    }
+    val onArtistClickStable = remember(viewModel, onArtistClick) {
+        { id: Long ->
+            viewModel.rememberCurrentQuery()
+            onArtistClick(id)
+        }
+    }
+    val onPlaylistClickStable = remember(viewModel, onPlaylistClick) {
+        { id: String ->
+            viewModel.rememberCurrentQuery()
+            onPlaylistClick(id)
+        }
+    }
     val onViewQueueStable = remember(onViewQueue) { { onViewQueue() } }
 
     var menuSong by remember { mutableStateOf<Pair<Song, Rect?>?>(null) }
     var showEditSheet by remember { mutableStateOf(false) }
     var songToEdit by remember { mutableStateOf<Song?>(null) }
+    var showSoundlyAiSheet by remember { mutableStateOf(false) }
+    var soundlyAiInitialPrompt by remember { mutableStateOf<String?>(null) }
+    var soundlyAiAutoGenerate by remember { mutableStateOf(false) }
+
+    val soundlyAiViewModel: SoundlyCoreAiViewModel = hiltViewModel()
+    val soundlyAiSettings by soundlyAiViewModel.aiSettings.collectAsStateWithLifecycle()
+    val showSearchAiAssist = soundlyAiSettings.enabled && soundlyAiSettings.showSearchAssist
 
     val backStackCoordinator = LocalBackStackCoordinator.current
     val backHandlerEnabled by remember(query, isHostPageVisible, backStackCoordinator) {
@@ -152,7 +193,14 @@ fun SearchPage(
     val onCloudPlaylistClickStable = remember(onCloudPlaylistClick) {
         { playlist: CloudPlaylist -> onCloudPlaylistClick(playlist.id, playlist.title, playlist.uploader, playlist.thumbnailUrl) }
     }
-    val onSuggestionClickStable = remember(viewModel) { { suggestion: String -> viewModel.onSuggestionClick(suggestion) } }
+    val focusManager = LocalFocusManager.current
+    val onSuggestionClickStable = remember(viewModel, focusManager) {
+        { suggestion: String ->
+            // El teclado taparía los resultados recién pedidos.
+            focusManager.clearFocus()
+            viewModel.onSuggestionClick(suggestion)
+        }
+    }
     val onSongLongClickStable = remember { { song: Song, origin: Rect? -> menuSong = song to origin } }
     val downloadProgressProvider = remember(downloadProgressMapState) { { downloadProgressMapState.value } }
     val onToggleOfflineCloudSearch = remember(viewModel, isOfflineCloudExpanded) {
@@ -199,6 +247,9 @@ fun SearchPage(
                 cloudResults = cloudResults,
                 isCloudLoading = isCloudLoading,
                 suggestions = suggestions,
+                searchHistory = searchHistory,
+                onHistoryRemove = viewModel::removeFromHistory,
+                onHistoryClear = viewModel::clearHistory,
                 onlineCollections = onlineCollections,
                 localCollections = localCollections,
                 discoveryMoods = discoveryMoods,
@@ -222,6 +273,13 @@ fun SearchPage(
                 libraryViewModel = libraryViewModel,
                 query = query,
                 onSongLongClick = onSongLongClickStable,
+                showSoundlyAiAssist = showSearchAiAssist,
+                onOpenSoundlyAi = { prompt, autoGen ->
+                    focusManager.clearFocus()
+                    soundlyAiInitialPrompt = prompt
+                    soundlyAiAutoGenerate = autoGen
+                    showSoundlyAiSheet = true
+                },
             )
         }
     }
@@ -268,6 +326,21 @@ fun SearchPage(
             },
         )
     }
+
+    if (showSoundlyAiSheet) {
+        SoundlyChatSheet(
+            origin = ChatOrigin.SEARCH,
+            viewModel = soundlyAiViewModel,
+            initialMessage = soundlyAiInitialPrompt,
+            sendInitialMessage = soundlyAiAutoGenerate,
+            onDismiss = {
+                showSoundlyAiSheet = false
+                soundlyAiInitialPrompt = null
+                soundlyAiAutoGenerate = false
+            },
+            onOpenPlaylist = onPlaylistClickStable,
+        )
+    }
 }
 
 @Composable
@@ -307,6 +380,7 @@ private fun SearchSongOverflowMenuHost(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchContent(
     searchResult: SearchResult,
@@ -321,6 +395,9 @@ private fun SearchContent(
     cloudResults: CloudSearchResults,
     isCloudLoading: Boolean,
     suggestions: List<String>,
+    searchHistory: ImmutableList<String> = persistentListOf(),
+    onHistoryRemove: (String) -> Unit = {},
+    onHistoryClear: () -> Unit = {},
     onlineCollections: List<SearchCollectionCard>,
     localCollections: List<SearchCollectionCard>,
     discoveryMoods: List<CloudHomeItem>,
@@ -348,8 +425,11 @@ private fun SearchContent(
     libraryViewModel: LibraryViewModel? = null,
     query: String = "",
     onSongLongClick: (Song, Rect?) -> Unit = { _, _ -> },
+    showSoundlyAiAssist: Boolean = false,
+    onOpenSoundlyAi: (prompt: String?, autoGenerate: Boolean) -> Unit = { _, _ -> },
 ) {
     val scrollState = rememberLazyListState()
+    SoundlyGlassScrollEffect(scrollState)
     val navStackHeight = com.soundly.ui.componentes.LocalNavStackHeight.current
     val trimmedQuery = query.trim()
 
@@ -381,6 +461,11 @@ private fun SearchContent(
     )
 
     val suggestionsReveal = rememberSearchRevealTracker("sugg_$trimmedQuery")
+    // Con el teclado abierto el usuario va a buscar: el historial pasa a lista completa.
+    val isTyping = WindowInsets.isImeVisible
+    val historyMatches = remember(searchHistory, trimmedQuery) {
+        matchingSearchHistory(searchHistory, trimmedQuery, limit = 3)
+    }
     val cloudReveal = rememberSearchRevealTracker(
         "cloud_${trimmedQuery}_${isSearchSubmitted}_${isOfflineCloudExpanded}_${cloudResults.songs.firstOrNull()?.id}_${cloudResults.artists.firstOrNull()?.id}"
     )
@@ -399,6 +484,18 @@ private fun SearchContent(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (trimmedQuery.isBlank()) {
+                if (showSoundlyAiAssist) {
+                    item(key = "search_soundly_ai_empty_cta", contentType = "search_soundly_ai_cta") {
+                        SearchSoundlyAiEmptyBanner(onClick = { onOpenSoundlyAi(null, false) })
+                    }
+                }
+                searchHistorySection(
+                    history = searchHistory,
+                    expanded = isTyping,
+                    onQueryClick = onSuggestionClick,
+                    onRemove = onHistoryRemove,
+                    onClear = onHistoryClear,
+                )
                 idleDiscoverySections(
                     isOnlinePrimary = isOnlinePrimary,
                     isLocalSearchAllowed = isLocalSearchAllowed,
@@ -413,95 +510,107 @@ private fun SearchContent(
                     onMoodsGenresClick = onMoodsGenresClick,
                     onToggleOfflineCloudDiscovery = onToggleOfflineCloudDiscovery,
                 )
-            } else if (isCloudPrimary) {
-                if (!isSearchSubmitted) {
-                    verticalSuggestionsSection(
-                        suggestions = suggestions,
-                        revealTracker = suggestionsReveal,
-                        onSuggestionClick = onSuggestionClick,
-                    )
+            } else {
+                if (showSoundlyAiAssist && NaturalLanguageQueryDetector.isNaturalMusicPrompt(trimmedQuery)) {
+                    item(key = "search_soundly_ai_prompt_card", contentType = "search_soundly_ai_prompt_card") {
+                        SearchSoundlyAiPromptCard(
+                            query = trimmedQuery,
+                            onClick = { onOpenSoundlyAi(trimmedQuery, true) },
+                        )
+                    }
+                }
+                if (isCloudPrimary) {
+                    if (!isSearchSubmitted) {
+                        historyMatchesSection(historyMatches, onSuggestionClick)
+                        verticalSuggestionsSection(
+                            suggestions = suggestions.filterNot { suggestion ->
+                                historyMatches.any { it.equals(suggestion, ignoreCase = true) }
+                            },
+                            revealTracker = suggestionsReveal,
+                            onSuggestionClick = onSuggestionClick,
+                        )
+                    } else {
+                        if (showLocalBridgeCard) {
+                            item(key = "online_local_top_card", contentType = "local_top_card") {
+                                SearchStaggeredReveal(
+                                    index = 0,
+                                    itemKey = "online_local_card_$trimmedQuery",
+                                    tracker = cloudReveal,
+                                    modifier = soundlyAnimateItem(),
+                                ) {
+                                    LocalMatchesTopCard(
+                                        localResults = localSearchResults,
+                                        libraryViewModel = libraryViewModel,
+                                        onSongClick = onSongClick,
+                                        onSongLongClick = onSongLongClick,
+                                        onAlbumClick = onAlbumClick,
+                                        onArtistClick = onArtistClick,
+                                        onPlaylistClick = onPlaylistClick,
+                                    )
+                                }
+                            }
+                        }
+                        cloudSection(
+                            results = cloudResults,
+                            isLoading = isCloudLoading,
+                            isArtistsExpanded = isCloudArtistsExpanded,
+                            isSongsExpanded = isCloudSongsExpanded,
+                            revealTracker = cloudReveal,
+                            onToggleArtists = { isCloudArtistsExpanded = !isCloudArtistsExpanded },
+                            onToggleSongs = { isCloudSongsExpanded = !isCloudSongsExpanded },
+                            downloadProgressProvider = downloadProgressMapProvider,
+                            onSongClick = onCloudSongClick,
+                            onArtistClick = onCloudArtistClick,
+                            onAlbumClick = onCloudAlbumClick,
+                            onPlaylistClick = onCloudPlaylistClick,
+                            showEmptyMessage = localSearchResults.isEmpty,
+                        )
+                    }
                 } else {
-                    if (showLocalBridgeCard) {
-                        item(key = "online_local_top_card", contentType = "local_top_card") {
+                    // Modo Offline (con acceso opcional a resultados Cloud solo cuando el usuario termine de buscar)
+                    if (showOfflineCloudBridgeCard) {
+                        item(key = "offline_cloud_bridge_card", contentType = "cloud_bridge_card") {
+                            val bridgeCovers = remember(cloudResults) {
+                                (cloudResults.songs.map { it.thumbnailUrl } + cloudResults.albums.map { it.thumbnailUrl })
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                    .take(2)
+                            }
                             SearchStaggeredReveal(
                                 index = 0,
-                                itemKey = "online_local_card_$trimmedQuery",
-                                tracker = cloudReveal,
+                                itemKey = "offline_cloud_card_$trimmedQuery",
+                                tracker = localReveal,
                                 modifier = soundlyAnimateItem(),
                             ) {
-                                LocalMatchesTopCard(
-                                    localResults = localSearchResults,
-                                    libraryViewModel = libraryViewModel,
-                                    onSongClick = onSongClick,
-                                    onSongLongClick = onSongLongClick,
-                                    onAlbumClick = onAlbumClick,
-                                    onArtistClick = onArtistClick,
-                                    onPlaylistClick = onPlaylistClick,
+                                OfflineCloudBridgeCard(
+                                    title = stringResource(
+                                        if (isOfflineCloudExpanded) R.string.search_cloud_results_hide
+                                        else R.string.search_cloud_results_title
+                                    ),
+                                    subtitle = stringResource(
+                                        if (isOfflineCloudExpanded) R.string.search_cloud_results_hide_desc
+                                        else R.string.search_cloud_results_desc,
+                                        trimmedQuery,
+                                    ),
+                                    isExpanded = isOfflineCloudExpanded,
+                                    isLoading = isCloudLoading && isOfflineCloudExpanded,
+                                    previewCoverUrls = bridgeCovers,
+                                    onToggleClick = onToggleOfflineCloudSearch,
                                 )
                             }
                         }
                     }
-                    cloudSection(
-                        results = cloudResults,
-                        isLoading = isCloudLoading,
-                        isArtistsExpanded = isCloudArtistsExpanded,
-                        isSongsExpanded = isCloudSongsExpanded,
-                        revealTracker = cloudReveal,
-                        onToggleArtists = { isCloudArtistsExpanded = !isCloudArtistsExpanded },
-                        onToggleSongs = { isCloudSongsExpanded = !isCloudSongsExpanded },
-                        downloadProgressProvider = downloadProgressMapProvider,
-                        onSongClick = onCloudSongClick,
-                        onArtistClick = onCloudArtistClick,
-                        onAlbumClick = onCloudAlbumClick,
-                        onPlaylistClick = onCloudPlaylistClick,
-                        showEmptyMessage = localSearchResults.isEmpty,
-                    )
-                }
-            } else {
-                // Modo Offline (con acceso opcional a resultados Cloud solo cuando el usuario termine de buscar)
-                if (showOfflineCloudBridgeCard) {
-                    item(key = "offline_cloud_bridge_card", contentType = "cloud_bridge_card") {
-                        val bridgeCovers = remember(cloudResults) {
-                            (cloudResults.songs.map { it.thumbnailUrl } + cloudResults.albums.map { it.thumbnailUrl })
-                                .filter { it.isNotBlank() }
-                                .distinct()
-                                .take(2)
-                        }
-                        SearchStaggeredReveal(
-                            index = 0,
-                            itemKey = "offline_cloud_card_$trimmedQuery",
-                            tracker = localReveal,
-                            modifier = soundlyAnimateItem(),
-                        ) {
-                            OfflineCloudBridgeCard(
-                                title = stringResource(
-                                    if (isOfflineCloudExpanded) R.string.search_cloud_results_hide
-                                    else R.string.search_cloud_results_title
-                                ),
-                                subtitle = stringResource(
-                                    if (isOfflineCloudExpanded) R.string.search_cloud_results_hide_desc
-                                    else R.string.search_cloud_results_desc,
-                                    trimmedQuery,
-                                ),
-                                isExpanded = isOfflineCloudExpanded,
-                                isLoading = isCloudLoading && isOfflineCloudExpanded,
-                                previewCoverUrls = bridgeCovers,
-                                onToggleClick = onToggleOfflineCloudSearch,
-                            )
-                        }
-                    }
-                }
-                if (isCloudEnabled && isOfflineCloudExpanded) {
-                    cloudSection(
-                        results = cloudResults,
-                        isLoading = isCloudLoading,
-                        isArtistsExpanded = isCloudArtistsExpanded,
-                        isSongsExpanded = isCloudSongsExpanded,
-                        revealTracker = cloudReveal,
-                        onToggleArtists = { isCloudArtistsExpanded = !isCloudArtistsExpanded },
-                        onToggleSongs = { isCloudSongsExpanded = !isCloudSongsExpanded },
-                        downloadProgressProvider = downloadProgressMapProvider,
-                        onSongClick = onCloudSongClick,
+                    if (isCloudEnabled && isOfflineCloudExpanded) {
+                        cloudSection(
+                            results = cloudResults,
+                            isLoading = isCloudLoading,
+                            isArtistsExpanded = isCloudArtistsExpanded,
+                            isSongsExpanded = isCloudSongsExpanded,
+                            revealTracker = cloudReveal,
+                            onToggleArtists = { isCloudArtistsExpanded = !isCloudArtistsExpanded },
+                            onToggleSongs = { isCloudSongsExpanded = !isCloudSongsExpanded },
+                            downloadProgressProvider = downloadProgressMapProvider,
+                            onSongClick = onCloudSongClick,
                         onArtistClick = onCloudArtistClick,
                         onAlbumClick = onCloudAlbumClick,
                         onPlaylistClick = onCloudPlaylistClick,
@@ -536,16 +645,138 @@ private fun SearchContent(
                         SearchPriority.SONG -> listOf("songs", "albums", "playlists", "artists")
                         SearchPriority.PLAYLIST -> listOf("playlists", "albums", "artists", "songs")
                     }
-                    sections.forEach { section ->
-                        when (section) {
-                            "artists" -> artistsSection(artistsPagingItems, localReveal, onArtistClick, libraryViewModel)
-                            "songs" -> songsSection(songsPagingItems, isSongsExpanded, localReveal, onToggleSongs, onSongClick, onSongLongClick)
-                            "albums" -> albumsSection(albumsPagingItems, localReveal, onAlbumClick, libraryViewModel)
-                            "playlists" -> playlistsSection(localPlaylists, localReveal, onPlaylistClick)
+                        sections.forEach { section ->
+                            when (section) {
+                                "artists" -> artistsSection(artistsPagingItems, localReveal, onArtistClick, libraryViewModel)
+                                "songs" -> songsSection(songsPagingItems, isSongsExpanded, localReveal, onToggleSongs, onSongClick, onSongLongClick)
+                                "albums" -> albumsSection(albumsPagingItems, localReveal, onAlbumClick, libraryViewModel)
+                                "playlists" -> playlistsSection(localPlaylists, localReveal, onPlaylistClick)
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SearchSoundlyAiEmptyBanner(onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(18.dp),
+            )
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = stringResource(R.string.soundly_ai_search_empty_cta),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchSoundlyAiPromptCard(
+    query: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(20.dp),
+            )
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.soundly_ai_search_card_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.soundly_ai_search_card_desc, query),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

@@ -35,19 +35,16 @@ import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -77,6 +74,11 @@ import com.soundly.feature.library.pages.AlbumsScreen
 import com.soundly.feature.library.pages.ArtistDetailScreen
 import com.soundly.feature.library.pages.ArtistsScreen
 import com.soundly.feature.library.pages.SongsScreen
+import com.soundly.home.ui.DetailDestination
+import com.soundly.home.ui.HomeBarAvatar
+import com.soundly.home.ui.HomeDetailMochiHost
+import com.soundly.home.ui.drawWhileOnScreen
+import com.soundly.home.ui.rememberHomeDetailNavigator
 import com.soundly.ui.componentes.HeaderMode
 import com.soundly.ui.componentes.ListOptionsLeadingAction
 import com.soundly.ui.componentes.ListOptionsMenuItem
@@ -85,102 +87,28 @@ import com.soundly.ui.componentes.List_options
 import com.soundly.ui.componentes.RegisterFloatingTabFilter
 import com.soundly.ui.componentes.SoundlyUserHeader
 import com.soundly.ui.navigation.DetailContainerTarget
-import com.soundly.ui.navigation.DetailSlideHost
 import com.soundly.ui.navigation.LocalBackStackCoordinator
 import com.soundly.ui.navigation.consumePendingContainerTransformKey
-import com.soundly.ui.navigation.containerOpenTransition
 import com.soundly.ui.theme.soundlyTopEdgeScrim
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ui.feice.mochi.effect.mask.mochiScrollEdgeBlur
 import ui.feice.mochi.theme.MochiTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
 
-@Immutable
-private sealed interface LibraryDetailDestination {
-    val transitionKey: String?
-
-    @Immutable
-    data class Album(
-        val id: Long,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : LibraryDetailDestination
-
-    @Immutable
-    data class Artist(
-        val id: Long,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : LibraryDetailDestination
-
-    @Immutable
-    data class CloudAlbum(
-        val id: String,
-        val title: String,
-        val artist: String,
-        val thumbnailUrl: String,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : LibraryDetailDestination
-
-    @Immutable
-    data class CloudArtist(
-        val id: String,
-        val name: String,
-        val thumbnailUrl: String,
-        val url: String,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : LibraryDetailDestination
-}
-
-private fun LibraryDetailDestination?.sameEntityAs(other: LibraryDetailDestination?): Boolean {
-    if (this == null || other == null) return false
-    return when (this) {
-        is LibraryDetailDestination.Album -> other is LibraryDetailDestination.Album && id == other.id
-        is LibraryDetailDestination.Artist -> other is LibraryDetailDestination.Artist && id == other.id
-        is LibraryDetailDestination.CloudAlbum -> other is LibraryDetailDestination.CloudAlbum && id == other.id
-        is LibraryDetailDestination.CloudArtist -> other is LibraryDetailDestination.CloudArtist && id == other.id
-    }
-}
-
-private fun LibraryDetailDestination.toPersistedValue(): String = when (this) {
-    is LibraryDetailDestination.Album -> "album:$id"
-    is LibraryDetailDestination.Artist -> "artist:$id"
-    is LibraryDetailDestination.CloudAlbum -> "cloud_album:$id|$title|$artist|$thumbnailUrl"
-    is LibraryDetailDestination.CloudArtist -> "cloud_artist:$id|$name|$thumbnailUrl|$url"
-}
-
-private fun persistedValueToDestination(value: String): LibraryDetailDestination? {
-    val parts = value.split(":", limit = 2)
-    if (parts.size != 2) return null
-    return when (parts[0]) {
-        "album" -> parts[1].toLongOrNull()?.let { LibraryDetailDestination.Album(it, transitionKey = null) }
-        "artist" -> parts[1].toLongOrNull()?.let { LibraryDetailDestination.Artist(it, transitionKey = null) }
-        "cloud_album" -> {
-            val sub = parts[1].split("|")
-            if (sub.size == 4) LibraryDetailDestination.CloudAlbum(sub[0], sub[1], sub[2], sub[3], transitionKey = null) else null
-        }
-        "cloud_artist" -> {
-            val sub = parts[1].split("|")
-            if (sub.size == 4) LibraryDetailDestination.CloudArtist(sub[0], sub[1], sub[2], sub[3], transitionKey = null) else null
-        }
-        else -> null
-    }
-}
-
-private val detailStackSaver = listSaver<SnapshotStateList<LibraryDetailDestination>, String>(
-    save = { stack -> stack.map { it.toPersistedValue() } },
-    restore = { values ->
-        mutableStateListOf<LibraryDetailDestination>().apply {
-            values.mapNotNullTo(this, ::persistedValueToDestination)
-        }
-    }
-)
+/** Reposo que se espera antes de montar cada una de las subpestañas que aún no se ven. */
+private const val NeighborTabDelayMs = 400L
 
 @Composable
-fun LibraryPage(
+internal fun LibraryPage(
     viewModel: LibraryViewModel,
+    avatar: HomeBarAvatar,
     onAlbumDetailVisibilityChanged: (Boolean) -> Unit,
     onArtistEdgeToEdgeChanged: (Boolean) -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
@@ -189,11 +117,12 @@ fun LibraryPage(
     externalArtistRequest: Long? = null,
     onExternalRequestConsumed: () -> Unit = {},
     onCurrentArtistChanged: (Long?) -> Unit = {},
-    isHostPageVisible: Boolean = true
+    isHostPageVisible: Boolean = true,
+    isHostPagerMoving: () -> Boolean = { false },
 ) {
     DebugRecompose("LibraryPage", logEvery = 15)
-    val detailStack = rememberSaveable(saver = detailStackSaver) { mutableStateListOf<LibraryDetailDestination>() }
-    val currentDetail = detailStack.lastOrNull()
+    val navigator = rememberHomeDetailNavigator("library")
+    val currentDetail = navigator.lastOrNull()
 
     val onAlbumDetailVisibilityChangedStable = remember(onAlbumDetailVisibilityChanged) { { v: Boolean -> onAlbumDetailVisibilityChanged(v) } }
     val onArtistEdgeToEdgeChangedStable = remember(onArtistEdgeToEdgeChanged) { { v: Boolean -> onArtistEdgeToEdgeChanged(v) } }
@@ -202,38 +131,25 @@ fun LibraryPage(
     val onViewQueueStable = remember(onViewQueue) { { onViewQueue() } }
 
     LaunchedEffect(currentDetail) {
-        onCurrentArtistChanged((currentDetail as? LibraryDetailDestination.Artist)?.id)
+        onCurrentArtistChanged((currentDetail as? DetailDestination.Artist)?.id)
     }
 
-    val openDetail: (LibraryDetailDestination) -> Unit = remember(detailStack) {
-        { destination ->
-            if (!detailStack.lastOrNull().sameEntityAs(destination)) {
-                detailStack.add(destination)
-            }
-        }
-    }
+    val openDetail: (DetailDestination) -> Unit = remember(navigator) { navigator::open }
+    val popDetail: () -> Unit = remember(navigator) { navigator::pop }
 
-    val popDetail: () -> Unit = remember(detailStack) {
-        {
-            if (detailStack.isNotEmpty()) {
-                detailStack.removeAt(detailStack.lastIndex)
-            }
-        }
-    }
-
-    val onAlbumNav: (Long) -> Unit = remember(openDetail) { { openDetail(LibraryDetailDestination.Album(it)) } }
-    val onArtistNav: (Long) -> Unit = remember(openDetail) { { openDetail(LibraryDetailDestination.Artist(it)) } }
+    val onAlbumNav: (Long) -> Unit = remember(openDetail) { { openDetail(DetailDestination.Album(it, transitionKey = consumePendingContainerTransformKey())) } }
+    val onArtistNav: (Long) -> Unit = remember(openDetail) { { openDetail(DetailDestination.Artist(it, transitionKey = consumePendingContainerTransformKey())) } }
     val onCloudAlbumNav: (String, String, String, String) -> Unit = remember(openDetail) {
-        { id, t, a, thumb -> openDetail(LibraryDetailDestination.CloudAlbum(id, t, a, thumb)) }
+        { id, t, a, thumb -> openDetail(DetailDestination.CloudAlbum(id, t, a, thumb, transitionKey = consumePendingContainerTransformKey())) }
     }
     val onCloudArtistNav: (String, String, String, String) -> Unit = remember(openDetail) {
-        { id, n, thumb, url -> openDetail(LibraryDetailDestination.CloudArtist(id, n, thumb, url)) }
+        { id, n, thumb, url -> openDetail(DetailDestination.CloudArtist(id, n, thumb, url, transitionKey = consumePendingContainerTransformKey())) }
     }
 
     LaunchedEffect(externalArtistRequest, isHostPageVisible) {
         if (isHostPageVisible) {
             externalArtistRequest?.let {
-                openDetail(LibraryDetailDestination.Artist(it, transitionKey = null))
+                openDetail(DetailDestination.Artist(it))
                 onExternalRequestConsumed()
             }
         }
@@ -251,15 +167,20 @@ fun LibraryPage(
     val albumsGridState = rememberLazyGridState()
     val artistsGridState = rememberLazyGridState()
     val artistsListState = rememberLazyListState()
+    SoundlyGlassScrollEffect(songsListState)
+    SoundlyGlassScrollEffect(albumsGridState)
+    SoundlyGlassScrollEffect(artistsGridState)
+    SoundlyGlassScrollEffect(artistsListState)
 
-    val isArtistDetailVisible = currentDetail is LibraryDetailDestination.Artist ||
-        currentDetail is LibraryDetailDestination.CloudArtist
+    val isArtistDetailVisible = currentDetail is DetailDestination.Artist ||
+        currentDetail is DetailDestination.CloudArtist ||
+        currentDetail is DetailDestination.ArtistCatalog
 
     LaunchedEffect(currentDetail != null) { onAlbumDetailVisibilityChangedStable(currentDetail != null) }
     LaunchedEffect(isArtistDetailVisible) { onArtistEdgeToEdgeChangedStable(isArtistDetailVisible) }
 
     val backStackCoordinator = LocalBackStackCoordinator.current
-    val backHandlerEnabled = detailStack.isNotEmpty() && isHostPageVisible && !backStackCoordinator.isOverlayActive
+    val backHandlerEnabled = navigator.isNotEmpty() && isHostPageVisible && !backStackCoordinator.isOverlayActive
 
     DisposableEffect(Unit) {
         onDispose {
@@ -268,17 +189,33 @@ fun LibraryPage(
         }
     }
 
-    DetailSlideHost(
-        stack = detailStack,
+    HomeDetailMochiHost(
+        navigator = navigator,
+        avatar = avatar,
         backEnabled = backHandlerEnabled,
-        onBack = popDetail,
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds(),
-        transitionSpec = { containerOpenTransition() },
+        root = {
+            LibraryMainContent(
+                viewModel = viewModel,
+                options = options,
+                pagerState = pagerState,
+                songsListState = songsListState,
+                albumsGridState = albumsGridState,
+                artistsGridState = artistsGridState,
+                artistsListState = artistsListState,
+                onAlbumClick = onAlbumNav,
+                onArtistClick = onArtistNav,
+                onViewQueue = onViewQueueStable,
+                onPlaySong = onPlaySongStable,
+                onPlayCollection = onPlayCollectionStable,
+                isHostPagerMoving = isHostPagerMoving,
+            )
+        },
     ) { destination ->
         when (destination) {
-            is LibraryDetailDestination.Album -> DetailContainerTarget(key = destination.transitionKey) {
+            is DetailDestination.Album -> DetailContainerTarget(key = destination.transitionKey) {
                 AlbumDetailScreen(
                     albumId = destination.id,
                     onAlbumClick = onAlbumNav,
@@ -291,12 +228,13 @@ fun LibraryPage(
                     onPlayCollection = onPlayCollectionStable
                 )
             }
-            is LibraryDetailDestination.Artist -> DetailContainerTarget(
+            is DetailDestination.Artist -> DetailContainerTarget(
                 key = destination.transitionKey,
                 isDarkContainer = true,
             ) {
                 ArtistDetailScreen(
                     artistId = destination.id,
+                    artistNameHint = destination.name,
                     onAlbumClick = onAlbumNav,
                     onArtistClick = onArtistNav,
                     onCloudAlbumClick = onCloudAlbumNav,
@@ -307,7 +245,7 @@ fun LibraryPage(
                     onPlayCollection = onPlayCollectionStable
                 )
             }
-            is LibraryDetailDestination.CloudAlbum -> DetailContainerTarget(key = destination.transitionKey) {
+            is DetailDestination.CloudAlbum -> DetailContainerTarget(key = destination.transitionKey) {
                 AlbumDetailScreen(
                     albumId = 0L,
                     cloudAlbumId = destination.id,
@@ -324,7 +262,7 @@ fun LibraryPage(
                     onPlayCollection = onPlayCollectionStable
                 )
             }
-            is LibraryDetailDestination.CloudArtist -> DetailContainerTarget(
+            is DetailDestination.CloudArtist -> DetailContainerTarget(
                 key = destination.transitionKey,
                 isDarkContainer = true,
             ) {
@@ -344,21 +282,8 @@ fun LibraryPage(
                     onPlayCollection = onPlayCollectionStable
                 )
             }
-            null -> LibraryMainContent(
-                viewModel = viewModel,
-                options = options,
-                pagerState = pagerState,
-                songsListState = songsListState,
-                albumsGridState = albumsGridState,
-                artistsGridState = artistsGridState,
-                artistsListState = artistsListState,
-                isMainVisible = currentDetail == null,
-                onAlbumClick = onAlbumNav,
-                onArtistClick = onArtistNav,
-                onViewQueue = onViewQueueStable,
-                onPlaySong = onPlaySongStable,
-                onPlayCollection = onPlayCollectionStable
-            )
+            // Los demás destinos solo se abren desde Inicio y Búsqueda.
+            else -> Unit
         }
     }
 }
@@ -373,12 +298,12 @@ private fun LibraryMainContent(
     albumsGridState: LazyGridState,
     artistsGridState: LazyGridState,
     artistsListState: LazyListState,
-    isMainVisible: Boolean,
     onAlbumClick: (Long) -> Unit,
     onArtistClick: (Long) -> Unit,
     onViewQueue: () -> Unit = {},
     onPlaySong: (Song, List<Song>) -> Unit,
-    onPlayCollection: (List<Song>, Boolean) -> Unit
+    onPlayCollection: (List<Song>, Boolean) -> Unit,
+    isHostPagerMoving: () -> Boolean,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val songsSortOption by viewModel.songsSortOption.collectAsStateWithLifecycle()
@@ -403,7 +328,6 @@ private fun LibraryMainContent(
         title = stringResource(R.string.nav_music),
         options = options,
         selectedIndex = { displayedPage },
-        revealProgress = { 1f },
         onSelect = { index ->
             coroutineScope.launch {
                 pagerState.animateScrollToPage(
@@ -412,7 +336,6 @@ private fun LibraryMainContent(
                 )
             }
         },
-        enabled = isMainVisible,
     )
 
     fun activeTabScrollOffsetPx(): Float? {
@@ -424,6 +347,36 @@ private fun LibraryMainContent(
                 ArtistsLayoutMode.List -> if (artistsListState.firstVisibleItemIndex == 0) artistsListState.firstVisibleItemScrollOffset.toFloat() else null
             }
             else -> 0f
+        }
+    }
+
+    // El desenfoque superior dibuja la página dos veces, y otra vez por cada vidrio que la captura. Arriba del todo no
+    // hay nada debajo del título, así que solo se enciende cuando algún contenido visible ya pasa por ahí.
+    val edgeBlurAlpha: () -> Float = remember(pagerState, songsListState, albumsGridState, artistsGridState, artistsListState, density) {
+        val startPx = with(density) { 20.dp.toPx() }
+        val rangePx = with(density) { 20.dp.toPx() }
+        fun progress(index: Int, offset: Int): Float = if (index > 0) 1f else ((offset - startPx) / rangePx).coerceIn(0f, 1f)
+        fun tab(page: Int): Float = when (page) {
+            0 -> progress(songsListState.firstVisibleItemIndex, songsListState.firstVisibleItemScrollOffset)
+            1 -> progress(albumsGridState.firstVisibleItemIndex, albumsGridState.firstVisibleItemScrollOffset)
+            else -> maxOf(
+                progress(artistsGridState.firstVisibleItemIndex, artistsGridState.firstVisibleItemScrollOffset),
+                progress(artistsListState.firstVisibleItemIndex, artistsListState.firstVisibleItemScrollOffset),
+            )
+        };
+        {
+            if (pagerState.isScrollInProgress) maxOf(tab(0), tab(1), tab(2)) else tab(pagerState.currentPage)
+        }
+    }
+
+    // Las otras dos pestañas se montan de una en una y con el paginador de la app quieto, no en pleno deslizamiento.
+    var mountedNeighbors by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isHostPagerMoving) {
+        snapshotFlow(isHostPagerMoving).collectLatest { isMoving ->
+            while (!isMoving && mountedNeighbors < options.lastIndex) {
+                delay(NeighborTabDelayMs)
+                mountedNeighbors++
+            }
         }
     }
 
@@ -552,35 +505,37 @@ private fun LibraryMainContent(
             key = { page -> "library_tab_$page" },
             modifier = Modifier
                 .fillMaxSize()
-                .mochiScrollEdgeBlur(top = statusBarTopDp + 104.dp),
-            beyondViewportPageCount = 2
+                .mochiScrollEdgeBlur(top = statusBarTopDp + 104.dp, alpha = edgeBlurAlpha),
+            beyondViewportPageCount = mountedNeighbors
         ) { page ->
-            when (page) {
-                0 -> SongsTabHost(
-                    viewModel = viewModel,
-                    listState = songsListState,
-                    sortOption = songsSortOption,
-                    onPlaySong = onPlaySong,
-                    onOpenAlbum = onAlbumClick,
-                    onOpenArtist = onArtistClick,
-                    onViewQueue = onViewQueue,
-                    topPadding = topPadding
-                )
-                1 -> AlbumsTabHost(
-                    viewModel = viewModel,
-                    gridState = albumsGridState,
-                    sortOption = albumsSortOption,
-                    onAlbumClick = onAlbumClick,
-                    topPadding = topPadding
-                )
-                2 -> ArtistsTabHost(
-                    viewModel = viewModel,
-                    gridState = artistsGridState,
-                    listState = artistsListState,
-                    layoutMode = artistsLayoutMode,
-                    onArtistClick = onArtistClick,
-                    topPadding = topPadding
-                )
+            Box(Modifier.drawWhileOnScreen(pagerState, page)) {
+                when (page) {
+                    0 -> SongsTabHost(
+                        viewModel = viewModel,
+                        listState = songsListState,
+                        sortOption = songsSortOption,
+                        onPlaySong = onPlaySong,
+                        onOpenAlbum = onAlbumClick,
+                        onOpenArtist = onArtistClick,
+                        onViewQueue = onViewQueue,
+                        topPadding = topPadding
+                    )
+                    1 -> AlbumsTabHost(
+                        viewModel = viewModel,
+                        gridState = albumsGridState,
+                        sortOption = albumsSortOption,
+                        onAlbumClick = onAlbumClick,
+                        topPadding = topPadding
+                    )
+                    2 -> ArtistsTabHost(
+                        viewModel = viewModel,
+                        gridState = artistsGridState,
+                        listState = artistsListState,
+                        layoutMode = artistsLayoutMode,
+                        onArtistClick = onArtistClick,
+                        topPadding = topPadding
+                    )
+                }
             }
         }
 

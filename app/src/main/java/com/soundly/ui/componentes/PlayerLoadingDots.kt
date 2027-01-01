@@ -1,6 +1,5 @@
 package com.soundly.ui.componentes
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -13,18 +12,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-private val DotAnimSpec0 = infiniteRepeatable<Float>(
-    animation = tween(durationMillis = 400, easing = FastOutSlowInEasing, delayMillis = 0),
-    repeatMode = RepeatMode.Reverse
-)
-private val DotAnimSpec1 = infiniteRepeatable<Float>(
-    animation = tween(durationMillis = 400, easing = FastOutSlowInEasing, delayMillis = 180),
-    repeatMode = RepeatMode.Reverse
-)
-private val DotAnimSpec2 = infiniteRepeatable<Float>(
-    animation = tween(durationMillis = 400, easing = FastOutSlowInEasing, delayMillis = 360),
-    repeatMode = RepeatMode.Reverse
-)
+/** Ida y vuelta de cada punto, y cuánto va por detrás del anterior. */
+private const val DOT_PERIOD_MS = 960
+private const val DOT_STAGGER_MS = 160L
 
 @Composable
 fun PlayerLoadingDots(
@@ -33,36 +23,25 @@ fun PlayerLoadingDots(
     dotSize: Dp = 8.dp,
     spaceBetween: Dp = 4.dp
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "loadingDots")
-    val scale0 = infiniteTransition.animateFloat(0.4f, 1f, DotAnimSpec0, label = "dotScale_0")
-    val scale1 = infiniteTransition.animateFloat(0.4f, 1f, DotAnimSpec1, label = "dotScale_1")
-    val scale2 = infiniteTransition.animateFloat(0.4f, 1f, DotAnimSpec2, label = "dotScale_2")
+    val clock = rememberAmbientClock(frameMs = AMBIENT_SMOOTH_FRAME_MS)
 
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(spaceBetween),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(dotSize)
-                .graphicsLayer { val s = scale0.value; scaleX = s; scaleY = s }
-                .clip(CircleShape)
-                .background(color)
-        )
-        Box(
-            modifier = Modifier
-                .size(dotSize)
-                .graphicsLayer { val s = scale1.value; scaleX = s; scaleY = s }
-                .clip(CircleShape)
-                .background(color)
-        )
-        Box(
-            modifier = Modifier
-                .size(dotSize)
-                .graphicsLayer { val s = scale2.value; scaleX = s; scaleY = s }
-                .clip(CircleShape)
-                .background(color)
-        )
+        repeat(3) { index ->
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .graphicsLayer {
+                        val s = 0.4f + 0.6f * ambientPulse(clock.longValue - index * DOT_STAGGER_MS, DOT_PERIOD_MS)
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(color)
+            )
+        }
     }
 }

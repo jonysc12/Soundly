@@ -103,12 +103,18 @@ object VocalStemDiskCache {
     fun clear(context: Context) {
         val dir = ensureDir(context)
         ioScope.launch {
-            synchronized(fileLock) {
-                dir.listFiles()?.forEach { runCatching { it.delete() } }
-                _stats.value = Stats(0L, 0)
-            }
-            Log.i(TAG, "Caché de pistas instrumentales limpiada")
+            clearBlocking(context)
         }
+    }
+
+    /** Limpia síncronamente la caché de pistas instrumentales (llamar en Dispatchers.IO). */
+    fun clearBlocking(context: Context) {
+        val dir = ensureDir(context)
+        synchronized(fileLock) {
+            dir.listFiles()?.forEach { runCatching { it.delete() } }
+            _stats.value = Stats(0L, 0)
+        }
+        Log.i(TAG, "Caché de pistas instrumentales limpiada")
     }
 
     private fun ensureDir(context: Context): File {

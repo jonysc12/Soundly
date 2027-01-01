@@ -1,19 +1,16 @@
 package com.soundly.inicio.ui
 
-import android.graphics.Bitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.test.platform.app.InstrumentationRegistry
 import com.soundly.R
 import com.soundly.ui.theme.SoundlyTheme
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -22,70 +19,44 @@ class OnboardingScreenTest {
     val compose = createComposeRule()
 
     @Test
-    fun finalLogoStaysStillWhileWaitingForTheSecondTap() {
+    fun textLogoAndLegalSheetFlowCompletesOnContinue() {
         val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val intro = resources.getString(R.string.onboarding_welcome_intro)
+        val appName = resources.getString(R.string.app_name)
+        val logoDescription = "$appName. ${resources.getString(R.string.cd_soundly_logo)}"
         val continueDescription = resources.getString(R.string.onboarding_continue_button)
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            SoundlyTheme(darkTheme = false) { OnboardingScreenContent(onFinished = {}) }
-        }
-
-        fun contourFrame(): Bitmap {
-            val root = compose.onRoot().captureToImage().asAndroidBitmap()
-            return Bitmap.createBitmap(root, root.width / 5, root.height * 3 / 5, root.width / 2, root.height / 3)
-        }
-
-        compose.onNodeWithContentDescription(continueDescription).performClick()
-        compose.mainClock.advanceTimeBy(8200)
-        val before = contourFrame()
-        compose.mainClock.advanceTimeBy(750)
-        val after = contourFrame()
-        assertTrue("The final logo should stay still between the two taps", before.sameAs(after))
-    }
-
-    @Test
-    fun continueIsHiddenDuringThePlaySequenceAndTheLiquidExit() {
-        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
-        val logo = "${resources.getString(R.string.app_name)}. ${resources.getString(R.string.cd_soundly_logo)}"
-        val welcome = "${resources.getString(R.string.onboarding_welcome_intro)} ${resources.getString(R.string.app_name)}"
-        val tagline = resources.getString(R.string.onboarding_play_tagline)
-        val continueDescription = resources.getString(R.string.onboarding_continue_button)
+        val legalPrefix = resources.getString(R.string.onboarding_legal_prefix)
+        val termsTitle = resources.getString(R.string.onboarding_terms_title)
+        val closeDescription = resources.getString(R.string.button_close)
         var completions = 0
 
         compose.mainClock.autoAdvance = false
         compose.setContent {
-            SoundlyTheme {
+            SoundlyTheme(darkTheme = false) {
                 OnboardingScreenContent(onFinished = { completions++ })
             }
         }
 
-        compose.onNodeWithContentDescription(welcome).assertIsDisplayed()
-        val next = compose.onNodeWithContentDescription(continueDescription)
-        next.performClick()
-        compose.mainClock.advanceTimeBy(1100)
-        next.assertDoesNotExist()
-        compose.onNodeWithContentDescription(tagline).assertDoesNotExist()
+        // Title focus wave -> ignition -> emblem pours out -> its drop lands as the continue button.
+        compose.mainClock.advanceTimeBy(2800)
+        compose.onNodeWithText(intro).assertIsDisplayed()
+        compose.onNodeWithText(appName).assertIsDisplayed()
+        compose.onNodeWithContentDescription(logoDescription).assertIsDisplayed()
+        compose.onNodeWithContentDescription(continueDescription).assertIsEnabled()
 
-        compose.mainClock.advanceTimeBy(1250)
-        next.assertDoesNotExist()
-        compose.onNodeWithContentDescription(tagline).assertIsDisplayed()
+        // Tapping a legal link opens the minimalist Mochi sheet.
+        compose.onNodeWithText(legalPrefix, substring = true).performFirstLinkClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText(termsTitle).assertIsDisplayed()
+        compose.onNodeWithContentDescription(closeDescription).performClick()
+        compose.mainClock.advanceTimeBy(600)
 
-        compose.mainClock.advanceTimeBy(3450)
-        next.assertDoesNotExist()
-        compose.onNodeWithContentDescription(tagline).assertIsDisplayed()
-
-        compose.mainClock.advanceTimeBy(2350)
-        compose.onNodeWithContentDescription(tagline).assertDoesNotExist()
-        compose.onNodeWithContentDescription(logo).assertIsDisplayed()
-        next.assertIsEnabled()
+        // Single continue tap plays the ink wave and finishes onboarding.
+        compose.onNodeWithContentDescription(continueDescription).performClick()
+        compose.mainClock.advanceTimeBy(700)
         compose.runOnIdle { assertEquals(0, completions) }
 
-        next.performClick()
-        compose.mainClock.advanceTimeBy(1500)
-        next.assertDoesNotExist()
-        compose.runOnIdle { assertEquals(0, completions) }
-
-        compose.mainClock.advanceTimeBy(1000)
+        compose.mainClock.advanceTimeBy(700)
         compose.runOnIdle { assertEquals(1, completions) }
     }
 }

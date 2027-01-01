@@ -14,7 +14,7 @@ pluginManagement {
 }
 
 plugins {
-    id("com.android.settings") version "8.13.2"
+    id("com.android.settings") version "9.5.3"
     // id("org.gradle.toolchains.foojay-resolver-convention") version "0.8.0"
 }
 
@@ -48,4 +48,4 @@ include(":app")
 include(":SoundlyCloud")
 // include(":core") // Descomenta esto cuando el comando 'git submodule add' funcione con éxito
 
-include(":baselineprofile")
+include(":baselineProfile")

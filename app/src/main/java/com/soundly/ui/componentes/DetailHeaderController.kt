@@ -62,13 +62,12 @@ data class DetailHeaderRegistration(
 
 /**
  * Datos de pestañas/filtros de una pantalla principal (como Música: Canciones, Álbumes, Artistas)
- * para mostrarlos en el header flotante cuando la barra en página se colapsa al hacer scroll.
+ * para mostrarlos en la barra superior de su pestaña.
  */
 data class FloatingTabFilterRegistration(
     val title: String,
     val options: ImmutableList<String>,
     val selectedIndex: () -> Int,
-    val revealProgress: () -> Float,
     val onSelect: (Int) -> Unit,
 )
 
@@ -87,13 +86,11 @@ class DetailHeaderController {
         var active: Boolean,
     )
 
-    private class TabFilterEntry(
-        val registration: FloatingTabFilterRegistration,
-        var active: Boolean,
-    )
-
     private val entries = mutableStateListOf<Entry>()
-    private val tabEntries = mutableStateListOf<TabFilterEntry>()
+
+    /** Filtro de la pantalla principal de la pestaña, o `null` si no tiene. */
+    var tabFilter: FloatingTabFilterRegistration? by mutableStateOf(null)
+        private set
 
     /**
      * Contador que se incrementa cuando una pantalla quiere abrir el popup de opciones sin pasar
@@ -111,10 +108,6 @@ class DetailHeaderController {
     val current: DetailHeaderRegistration?
         get() = entries.lastOrNull { it.active }?.registration
 
-    /** Registro de filtro/pestañas flotante activo actualmente, o `null` si no aplica. */
-    val currentTabFilter: FloatingTabFilterRegistration?
-        get() = tabEntries.lastOrNull { it.active }?.registration
-
     /** Verdadero cuando hay una pantalla de detalle publicando su header. */
     val isActive: Boolean
         get() = current != null
@@ -129,14 +122,12 @@ class DetailHeaderController {
         if (token is Entry) entries.remove(token)
     }
 
-    fun registerTabFilter(registration: FloatingTabFilterRegistration, active: Boolean): Any {
-        val entry = TabFilterEntry(registration, active)
-        tabEntries.add(entry)
-        return entry
+    fun registerTabFilter(registration: FloatingTabFilterRegistration) {
+        tabFilter = registration
     }
 
-    fun unregisterTabFilter(token: Any) {
-        if (token is TabFilterEntry) tabEntries.remove(token)
+    fun unregisterTabFilter(registration: FloatingTabFilterRegistration) {
+        if (tabFilter === registration) tabFilter = null
     }
 }
 
@@ -185,37 +176,28 @@ fun RegisterDetailHeader(
     }
 }
 
-/**
- * Registra un selector de pestañas/filtros en el header flotante mientras la pantalla esté activa.
- */
+/** Registra un selector de pestañas/filtros en la barra superior mientras la pantalla esté compuesta. */
 @Composable
 fun RegisterFloatingTabFilter(
     title: String,
     options: ImmutableList<String>,
     selectedIndex: () -> Int,
-    revealProgress: () -> Float,
     onSelect: (Int) -> Unit,
-    enabled: Boolean = true,
 ) {
     val controller = LocalDetailHeaderController.current
-    val hostActive = LocalDetailHeaderHostActive.current && enabled
 
     val latestSelectedIndex by rememberUpdatedState(selectedIndex)
-    val latestRevealProgress by rememberUpdatedState(revealProgress)
     val latestOnSelect by rememberUpdatedState(onSelect)
 
-    DisposableEffect(controller, hostActive, title, options) {
-        val token = controller.registerTabFilter(
-            FloatingTabFilterRegistration(
-                title = title,
-                options = options,
-                selectedIndex = { latestSelectedIndex() },
-                revealProgress = { latestRevealProgress() },
-                onSelect = { latestOnSelect(it) },
-            ),
-            active = hostActive,
+    DisposableEffect(controller, title, options) {
+        val registration = FloatingTabFilterRegistration(
+            title = title,
+            options = options,
+            selectedIndex = { latestSelectedIndex() },
+            onSelect = { latestOnSelect(it) },
         )
-        onDispose { controller.unregisterTabFilter(token) }
+        controller.registerTabFilter(registration)
+        onDispose { controller.unregisterTabFilter(registration) }
     }
 }
 

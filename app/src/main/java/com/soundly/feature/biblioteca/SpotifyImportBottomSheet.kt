@@ -1,5 +1,6 @@
 package com.soundly.feature.biblioteca
 
+import com.soundly.ui.componentes.SoundlyMochiSheet
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -15,35 +16,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -67,8 +61,6 @@ import com.soundly.data.spotify.SpotifyImportDestination
 import com.soundly.data.spotify.SpotifyImportPrivacy
 
 private val SpotifyGreen = Color(0xFF1DB954)
-private val SpotifySheetTopShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
-private val SpotifySheetDragShape = RoundedCornerShape(50)
 private val SpotifySheetControlShape = RoundedCornerShape(20.dp)
 private val SpotifySheetCardShape = RoundedCornerShape(16.dp)
 
@@ -78,7 +70,6 @@ private val SpotifySheetCardShape = RoundedCornerShape(16.dp)
  * biblioteca de YouTube Music (con privacidad) o guardarla solo en Soundly; si no inició sesión,
  * se guarda directamente en Soundly.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpotifyImportBottomSheet(
     visible: Boolean,
@@ -92,7 +83,6 @@ fun SpotifyImportBottomSheet(
 ) {
     if (!visible) return
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     var linkText by remember { mutableStateOf("") }
     var selectedDestination by remember(isYouTubeSignedIn) {
@@ -105,43 +95,27 @@ fun SpotifyImportBottomSheet(
     var validationError by remember { mutableStateOf(false) }
     val canSubmit by remember { derivedStateOf { linkText.isNotBlank() } }
 
-    val submitImport: () -> Unit = submit@{
-        if (linkText.isBlank()) return@submit
+    // Devuelve si la importación arrancó, para que la hoja se cierre con su animación.
+    val submitImport: () -> Boolean = submit@{
+        if (linkText.isBlank()) return@submit false
         val effectiveDestination = if (isYouTubeSignedIn) {
             selectedDestination
         } else {
             SpotifyImportDestination.SOUNDLY_ONLY
         }
         val started = onStartImport(linkText, effectiveDestination, selectedPrivacy)
-        if (started) {
-            validationError = false
-            onDismiss()
-        } else {
-            validationError = true
-        }
+        validationError = !started
+        started
     }
 
-    ModalBottomSheet(
+    SoundlyMochiSheet(
+        title = stringResource(R.string.spotify_import_title),
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = SpotifySheetTopShape,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 16.dp, bottom = 8.dp)
-                    .size(width = 48.dp, height = 6.dp)
-                    .clip(SpotifySheetDragShape)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-            )
-        }
-    ) {
+        expanded = true
+    ) { close ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -162,16 +136,6 @@ fun SpotifyImportBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = stringResource(R.string.spotify_import_title),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = stringResource(
@@ -230,7 +194,7 @@ fun SpotifyImportBottomSheet(
                     }
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { submitImport() }),
+                keyboardActions = KeyboardActions(onGo = { if (submitImport()) close() }),
                 shape = SpotifySheetControlShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -407,7 +371,7 @@ fun SpotifyImportBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 TextButton(
-                    onClick = onDismiss,
+                    onClick = close,
                     modifier = Modifier
                         .weight(1f)
                         .height(54.dp),
@@ -421,7 +385,7 @@ fun SpotifyImportBottomSheet(
                 }
 
                 FilledTonalButton(
-                    onClick = submitImport,
+                    onClick = { if (submitImport()) close() },
                     enabled = canSubmit,
                     modifier = Modifier
                         .weight(1f)

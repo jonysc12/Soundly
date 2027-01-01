@@ -382,6 +382,45 @@ internal class CloudStreamResolver(
         return best.optString("url") to mime
     }
 
+    /**
+     * Extrae el mejor stream progresivo multiplexado (vídeo + audio en un solo contenedor,
+     * típicamente MP4 H.264 + AAC) de `streamingData.formats` para Chromecast.
+     */
+    internal fun extractBestMuxedVideoUrlFromPlayerJson(
+        json: JSONObject,
+        quality: CloudVideoQuality,
+    ): CastVideoStream? {
+        val streamingData = json.optJSONObject("streamingData") ?: return null
+        val formats = mutableListOf<JSONObject>()
+        streamingData.optJSONArray("formats")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val fmt = arr.optJSONObject(i) ?: continue
+                val mime = fmt.optString("mimeType")
+                if (!mime.startsWith("video/", ignoreCase = true)) continue
+                if (!isDirectStreamUrl(fmt.optString("url"))) continue
+                if (fmt.optInt("height", 0) <= 0) continue
+                formats.add(fmt)
+            }
+        }
+        if (formats.isEmpty()) return null
+        val mp4Formats = formats.filter { it.optString("mimeType").contains("mp4", ignoreCase = true) }
+        val pool = if (mp4Formats.isNotEmpty()) mp4Formats else formats
+        val best = quality.selectVideo(
+            pool,
+            height = { it.optInt("height", 0) },
+            bitrate = { it.optInt("bitrate", 0) },
+        ) ?: return null
+        val mime = best.optString("mimeType").substringBefore(";").ifBlank { "video/mp4" }
+        val videoId = json.optJSONObject("videoDetails")?.optString("videoId").orEmpty()
+        return CastVideoStream(
+            videoId = videoId,
+            url = best.optString("url"),
+            mimeType = mime,
+            width = best.optInt("width", 0),
+            height = best.optInt("height", 0),
+        )
+    }
+
     fun prefetchStreamUrls(urlsOrIds: List<String>) {
         prefetchScope.launch {
             urlsOrIds.distinct().forEach { item ->

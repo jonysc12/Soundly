@@ -49,12 +49,18 @@ class PlaylistExportService @Inject constructor(
 
         songs.forEach { song ->
             val durationInSeconds = song.duration / 1000
-            writer.write("#EXTINF:$durationInSeconds,${song.artist} - ${song.title}")
+            val safeArtist = sanitizeLine(song.artist)
+            val safeTitle = sanitizeLine(song.title)
+            val safePath = sanitizeLine(song.path)
+            writer.write("#EXTINF:$durationInSeconds,$safeArtist - $safeTitle")
             writer.newLine()
-            writer.write(song.path)
+            writer.write(safePath)
             writer.newLine()
         }
     }
+
+    private fun sanitizeLine(value: String): String =
+        value.replace("\r", " ").replace("\n", " ")
 
     private fun writeXSPF(writer: BufferedWriter, songs: List<Song>) {
         val serializer: XmlSerializer = Xml.newSerializer()
@@ -71,7 +77,12 @@ class PlaylistExportService @Inject constructor(
             serializer.startTag("", "track")
 
             serializer.startTag("", "location")
-            serializer.text("file://${song.path}")
+            val encodedPath = if (song.path.startsWith("content://") || song.path.startsWith("file://")) {
+                song.path
+            } else {
+                android.net.Uri.fromFile(java.io.File(song.path)).toString()
+            }
+            serializer.text(encodedPath)
             serializer.endTag("", "location")
 
             serializer.startTag("", "title")

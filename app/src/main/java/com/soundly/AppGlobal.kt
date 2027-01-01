@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.webkit.WebView
+import androidx.work.Configuration
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -21,6 +22,8 @@ import com.soundly.player.AutomixModels
 import com.soundly.player.OnnxAnalyzer
 import com.soundly.player.TrackAnalyzer
 import com.soundly.player.crossmix.CrossmixMode
+import com.soundly.ui.componentes.preloadSharedPainters
+import com.soundly.ui.dynamicisland.DeviceGraphicsCapabilities
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +40,7 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 @HiltAndroidApp
-class SoundlyApp : Application(), ImageLoaderFactory {
+class SoundlyApp : Application(), ImageLoaderFactory, Configuration.Provider {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isForegroundUi = MutableStateFlow(false)
@@ -69,9 +72,15 @@ class SoundlyApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .respectCacheHeaders(false)
-            .crossfade(180)
+            .crossfade(false)
             .build()
     }
+
+    /**
+     * WorkManager solo lo usan los widgets (Glance). Con esto se inicia la primera vez que hace falta y no en cada
+     * arranque; el inicializador automático está quitado en el manifiesto.
+     */
+    override fun getWorkManagerConfiguration(): Configuration = Configuration.Builder().build()
 
     @Inject
     lateinit var cloudRepositoryLazy: dagger.Lazy<CloudRepository>
@@ -84,6 +93,10 @@ class SoundlyApp : Application(), ImageLoaderFactory {
 
     @Inject
     lateinit var cloudSessionSyncLazy: dagger.Lazy<CloudSessionSync>
+
+    @Inject
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    lateinit var widgetSessionSyncLazy: dagger.Lazy<com.soundly.ui.widgets.WidgetSessionSync>
 
     @Inject
     lateinit var baseHttpClientLazy: dagger.Lazy<OkHttpClient>
@@ -110,6 +123,11 @@ class SoundlyApp : Application(), ImageLoaderFactory {
         }
 
         com.soundly.ui.screens.crash.GlobalCrashHandler.install(this)
+
+        // Preguntar por la GPU abre un contexto EGL. MainActivity lo necesita antes de pintar nada, así que se
+        // adelanta en otro hilo: si aún no ha acabado, solo espera lo que falte.
+        appScope.launch(Dispatchers.Default) { DeviceGraphicsCapabilities.evaluate(this@SoundlyApp) }
+        appScope.launch(Dispatchers.Default) { preloadSharedPainters(resources) }
 
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
@@ -156,6 +174,8 @@ class SoundlyApp : Application(), ImageLoaderFactory {
 
         // Sincronización centralizada de cookies e historial Online/Offline en un único lugar.
         cloudSessionSyncLazy.get().ensureStarted()
+        // Sincronización reactiva de widgets con sesión, perfil, tema y forma de portada.
+        widgetSessionSyncLazy.get().ensureStarted()
 
         // Precalentado de PO tokens (BotGuard) únicamente cuando el usuario usa el modo ONLINE.
         // Se espera 2 s para que la app termine de asentarse y no competir con el arranque.
@@ -164,7 +184,8 @@ class SoundlyApp : Application(), ImageLoaderFactory {
             try {
                 val mode = userSettingsRepositoryLazy.get().appModeFlow.first()
                 if (mode == AppMode.ONLINE) {
-                    cloudRepositoryLazy.get().warmUpPoTokens()
+                    // Crear el WebView ocupa el hilo principal: nunca mientras se está deslizando.
+                    cloudRepositoryLazy.get().warmUpPoTokens(awaitQuietUi = { QuietUi.awaitQuiet() })
                 }
             } catch (c: CancellationException) {
                 throw c

@@ -1,12 +1,8 @@
 package com.soundly.feature.home
 
-import android.os.Build
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import com.soundly.ui.componentes.rememberAmbientClock
+import com.soundly.ui.componentes.ambientPhase
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,8 +36,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,8 +76,6 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,7 +86,10 @@ import com.soundly.R
 import com.soundly.data.repository.HomeSectionStyle
 import com.soundly.ui.componentes.LocalDetailHeaderHostActive
 import com.soundly.ui.componentes.rememberBackdropRequest
+import com.soundly.ui.componentes.rememberMonoLogoWatermarkPainter
 import com.soundly.ui.navigation.LocalBackStackCoordinator
+import com.soundly.ui.navigation.containerTransformSource
+import com.soundly.ui.navigation.markContainerTransformTap
 import com.soundly.ui.navigation.recordCoverModelCacheKey
 import com.soundly.ui.navigation.rememberStableCoverRequest
 import kotlinx.collections.immutable.ImmutableList
@@ -106,15 +105,21 @@ private val TopPickSquareCardShape = RoundedCornerShape(18.dp)
 private val TopPickCompactThumbShape = RoundedCornerShape(12.dp)
 private val GOOGLE_SIZE_SUFFIX = Regex("""=w\d+-h\d+[^/?]*$""")
 
+/** Oscurece de forma continua toda la tarjeta: sin un segundo degradado que termine en un corte. */
 private val ReleaseScrimBrush = Brush.verticalGradient(
-    0.0f to Color.Black.copy(alpha = 0.18f),
-    0.60f to Color.Black.copy(alpha = 0.52f),
-    1.0f to Color.Black.copy(alpha = 0.86f),
+    0.40f to Color.Transparent,
+    0.52f to Color.Black.copy(alpha = 0.14f),
+    0.66f to Color.Black.copy(alpha = 0.42f),
+    0.82f to Color.Black.copy(alpha = 0.64f),
+    1.0f to Color.Black.copy(alpha = 0.78f),
 )
-private val ReleaseCoverFadeMaskBrush = Brush.verticalGradient(
-    0.68f to Color.Black,
+private val ReleaseCoverFadeMask = Brush.verticalGradient(
+    0.56f to Color.Black,
+    0.72f to Color.Black.copy(alpha = 0.72f),
+    0.88f to Color.Black.copy(alpha = 0.22f),
     1.0f to Color.Transparent,
 )
+private val LocalTopPicksVisible = compositionLocalOf { true }
 private val FeaturedArtistScrimBrush = Brush.verticalGradient(
     0.40f to Color.Transparent,
     0.76f to Color.Black.copy(alpha = 0.56f),
@@ -152,6 +157,7 @@ fun TopPicksShelf(
     modifier: Modifier = Modifier,
     sectionStyle: HomeSectionStyle = HomeSectionStyle.DEFAULT,
     subtitle: String? = null,
+    isVisible: Boolean = true,
 ) {
     if (!isLoadingInitial && picks.isEmpty()) return
 
@@ -165,6 +171,7 @@ fun TopPicksShelf(
         lastSignature = picksSignature
     }
 
+    CompositionLocalProvider(LocalTopPicksVisible provides isVisible) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -217,7 +224,7 @@ fun TopPicksShelf(
                     }
                 }
             }
-            return
+            return@CompositionLocalProvider
         }
 
         when (sectionStyle) {
@@ -230,7 +237,10 @@ fun TopPicksShelf(
                 ) {
                     picks.forEach { pick ->
                         val handlePickClick = remember(pick, onPickClick) {
-                            { displayTitle: String -> onPickClick(pick, displayTitle) }
+                            { displayTitle: String ->
+                                markContainerTransformTap(pick.transitionKey, pick.images.firstOrNull())
+                                onPickClick(pick, displayTitle)
+                            }
                         }
                         TopPickCompactRow(
                             pick = pick,
@@ -253,7 +263,10 @@ fun TopPicksShelf(
                         contentType = { it.kind.name },
                     ) { pick ->
                         val handlePickClick = remember(pick, onPickClick) {
-                            { displayTitle: String -> onPickClick(pick, displayTitle) }
+                            { displayTitle: String ->
+                                markContainerTransformTap(pick.transitionKey, pick.images.firstOrNull())
+                                onPickClick(pick, displayTitle)
+                            }
                         }
                         TopPickSquareCard(
                             pick = pick,
@@ -277,7 +290,10 @@ fun TopPicksShelf(
                         contentType = { it.kind.name },
                     ) { pick ->
                         val handlePickClick = remember(pick, onPickClick) {
-                            { displayTitle: String -> onPickClick(pick, displayTitle) }
+                            { displayTitle: String ->
+                                markContainerTransformTap(pick.transitionKey, pick.images.firstOrNull())
+                                onPickClick(pick, displayTitle)
+                            }
                         }
                         TopPickCard(
                             pick = pick,
@@ -291,7 +307,15 @@ fun TopPicksShelf(
             }
         }
     }
+    }
 }
+
+/** Solo los álbumes abren un detalle; el resto de tarjetas reproduce su emisora. */
+private val TopPick.transitionKey: String?
+    get() = when (kind) {
+        TopPickKind.LATEST_RELEASE, TopPickKind.RECOMMENDED_ALBUM -> "top_pick_$id".takeUnless { browseId.isNullOrBlank() }
+        else -> null
+    }
 
 private data class TopPickCopy(
     val eyebrow: String,
@@ -370,6 +394,7 @@ private fun resolveTopPickCopy(pick: TopPick, userName: String?): TopPickCopy {
 private fun BoxScope.TopPickArtworkBackground(
     pick: TopPick,
     collagePalette: CollagePalette,
+    textOverArtwork: Boolean = false,
 ) {
     when (pick.kind) {
         TopPickKind.LATEST_RELEASE,
@@ -377,6 +402,7 @@ private fun BoxScope.TopPickArtworkBackground(
         TopPickKind.NEW_RELEASE_MIX -> {
             ReleaseCardArtwork(
                 imageUrl = pick.images.firstOrNull(),
+                textOverArtwork = textOverArtwork,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -385,6 +411,7 @@ private fun BoxScope.TopPickArtworkBackground(
             if (!cover.isNullOrBlank()) {
                 ReleaseCardArtwork(
                     imageUrl = cover,
+                    textOverArtwork = textOverArtwork,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -441,6 +468,7 @@ private fun TopPickSquareCard(
         Box(
             modifier = Modifier
                 .size(164.dp)
+                .containerTransformSource(key = pick.transitionKey, cornerRadius = 18.dp)
                 .clip(TopPickSquareCardShape)
                 .border(0.8.dp, Color.White.copy(alpha = 0.14f), TopPickSquareCardShape),
         ) {
@@ -498,6 +526,7 @@ private fun TopPickCompactRow(
         Box(
             modifier = Modifier
                 .size(54.dp)
+                .containerTransformSource(key = pick.transitionKey, cornerRadius = 12.dp)
                 .clip(TopPickCompactThumbShape),
         ) {
             TopPickArtworkBackground(pick = pick, collagePalette = collagePalette)
@@ -577,6 +606,7 @@ private fun TopPickCard(
         modifier = modifier
             .width(TopPickCardWidth)
             .aspectRatio(3f / 4f)
+            .containerTransformSource(key = pick.transitionKey, cornerRadius = 16.dp)
             .clip(TopPickCardShape)
             .border(
                 width = 0.8.dp,
@@ -585,11 +615,11 @@ private fun TopPickCard(
             )
             .clickable(enabled = !isBusy) { onClick(title) },
     ) {
-        TopPickArtworkBackground(pick = pick, collagePalette = collagePalette)
+        TopPickArtworkBackground(pick = pick, collagePalette = collagePalette, textOverArtwork = true)
 
         if (showWatermark) {
             Image(
-                painter = painterResource(R.drawable.mono_soundly_logo),
+                painter = rememberMonoLogoWatermarkPainter(),
                 contentDescription = null,
                 colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.85f)),
                 modifier = Modifier
@@ -667,6 +697,7 @@ private fun TopPickCard(
 @Composable
 private fun BoxScope.ReleaseCardArtwork(
     imageUrl: String?,
+    textOverArtwork: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val sizedUrl = remember(imageUrl) { imageUrl.croppedAt(540, 540) }
@@ -674,13 +705,27 @@ private fun BoxScope.ReleaseCardArtwork(
         model = sizedUrl,
         targetSizePx = 512,
     )
-    // Pre-difumina un backdrop de 72x72px UNA vez en hilo IO de Coil (idéntico visualmente a
-    // Modifier.blur(26.dp) pero sin RenderEffect GPU en cada fotograma de scroll y compatible API 29+).
-    val backdropRequest = rememberBackdropRequest(sizedUrl)
+    val cover: @Composable (Modifier) -> Unit = { coverModifier ->
+        AsyncImage(
+            model = coverRequest,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            onSuccess = { state ->
+                recordCoverModelCacheKey(sizedUrl, state.result.memoryCacheKey)
+            },
+            modifier = coverModifier,
+        )
+    }
 
     Box(modifier = modifier.background(Color(0xFF151419))) {
+        if (!textOverArtwork) {
+            cover(Modifier.fillMaxSize())
+            return@Box
+        }
+        // Pre-difumina un backdrop de 72x72px UNA vez en hilo IO de Coil (idéntico visualmente a
+        // Modifier.blur(26.dp) pero sin RenderEffect GPU en cada fotograma de scroll y compatible API 29+).
         AsyncImage(
-            model = backdropRequest,
+            model = rememberBackdropRequest(sizedUrl),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -690,31 +735,23 @@ private fun BoxScope.ReleaseCardArtwork(
                     scaleY = 1.25f
                 },
         )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ReleaseScrimBrush),
-        )
-        // Portada nítida 1:1 arriba que se funde suavemente hacia la base desenfocada
-        AsyncImage(
-            model = coverRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onSuccess = { state ->
-                recordCoverModelCacheKey(sizedUrl, state.result.memoryCacheKey)
-            },
-            modifier = Modifier
+        // La portada 1:1 se disuelve en su propio fondo difuminado. La capa offscreen se conserva entre
+        // fotogramas mientras su contenido no cambia, así que el scroll no la vuelve a pintar.
+        cover(
+            Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .align(Alignment.TopCenter)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
-                    drawRect(
-                        brush = ReleaseCoverFadeMaskBrush,
-                        blendMode = BlendMode.DstIn,
-                    )
+                    drawRect(brush = ReleaseCoverFadeMask, blendMode = BlendMode.DstIn)
                 },
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReleaseScrimBrush),
         )
     }
 }
@@ -751,20 +788,14 @@ private fun FeaturedArtistArtwork(
 
 @Composable
 private fun loopPhase(durationMs: Int): State<Float> {
-    val hostVisible = LocalDetailHeaderHostActive.current && !LocalBackStackCoordinator.current.isOverlayActive
+    val hostVisible = LocalTopPicksVisible.current &&
+        LocalDetailHeaderHostActive.current &&
+        !LocalBackStackCoordinator.current.isOverlayActive
     if (!hostVisible) {
         return remember { mutableFloatStateOf(0f) }
     }
-    val transition = rememberInfiniteTransition(label = "topPickLoop")
-    return transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "phase",
-    )
+    val clock = rememberAmbientClock()
+    return remember(clock, durationMs) { derivedStateOf { ambientPhase(clock.longValue, durationMs) } }
 }
 
 private const val TAU = (2.0 * PI).toFloat()
@@ -823,12 +854,12 @@ private fun PersonalStationArt(modifier: Modifier = Modifier) {
 // ---- Discovery Station (abanico prismático animado de BitChord) ----
 
 private val DiscoveryEdges = floatArrayOf(0f, 0.22f, 0.44f, 0.68f, 0.88f, 1f)
-private val DiscoveryTopGradientColors = listOf(
+private val DiscoveryTopFlatColors = listOf(
     Color(0xFF42C7D8), Color(0xFF4F9BE8), Color(0xFF7B6EF2), Color(0xFF63D0B8), Color(0xFF3E8BD4),
-).map { listOf(lerp(it, Color.White, 0.10f), it) }
-private val DiscoveryBottomGradientColors = listOf(
+)
+private val DiscoveryBottomFlatColors = listOf(
     Color(0xFF2E6EC2), Color(0xFF6249D2), Color(0xFF3594C8), Color(0xFF7348C9), Color(0xFF287FA8),
-).map { listOf(lerp(it, Color.White, 0.10f), it) }
+)
 private val DiscoveryInnerArrow = Color(0xFF3C1981).copy(alpha = 0.35f)
 
 @Composable
@@ -844,6 +875,12 @@ private fun DiscoveryStationArt(modifier: Modifier = Modifier) {
                 start = Offset.Zero,
                 end = Offset(w, h),
             )
+            // Un solo shader de brillo estático sobre todo el abanico (cero allocations por frame).
+            val sheenBrush = Brush.horizontalGradient(
+                0f to Color.White.copy(alpha = 0.12f),
+                0.55f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.14f),
+            )
             val mainArrowPath = Path().apply {
                 moveTo(0f, 0f)
                 lineTo(w, h / 2f)
@@ -854,30 +891,23 @@ private fun DiscoveryStationArt(modifier: Modifier = Modifier) {
             onDrawBehind {
                 val phase = phaseState.value
                 drawRect(bgBrush)
-                fun fan(edgeY: Float, colorPairs: List<List<Color>>, offset: Float) {
+                fun fan(edgeY: Float, colors: List<Color>, offset: Float) {
                     var previous = DiscoveryEdges[0]
                     for (i in 1..DiscoveryEdges.lastIndex) {
                         val rest = DiscoveryEdges[i]
                         val edge = if (i == DiscoveryEdges.lastIndex) rest else rest + 0.06f * wave(phase, offset + i * 0.11f)
-                        val mid = w * (previous + edge) / 2f
                         path.reset()
                         path.moveTo(apex.x, apex.y)
                         path.lineTo(w * previous, edgeY)
                         path.lineTo(w * edge, edgeY)
                         path.close()
-                        drawPath(
-                            path,
-                            Brush.linearGradient(
-                                colorPairs[(i - 1) % colorPairs.size],
-                                start = apex,
-                                end = Offset(mid, edgeY),
-                            ),
-                        )
+                        drawPath(path, colors[(i - 1) % colors.size])
                         previous = edge
                     }
                 }
-                fan(0f, DiscoveryTopGradientColors, 0f)
-                fan(h, DiscoveryBottomGradientColors, 0.5f)
+                fan(0f, DiscoveryTopFlatColors, 0f)
+                fan(h, DiscoveryBottomFlatColors, 0.5f)
+                drawRect(sheenBrush)
 
                 drawPath(mainArrowPath, DiscoveryArrowBrush)
                 val inner = 0.08f + 0.04f * wave(phase, 0.25f)
@@ -1012,6 +1042,9 @@ private class EmblemCache {
         private set
     private var strokeWidth = -1f
     private var strokeStyle = Stroke()
+    private var cachedDashStep = -1
+    private var cachedDashWidth = -1f
+    private var cachedDashStroke = Stroke()
 
     fun outline(size: Size, measured: Boolean = false, build: (Path) -> Unit): Path {
         if (size != builtFor) {
@@ -1032,6 +1065,23 @@ private class EmblemCache {
             strokeStyle = Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round)
         }
         return strokeStyle
+    }
+
+    fun dashedStroke(width: Float, dash: Float, gap: Float, phase: Float): Stroke {
+        val step = (phase * 60f).toInt()
+        if (step != cachedDashStep || width != cachedDashWidth) {
+            cachedDashStep = step
+            cachedDashWidth = width
+            dashIntervals[0] = dash
+            dashIntervals[1] = gap
+            cachedDashStroke = Stroke(
+                width = width,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+                pathEffect = PathEffect.dashPathEffect(dashIntervals, -(step / 60f) * (dash + gap) * 2f),
+            )
+        }
+        return cachedDashStroke
     }
 }
 
@@ -1063,9 +1113,10 @@ private val BOLT_POINTS = listOf(
 private val COLLAGE_SLOTS_1 = listOf(Triple(0.5f, 0.34f, 0.66f))
 private val COLLAGE_SLOTS_2 = listOf(Triple(0.40f, 0.28f, 0.60f), Triple(0.72f, 0.52f, 0.36f))
 private val COLLAGE_SLOTS_3 = listOf(
-    Triple(0.37f, 0.257f, 0.594f),
+    // Todo por encima del 61 % del alto: ahí empieza el texto con título de dos líneas.
+    Triple(0.37f, 0.225f, 0.56f),
     Triple(0.76f, 0.48f, 0.333f),
-    Triple(0.457f, 0.608f, 0.29f),
+    Triple(0.40f, 0.52f, 0.24f),
 )
 
 @Composable
@@ -1153,19 +1204,10 @@ private fun DrawScope.drawEmblem(
         }
         TopPickMood.HEARTBREAK -> {
             val heartPath = cache.outline(size) { heart(it, f) }
-            val dash = side * 0.075f
-            val gap = side * 0.055f
-            cache.dashIntervals[0] = dash
-            cache.dashIntervals[1] = gap
             drawPath(
                 heartPath,
                 color,
-                style = Stroke(
-                    width = stroke.width,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                    pathEffect = PathEffect.dashPathEffect(cache.dashIntervals, -phase * (dash + gap) * 2f),
-                ),
+                style = cache.dashedStroke(stroke.width, side * 0.075f, side * 0.055f, phase),
             )
         }
         TopPickMood.LOVE -> {

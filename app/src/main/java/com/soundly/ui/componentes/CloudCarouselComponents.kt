@@ -3,6 +3,7 @@ package com.soundly.ui.componentes
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -52,6 +53,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,15 +65,23 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,13 +90,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -137,16 +152,64 @@ private val DECK_SPINE_SHAPE = RoundedCornerShape(50)
 private val LEGACY_ALBUM_CARD_SHAPE = RoundedCornerShape(33.dp)
 private val ALBUM_CAROUSEL_CARD_SHAPE = RoundedCornerShape(30.dp)
 
+/** Anchos de reposo de la tarjeta (dp): por debajo del menor no hay texto; desde el mayor, el diseño completo. */
+private const val CAROUSEL_MINI_WIDTH_DP = 90f
+private const val CAROUSEL_EDITORIAL_WIDTH_DP = 168f
+
+/** Desde este ancho la portada plegada es un cuadrado centrado; más estrecha, llena la tarjeta. */
+private const val CAROUSEL_MINI_COVER_MIN_WIDTH_DP = 74f
+
+private fun carouselEditorialProgress(widthDp: Float, focus: Float): Float {
+    val widthProgress = ((widthDp - CAROUSEL_MINI_WIDTH_DP) / (CAROUSEL_EDITORIAL_WIDTH_DP - CAROUSEL_MINI_WIDTH_DP))
+        .coerceIn(0f, 1f)
+    return (widthProgress * focus).coerceIn(0f, 1f)
+}
+
+private fun carouselCollapsedAlpha(editorialProgress: Float): Float =
+    (1f - editorialProgress * 1.45f).coerceIn(0f, 1f)
+
+private fun carouselEditorialAlpha(editorialProgress: Float): Float =
+    ((editorialProgress - 0.16f) / 0.84f).coerceIn(0f, 1f)
+
+private fun editorialCoverTilt(focus: Float): Float = lerpFloat(-2.5f, -7.5f, focus)
+
+/** Mide la portada plegada según el ancho disponible, sin componer por cada ancho. */
+private fun Modifier.collapsedCarouselCover(): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    if (width >= CAROUSEL_MINI_COVER_MIN_WIDTH_DP * density) {
+        val side = (width - 20.dp.roundToPx()).coerceIn(48.dp.roundToPx(), 82.dp.roundToPx())
+        val placeable = measurable.measure(Constraints.fixed(side, side))
+        layout(width, height) { placeable.place((width - side) / 2, (height - side) / 2) }
+    } else {
+        val pad = 5.dp.roundToPx()
+        val placeable = measurable.measure(
+            Constraints.fixed((width - 2 * pad).coerceAtLeast(0), (height - 2 * pad).coerceAtLeast(0))
+        )
+        layout(width, height) { placeable.place(pad, pad) }
+    }
+}
+
 private suspend fun resolveAlbumAccentColor(
+    context: android.content.Context,
+    coverModel: Any?,
     albumId: Long,
     coverUrlKey: String?,
     bitmap: Bitmap,
     viewModel: HomeViewModel?
 ): Color? {
-    val color = if (viewModel != null) {
-        viewModel.getDominantColor(albumId, bitmap)
-    } else {
-        extractVibrantColorCached(coverUrlKey, bitmap) ?: Color.Transparent
+    if (!coverUrlKey.isNullOrEmpty()) {
+        CloudPaletteColorCache.get(coverUrlKey)?.let {
+            return it.takeIf { c -> c != Color.Transparent }
+        }
+    }
+    val color = when {
+        bitmap.config == Bitmap.Config.HARDWARE && coverModel != null ->
+            extractVibrantColorFromModelCached(context, coverModel, coverUrlKey) ?: Color.Transparent
+        viewModel != null ->
+            viewModel.getDominantColor(albumId, bitmap)
+        else ->
+            extractVibrantColorCached(coverUrlKey, bitmap) ?: Color.Transparent
     }
     return color.takeIf { it != Color.Transparent }
 }
@@ -159,9 +222,8 @@ private fun TiltedAlbumArtworkStage(
     palette: SoundlyShowcasePalette,
     accentColor: Color,
     coverSize: Dp,
-    tiltDegrees: Float,
     cornerRadius: Dp,
-    focusProgress: Float,
+    focusProgress: () -> Float,
     modifier: Modifier = Modifier,
     isImageLoading: Boolean = false,
     hasCache: Boolean = false,
@@ -186,7 +248,6 @@ private fun TiltedAlbumArtworkStage(
     val vinylTint = remember(accentColor, palette.playButtonBackground) {
         lerp(accentColor, palette.playButtonBackground, 0.25f)
     }
-    val vinylSlidePx = with(LocalDensity.current) { ((1f - focusProgress) * 22f).dp.toPx() }
     val fallbackPainter = rememberCargaPainter()
 
     Box(
@@ -198,10 +259,11 @@ private fun TiltedAlbumArtworkStage(
                 .align(Alignment.CenterStart)
                 .size(vinylSize)
                 .graphicsLayer {
-                    translationX = vinylSlidePx
+                    val focus = focusProgress()
+                    translationX = (1f - focus) * 22.dp.toPx()
                     translationY = 2.dp.toPx()
-                    alpha = focusProgress
-                    rotationZ = tiltDegrees * 1.6f * focusProgress
+                    alpha = focus
+                    rotationZ = editorialCoverTilt(focus) * 1.6f * focus
                 }
                 .drawWithCache {
                     val radius = size.minDimension / 2f
@@ -224,7 +286,7 @@ private fun TiltedAlbumArtworkStage(
                 .align(Alignment.CenterEnd)
                 .size(coverSize)
                 .graphicsLayer {
-                    rotationZ = tiltDegrees
+                    rotationZ = editorialCoverTilt(focusProgress())
                 }
                 .clip(coverShape)
                 .background(palette.coverPlaceholderBg)
@@ -382,6 +444,7 @@ fun HomeAlbumCarouselItem(
     }
 
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val isInspection = LocalInspectionMode.current
     val resolvedKey = rememberScopedContainerKey(
         transitionKey,
@@ -407,7 +470,7 @@ fun HomeAlbumCarouselItem(
     var isImageLoading by remember(artUri) { mutableStateOf(!hasCache && coverModel != null) }
 
     val isExpanded = currentIndex == selectedIndex
-    val focusProgress by animateFloatAsState(
+    val focusState = animateFloatAsState(
         targetValue = if (isExpanded) 1f else 0f,
         animationSpec = spring(
             dampingRatio = 0.74f,
@@ -415,16 +478,9 @@ fun HomeAlbumCarouselItem(
         ),
         label = "albumCarouselFocus"
     )
-    val palette = rememberSoundlyShowcasePalette(accentColor, focusFraction = focusProgress)
+    val focusPalette = rememberSoundlyShowcaseFocusPalette(accentColor)
+    val palette = focusPalette.focused
     val cardShape = ALBUM_CAROUSEL_CARD_SHAPE
-    val halfBorderBrush = remember(palette.cardBorderStart, palette.cardBorderMid) {
-        createHalfFadeBorderBrush(
-            startColor = palette.cardBorderStart,
-            midColor = palette.cardBorderMid,
-            midStop = 0.30f,
-            fadeStop = 0.52f
-        )
-    }
     val miniRimBrush = remember(palette.coverRimStart) {
         createHalfFadeBorderBrush(
             startColor = palette.coverRimStart,
@@ -438,14 +494,14 @@ fun HomeAlbumCarouselItem(
         { if (!hasCache && coverModel != null) isImageLoading = true }
     }
     val handleError: () -> Unit = remember { { isImageLoading = false } }
-    val handleSuccess: (AsyncImagePainter.State.Success) -> Unit = remember(resolvedKey, album.id, coverUrlKey, viewModel, scope) {
+    val handleSuccess: (AsyncImagePainter.State.Success) -> Unit = remember(context, coverModel, resolvedKey, album.id, coverUrlKey, viewModel, scope) {
         { result ->
             isImageLoading = false
             recordContainerCacheKey(resolvedKey, result.result.memoryCacheKey, coverModel)
             val bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
             if (bitmap != null) {
                 scope.launch {
-                    resolveAlbumAccentColor(album.id, coverUrlKey, bitmap, viewModel)?.let {
+                    resolveAlbumAccentColor(context, coverModel, album.id, coverUrlKey, bitmap, viewModel)?.let {
                         accentColor = it
                     }
                 }
@@ -453,120 +509,139 @@ fun HomeAlbumCarouselItem(
         }
     }
 
-    BoxWithConstraints(
+    // El ancho cambia en cada fotograma mientras el carrusel se mueve. Se guarda como estado y se lee al medir y
+    // al dibujar: componer (o subcomponer) la tarjeta por cada píxel era lo más caro del desplazamiento.
+    // El valor inicial es el del reposo, así la primera composición ya acierta qué partes hacen falta.
+    val density = LocalDensity.current
+    val widthDp = remember { mutableFloatStateOf(if (isExpanded) CAROUSEL_EDITORIAL_WIDTH_DP else CAROUSEL_MINI_WIDTH_DP) }
+    val focusProgress: () -> Float = remember(focusState) { { focusState.value } }
+    val editorialProgress: () -> Float = remember(focusState) {
+        { carouselEditorialProgress(widthDp.floatValue, focusState.value) }
+    }
+    val showCollapsed by remember(editorialProgress) {
+        derivedStateOf { carouselCollapsedAlpha(editorialProgress()) > 0.01f }
+    }
+    val showEditorial by remember(editorialProgress) {
+        derivedStateOf { carouselEditorialAlpha(editorialProgress()) > 0.01f }
+    }
+    val playEnabled by remember(editorialProgress) {
+        derivedStateOf { carouselEditorialAlpha(editorialProgress()) > 0.35f }
+    }
+
+    Box(
         modifier = modifier
             .containerTransformSource(
                 key = resolvedKey,
                 cornerRadius = 30.dp,
                 coverModel = coverModel
             )
+            .onSizeChanged { widthDp.floatValue = it.width / density.density }
             .clip(cardShape)
-            .background(palette.cardBackground)
-            .border(1.dp, halfBorderBrush, cardShape)
+            .showcaseFocusSurface(
+                palette = focusPalette,
+                cornerRadius = 30.dp,
+                midStop = 0.30f,
+                fadeStop = 0.52f,
+                focus = focusProgress,
+            )
             .fillMaxSize()
     ) {
-        val currentWidthDp = maxWidth
-        val widthProgress = ((currentWidthDp.value - 90f) / (168f - 90f)).coerceIn(0f, 1f)
-        val editorialProgress = (widthProgress * focusProgress).coerceIn(0f, 1f)
-        val collapsedAlpha = (1f - editorialProgress * 1.45f).coerceIn(0f, 1f)
-        val editorialAlpha = ((editorialProgress - 0.16f) / 0.84f).coerceIn(0f, 1f)
-        val edgeAlpha = ((currentWidthDp.value - 6f) / 30f).coerceIn(0f, 1f)
         val resolvedAccent = accentColor.takeIf { it != Color.Transparent }
             ?: MaterialTheme.colorScheme.primary
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = edgeAlpha }
+                .graphicsLayer { alpha = ((size.width / this.density - 6f) / 30f).coerceIn(0f, 1f) }
                 .drawWithCache {
-                    val glowCenter = Offset(
-                        x = lerpFloat(size.width * 0.50f, size.width * 0.76f, editorialProgress),
-                        y = lerpFloat(size.height * 0.48f, size.height * 0.28f, editorialProgress)
-                    )
                     val glowRadius = size.maxDimension * 0.72f
                     val glowBrush = Brush.radialGradient(
-                        colors = listOf(palette.accentGlow, Color.Transparent),
-                        center = glowCenter,
+                        colors = listOf(focusPalette.focused.accentGlow, Color.Transparent),
+                        center = Offset.Zero,
                         radius = glowRadius
                     )
+                    val restGlow = focusPalette.rest.accentGlow.alpha / focusPalette.focused.accentGlow.alpha
                     onDrawBehind {
-                        drawCircle(
-                            brush = glowBrush,
-                            center = glowCenter,
-                            radius = glowRadius
-                        )
+                        val editorial = editorialProgress()
+                        translate(
+                            left = lerpFloat(size.width * 0.50f, size.width * 0.76f, editorial),
+                            top = lerpFloat(size.height * 0.48f, size.height * 0.28f, editorial)
+                        ) {
+                            drawCircle(
+                                brush = glowBrush,
+                                center = Offset.Zero,
+                                radius = glowRadius,
+                                alpha = lerpFloat(restGlow, 1f, focusProgress()).coerceIn(0f, 1f)
+                            )
+                        }
                     }
                 }
         ) {
-            if (collapsedAlpha > 0.01f) {
+            if (showCollapsed) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            alpha = collapsedAlpha
-                            val scale = lerpFloat(1f, 1.05f, 1f - collapsedAlpha)
+                            val collapsed = carouselCollapsedAlpha(editorialProgress())
+                            alpha = collapsed
+                            val scale = lerpFloat(1f, 1.05f, 1f - collapsed)
                             scaleX = scale
                             scaleY = scale
                         }
                 ) {
-                    if (currentWidthDp >= 74.dp) {
-                        val miniSize = (currentWidthDp - 20.dp).coerceIn(48.dp, 82.dp)
-                        val miniShape = MINI_COVER_SHAPE_16
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(miniSize)
-                                    .graphicsLayer {
-                                        rotationZ = lerpFloat(-4.5f, -7f, focusProgress)
-                                    }
-                            ) {
-                                CoverArtworkImage(
-                                    coverRequest = imageRequest,
-                                    coverModel = coverModel,
-                                    contentDescription = album.name,
-                                    previewTitle = album.name,
-                                    accentColor = resolvedAccent,
-                                    shape = miniShape,
-                                    isImageLoading = isImageLoading,
-                                    hasCache = hasCache,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .border(1.dp, miniRimBrush, miniShape),
-                                    onLoading = handleLoading,
-                                    onError = handleError,
-                                    onSuccess = handleSuccess
-                                )
+                    // Una sola portada para los dos tamaños: al cruzar los 74 dp cambian la medida y el recorte,
+                    // pero la imagen no se vuelve a crear.
+                    CoverArtworkImage(
+                        coverRequest = imageRequest,
+                        coverModel = coverModel,
+                        contentDescription = album.name,
+                        previewTitle = album.name,
+                        accentColor = resolvedAccent,
+                        shape = RectangleShape,
+                        isImageLoading = isImageLoading,
+                        hasCache = hasCache,
+                        modifier = Modifier
+                            .collapsedCarouselCover()
+                            .graphicsLayer {
+                                val mini = widthDp.floatValue >= CAROUSEL_MINI_COVER_MIN_WIDTH_DP
+                                rotationZ = if (mini) lerpFloat(-4.5f, -7f, focusProgress()) else 0f
+                                shape = if (mini) MINI_COVER_SHAPE_16 else COVER_SHAPE_24
+                                clip = true
                             }
-                        }
-                    } else {
-                        CoverArtworkImage(
-                            coverRequest = imageRequest,
-                            coverModel = coverModel,
-                            contentDescription = album.name,
-                            previewTitle = album.name,
-                            accentColor = resolvedAccent,
-                            shape = COVER_SHAPE_24,
-                            isImageLoading = isImageLoading,
-                            hasCache = hasCache,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(5.dp),
-                            onLoading = handleLoading,
-                            onError = handleError,
-                            onSuccess = handleSuccess
-                        )
-                    }
+                            .drawWithCache {
+                                val strokePx = 1.dp.toPx()
+                                val inset = strokePx / 2f
+                                val rimSize = Size(
+                                    (size.width - strokePx).coerceAtLeast(0f),
+                                    (size.height - strokePx).coerceAtLeast(0f)
+                                )
+                                val rimCorner = CornerRadius(16.dp.toPx() - inset)
+                                val rimStroke = Stroke(strokePx)
+                                onDrawWithContent {
+                                    drawContent()
+                                    if (widthDp.floatValue >= CAROUSEL_MINI_COVER_MIN_WIDTH_DP) {
+                                        drawRoundRect(
+                                            brush = miniRimBrush,
+                                            topLeft = Offset(inset, inset),
+                                            size = rimSize,
+                                            cornerRadius = rimCorner,
+                                            style = rimStroke
+                                        )
+                                    }
+                                }
+                            },
+                        onLoading = handleLoading,
+                        onError = handleError,
+                        onSuccess = handleSuccess
+                    )
                 }
             }
 
-            if (editorialAlpha > 0.01f) {
+            if (showEditorial) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = editorialAlpha }
+                        .graphicsLayer { alpha = carouselEditorialAlpha(editorialProgress()) }
                         .padding(16.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -579,18 +654,18 @@ fun HomeAlbumCarouselItem(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .graphicsLayer {
-                                    translationY = (1f - editorialAlpha) * 8.dp.toPx()
+                                    translationY = (1f - carouselEditorialAlpha(editorialProgress())) * 8.dp.toPx()
                                 },
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             MediaTypeBadge(
-                                label = "ÁLBUM",
+                                label = stringResource(R.string.widget_badge_album).uppercase(),
                                 icon = Icons.Rounded.Album,
                                 palette = palette
                             )
                             if (album.songCount > 0) {
                                 Text(
-                                    text = "${album.songCount} temas",
+                                    text = pluralStringResource(R.plurals.search_count_tracks, album.songCount, album.songCount),
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     color = palette.subtitleColor
                                 )
@@ -604,7 +679,6 @@ fun HomeAlbumCarouselItem(
                             palette = palette,
                             accentColor = resolvedAccent,
                             coverSize = 82.dp,
-                            tiltDegrees = lerpFloat(-2.5f, -7.5f, focusProgress),
                             cornerRadius = 16.dp,
                             focusProgress = focusProgress,
                             modifier = Modifier
@@ -628,7 +702,7 @@ fun HomeAlbumCarouselItem(
                             modifier = Modifier
                                 .weight(1f)
                                 .graphicsLayer {
-                                    translationY = (1f - editorialAlpha) * 14.dp.toPx()
+                                    translationY = (1f - carouselEditorialAlpha(editorialProgress())) * 14.dp.toPx()
                                 },
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -656,10 +730,10 @@ fun HomeAlbumCarouselItem(
                             palette = palette,
                             onClick = onPlayClick,
                             size = 42.dp,
-                            enabled = editorialAlpha > 0.35f,
+                            enabled = playEnabled,
                             haloProgress = focusProgress,
                             modifier = Modifier.graphicsLayer {
-                                val s = lerpFloat(0.76f, 1f, editorialAlpha)
+                                val s = lerpFloat(0.76f, 1f, carouselEditorialAlpha(editorialProgress()))
                                 scaleX = s
                                 scaleY = s
                             }
@@ -696,7 +770,11 @@ private fun LegacyDarkAlbumCardContent(
     val hasCache = imageRequest.placeholderMemoryCacheKey != null || hasCachedCover(coverModel ?: artUri, transitionKey)
     var isImageLoading by remember(artUri) { mutableStateOf(!hasCache) }
     val fallbackPainter = rememberCargaPainter()
-    val artworkBackdrop = rememberSoundlyBackdrop(background = Color.Black)
+    // Solo la tarjeta que muestra el botón de vidrio captura su carátula; el resto no paga la capa extra.
+    val artworkBackdrop = rememberSoundlyBackdrop(
+        background = Color.Black,
+        enabled = showFooter && useFrostedPlayShape,
+    )
 
     Box(
         modifier = modifier
@@ -932,9 +1010,7 @@ private fun DeckCollectorArtworkStage(
     palette: SoundlyShowcasePalette,
     accentColor: Color,
     coverSize: Dp,
-    tiltDegrees: Float,
-    vinylSlideRatio: Float,
-    vinylSpinDeg: Float,
+    motion: () -> DeckRenderCardSpec,
     isImageLoading: Boolean,
     hasCache: Boolean,
     modifier: Modifier = Modifier,
@@ -952,7 +1028,9 @@ private fun DeckCollectorArtworkStage(
         )
     }
     val vinylSize = coverSize * 0.84f
-    val vinylTint = lerp(accentColor, palette.playButtonBackground, 0.24f)
+    val vinylTint = remember(accentColor, palette.playButtonBackground) {
+        lerp(accentColor, palette.playButtonBackground, 0.24f)
+    }
 
     Box(
         modifier = modifier.size(width = coverSize + 18.dp, height = coverSize + 14.dp),
@@ -963,10 +1041,11 @@ private fun DeckCollectorArtworkStage(
                 .align(Alignment.TopEnd)
                 .size(vinylSize)
                 .graphicsLayer {
-                    translationX = -(1f - vinylSlideRatio) * 18.dp.toPx()
+                    val spec = motion()
+                    translationX = -(1f - spec.activeWeight) * 18.dp.toPx()
                     translationY = 4.dp.toPx()
-                    alpha = 0.30f + 0.70f * vinylSlideRatio
-                    rotationZ = vinylSpinDeg
+                    alpha = 0.30f + 0.70f * spec.activeWeight
+                    rotationZ = spec.vinylSpinDeg
                 }
                 .drawWithCache {
                     val radius = size.minDimension / 2f
@@ -989,7 +1068,8 @@ private fun DeckCollectorArtworkStage(
                 .align(Alignment.BottomStart)
                 .size(coverSize)
                 .graphicsLayer {
-                    rotationZ = tiltDegrees
+                    val spec = motion()
+                    rotationZ = lerpFloat(-1.5f, -4.5f, spec.activeWeight) + spec.dragTiltOffset
                 }
                 .clip(coverShape)
                 .background(palette.coverPlaceholderBg)
@@ -1016,7 +1096,7 @@ private fun DeckCollectorArtworkStage(
 @Composable
 private fun DeckBackingSleevePlate(
     accentColor: Color,
-    pose: DeckCardPose,
+    pose: () -> DeckCardPose,
     cardWidth: Dp,
     cardHeight: Dp,
     cardWidthPx: Float,
@@ -1042,14 +1122,7 @@ private fun DeckBackingSleevePlate(
     Box(
         modifier = Modifier
             .size(width = cardWidth, height = cardHeight)
-            .graphicsLayer {
-                scaleX = pose.scale
-                scaleY = pose.scale
-                translationX = pose.translationX
-                translationY = pose.translationY
-                rotationZ = pose.rotationZ
-                alpha = pose.alpha
-            }
+            .graphicsLayer { applyDeckPose(pose()) }
             .clip(cardShape)
             .background(palette.cardBackground)
             .border(1.dp, borderBrush, cardShape)
@@ -1066,29 +1139,39 @@ private fun DeckBackingSleevePlate(
     }
 }
 
+private fun GraphicsLayerScope.applyDeckPose(pose: DeckCardPose) {
+    scaleX = pose.scale
+    scaleY = pose.scale
+    translationX = pose.translationX
+    translationY = pose.translationY
+    rotationZ = pose.rotationZ
+    alpha = pose.alpha
+}
+
+private fun deckContentAlpha(activeWeight: Float): Float = ((activeWeight - 0.14f) / 0.86f).coerceIn(0f, 1f)
+
+/** [motion] se lee solo en las capas y al dibujar: arrastrar el mazo no recompone ninguna tarjeta. */
 @Composable
 private fun StackedAlbumDeckCard(
     item: CloudHomeItem,
     index: Int,
     totalCount: Int,
     viewModel: HomeViewModel?,
-    activeWeight: Float,
-    dragTiltOffset: Float,
-    vinylSpinDeg: Float,
-    pose: DeckCardPose,
+    motion: () -> DeckRenderCardSpec,
     transformOrigin: TransformOrigin,
     isFrontInteractive: Boolean,
     isPeekClickable: Boolean,
     cardWidth: Dp,
     cardHeight: Dp,
-    cardWidthPx: Float,
-    cardHeightPx: Float,
     transitionKey: String?,
     onOpenItem: () -> Unit,
     onPeekTap: () -> Unit,
-    onAccentResolved: (Color) -> Unit = {}
+    onAccentResolved: (Color) -> Unit = {},
+    onPlayItem: (() -> Unit)? = null,
+    onMenuAt: ((Rect?) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val isInspection = LocalInspectionMode.current
     val coverModel = remember(item.thumbnailUrl) {
         item.thumbnailUrl.ifEmpty { null }
@@ -1126,21 +1209,9 @@ private fun StackedAlbumDeckCard(
     val hasCache = imageRequest.placeholderMemoryCacheKey != null || hasCachedCover(coverModel ?: R.drawable.carga, resolvedKey)
     var isImageLoading by remember(item.thumbnailUrl) { mutableStateOf(!hasCache && coverModel != null) }
 
-    val palette = rememberSoundlyShowcasePalette(accentColor, focusFraction = activeWeight)
+    val focusPalette = rememberSoundlyShowcaseFocusPalette(accentColor)
+    val palette = focusPalette.focused
     val cardShape = DECK_CARD_SHAPE
-    val halfBorderBrush = remember(palette.cardBorderStart, palette.cardBorderMid, cardWidthPx, cardHeightPx) {
-        createHalfFadeBorderBrush(
-            startColor = palette.cardBorderStart,
-            midColor = palette.cardBorderMid,
-            midStop = 0.34f,
-            fadeStop = 0.56f,
-            startOffset = Offset(cardWidthPx, 0f),
-            endOffset = Offset(0f, cardHeightPx)
-        )
-    }
-
-    val contentAlpha = ((activeWeight - 0.14f) / 0.86f).coerceIn(0f, 1f)
-    val spineAlpha = lerpFloat(0.75f, 0.20f, contentAlpha)
     val isCompactCard = cardWidth < 292.dp
     val coverSize = if (isCompactCard) 90.dp else (cardHeight - 92.dp).coerceIn(92.dp, 112.dp)
     val horizontalPad = if (isCompactCard) 13.dp else 16.dp
@@ -1151,12 +1222,7 @@ private fun StackedAlbumDeckCard(
         modifier = Modifier
             .size(width = cardWidth, height = cardHeight)
             .graphicsLayer {
-                scaleX = pose.scale
-                scaleY = pose.scale
-                translationX = pose.translationX
-                translationY = pose.translationY
-                rotationZ = pose.rotationZ
-                alpha = pose.alpha
+                applyDeckPose(motion().pose)
                 this.transformOrigin = transformOrigin
             }
             .then(if (isFrontInteractive) deckAnchor.modifier else Modifier)
@@ -1172,17 +1238,27 @@ private fun StackedAlbumDeckCard(
                 }
             )
             .clip(cardShape)
-            .background(palette.cardBackground)
-            .border(1.dp, halfBorderBrush, cardShape)
+            .showcaseFocusSurface(
+                palette = focusPalette,
+                cornerRadius = 28.dp,
+                midStop = 0.34f,
+                fadeStop = 0.56f,
+                mirrored = true,
+                focus = { motion().activeWeight },
+            )
             .then(
                 when {
-                    isFrontInteractive -> Modifier.mediaItemClickable(item, anchor = deckAnchor, onClick = openWithContainer)
+                    isFrontInteractive -> Modifier.mediaItemClickable(
+                        item = item,
+                        anchor = deckAnchor,
+                        onClick = openWithContainer,
+                        onMenuAt = onMenuAt
+                    )
                     isPeekClickable -> Modifier.clickable(onClick = onPeekTap)
                     else -> Modifier
                 }
             )
     ) {
-        val coverGlowColor = palette.accentGlow.copy(alpha = palette.accentGlow.alpha * (0.28f + 0.72f * activeWeight))
         val spineGlowColor = resolvedAccent.copy(alpha = if (palette.isDark) 0.22f else 0.14f)
         Box(
             modifier = Modifier
@@ -1190,8 +1266,9 @@ private fun StackedAlbumDeckCard(
                 .drawWithCache {
                     val coverGlow = Offset(size.width * 0.25f, size.height * 0.50f)
                     val coverRadius = size.maxDimension * 0.64f
+                    val restGlow = focusPalette.rest.accentGlow.alpha / focusPalette.focused.accentGlow.alpha
                     val coverBrush = Brush.radialGradient(
-                        colors = listOf(coverGlowColor, Color.Transparent),
+                        colors = listOf(focusPalette.focused.accentGlow, Color.Transparent),
                         center = coverGlow,
                         radius = coverRadius
                     )
@@ -1203,7 +1280,13 @@ private fun StackedAlbumDeckCard(
                         radius = spineRadius
                     )
                     onDrawBehind {
-                        drawCircle(brush = coverBrush, center = coverGlow, radius = coverRadius)
+                        val weight = motion().activeWeight
+                        drawCircle(
+                            brush = coverBrush,
+                            center = coverGlow,
+                            radius = coverRadius,
+                            alpha = (lerpFloat(restGlow, 1f, weight) * (0.28f + 0.72f * weight)).coerceIn(0f, 1f)
+                        )
                         drawCircle(brush = spineBrush, center = spineGlow, radius = spineRadius)
                     }
                 }
@@ -1215,14 +1298,20 @@ private fun StackedAlbumDeckCard(
                     .padding(end = 6.dp)
                     .width(3.5.dp)
                     .height(52.dp)
-                    .clip(DECK_SPINE_SHAPE)
-                    .background(resolvedAccent.copy(alpha = spineAlpha))
+                    .drawBehind {
+                        drawRoundRect(
+                            color = resolvedAccent.copy(
+                                alpha = lerpFloat(0.75f, 0.20f, deckContentAlpha(motion().activeWeight))
+                            ),
+                            cornerRadius = CornerRadius(size.minDimension / 2f)
+                        )
+                    }
             )
 
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = contentAlpha }
+                    .graphicsLayer { alpha = deckContentAlpha(motion().activeWeight) }
                     .padding(horizontal = horizontalPad, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(contentGap)
@@ -1234,9 +1323,7 @@ private fun StackedAlbumDeckCard(
                     palette = palette,
                     accentColor = resolvedAccent,
                     coverSize = coverSize,
-                    tiltDegrees = lerpFloat(-1.5f, -4.5f, activeWeight) + dragTiltOffset,
-                    vinylSlideRatio = activeWeight,
-                    vinylSpinDeg = vinylSpinDeg,
+                    motion = motion,
                     isImageLoading = isImageLoading,
                     hasCache = hasCache,
                     onLoading = { if (!hasCache && coverModel != null) isImageLoading = true },
@@ -1248,6 +1335,8 @@ private fun StackedAlbumDeckCard(
                         if (bitmap != null) {
                             scope.launch {
                                 resolveAlbumAccentColor(
+                                    context = context,
+                                    coverModel = coverModel,
                                     albumId = item.id.hashCode().toLong(),
                                     coverUrlKey = coverModel,
                                     bitmap = bitmap,
@@ -1270,7 +1359,7 @@ private fun StackedAlbumDeckCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MediaTypeBadge(
-                            label = "ÁLBUM",
+                            label = stringResource(R.string.info_label_album).uppercase(),
                             icon = Icons.Rounded.Album,
                             palette = palette
                         )
@@ -1293,7 +1382,7 @@ private fun StackedAlbumDeckCard(
 
                     Column(
                         modifier = Modifier.graphicsLayer {
-                            translationY = (1f - contentAlpha) * 8.dp.toPx()
+                            translationY = (1f - deckContentAlpha(motion().activeWeight)) * 8.dp.toPx()
                         },
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -1321,8 +1410,13 @@ private fun StackedAlbumDeckCard(
 
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(palette.playHaloColor.copy(alpha = palette.playHaloColor.alpha * activeWeight))
+                            .drawBehind {
+                                drawRoundRect(
+                                    color = palette.playHaloColor,
+                                    cornerRadius = CornerRadius(size.minDimension / 2f),
+                                    alpha = motion().activeWeight.coerceIn(0f, 1f)
+                                )
+                            }
                             .padding(3.dp)
                     ) {
                         Row(
@@ -1330,7 +1424,7 @@ private fun StackedAlbumDeckCard(
                                 .height(34.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(palette.playButtonBackground)
-                                .clickable(enabled = isFrontInteractive, onClick = openWithContainer)
+                                .clickable(enabled = isFrontInteractive, onClick = onPlayItem ?: openWithContainer)
                                 .padding(
                                     start = if (isCompactCard) 8.dp else 10.dp,
                                     end = if (isCompactCard) 10.dp else 12.dp
@@ -1340,12 +1434,12 @@ private fun StackedAlbumDeckCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = "Reproducir",
+                                contentDescription = null,
                                 tint = palette.playButtonContent,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Reproducir",
+                                text = stringResource(R.string.library_btn_play),
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = if (isCompactCard) 11.sp else 11.5.sp
@@ -1406,8 +1500,52 @@ private data class DeckRenderCardSpec(
 @Immutable
 private data class DeckRenderPlateSpec(
     val id: String,
-    val tint: Color,
+    val tintAlpha: Float,
     val pose: DeckCardPose
+)
+
+/** Lo que el mazo coloca en cada instante; [slots] es solo la parte que decide qué se compone. */
+@Immutable
+private class DeckRenderLayers(
+    val plates: List<DeckRenderPlateSpec>,
+    val cards: List<DeckRenderCardSpec>,
+) {
+    fun slots() = DeckSlots(
+        plates = plates.map { DeckPlateSlot(it.id, it.tintAlpha) },
+        cards = cards.map {
+            DeckCardSlot(it.index, it.transformOrigin, it.isFrontInteractive, it.isPeekClickable, it.isAccentSource)
+        },
+    )
+}
+
+@Immutable
+private data class DeckPlateSlot(val id: String, val tintAlpha: Float)
+
+@Immutable
+private data class DeckCardSlot(
+    val index: Int,
+    val transformOrigin: TransformOrigin,
+    val isFrontInteractive: Boolean,
+    val isPeekClickable: Boolean,
+    val isAccentSource: Boolean,
+)
+
+@Immutable
+private data class DeckSlots(val plates: List<DeckPlateSlot>, val cards: List<DeckCardSlot>)
+
+/** Pose de una pieza que acaba de salir del mazo, hasta que la recomposición la retire. */
+private val HiddenDeckPose = DeckCardPose(scale = 1f, translationX = 0f, translationY = 0f, rotationZ = 0f, alpha = 0f)
+
+private fun hiddenDeckCard(index: Int) = DeckRenderCardSpec(
+    index = index,
+    pose = HiddenDeckPose,
+    activeWeight = 0f,
+    dragTiltOffset = 0f,
+    vinylSpinDeg = 0f,
+    transformOrigin = TransformOrigin.Center,
+    isFrontInteractive = false,
+    isPeekClickable = false,
+    isAccentSource = false,
 )
 
 private fun buildDeckRenderLayers(
@@ -1416,9 +1554,8 @@ private fun buildDeckRenderLayers(
     dragValue: Float,
     swipeSpanPx: Float,
     cardWidthPx: Float,
-    density: Density,
-    baseAccent: Color
-): Pair<List<DeckRenderPlateSpec>, List<DeckRenderCardSpec>> {
+    density: Density
+): DeckRenderLayers {
     val dragArcLiftPx = with(density) { 12.dp.toPx() }
     val dragSettledDropPx = with(density) { 8.dp.toPx() }
     val plates = ArrayList<DeckRenderPlateSpec>(2)
@@ -1428,16 +1565,16 @@ private fun buildDeckRenderLayers(
         val promote = (-dragValue / swipeSpanPx).coerceIn(0f, 1f)
         when (count) {
             1 -> {
-                plates += DeckRenderPlateSpec("plate_2", baseAccent.copy(alpha = 0.45f), resolveDeckPoseForDepth(2f, cardWidthPx, density))
-                plates += DeckRenderPlateSpec("plate_1", baseAccent.copy(alpha = 0.70f), resolveDeckPoseForDepth(1f, cardWidthPx, density))
+                plates += DeckRenderPlateSpec("plate_2", 0.45f, resolveDeckPoseForDepth(2f, cardWidthPx, density))
+                plates += DeckRenderPlateSpec("plate_1", 0.70f, resolveDeckPoseForDepth(1f, cardWidthPx, density))
             }
             2 -> {
-                plates += DeckRenderPlateSpec("plate_2", baseAccent.copy(alpha = 0.50f), resolveDeckPoseForDepth(2f - promote * 0.25f, cardWidthPx, density))
+                plates += DeckRenderPlateSpec("plate_2", 0.50f, resolveDeckPoseForDepth(2f - promote * 0.25f, cardWidthPx, density))
             }
             3, 4 -> if (promote > 0.15f) {
                 val tailPose = resolveDeckPoseForDepth((count.toFloat() - promote).coerceIn(count - 1f, 4f), cardWidthPx, density)
                 val fade = ((promote - 0.15f) / 0.85f).coerceIn(0f, 1f)
-                plates += DeckRenderPlateSpec("plate_tail", baseAccent, tailPose.copy(alpha = tailPose.alpha * fade))
+                plates += DeckRenderPlateSpec("plate_tail", 1f, tailPose.copy(alpha = tailPose.alpha * fade))
             }
         }
 
@@ -1485,7 +1622,7 @@ private fun buildDeckRenderLayers(
         if (count <= 3) {
             plates += DeckRenderPlateSpec(
                 id = "plate_pull",
-                tint = baseAccent.copy(alpha = 0.55f),
+                tintAlpha = 0.55f,
                 pose = resolveDeckPoseForDepth((count - 1).toFloat() + pull * 0.45f, cardWidthPx, density)
             )
         }
@@ -1529,7 +1666,38 @@ private fun buildDeckRenderLayers(
         )
     }
 
-    return plates to cards
+    return DeckRenderLayers(plates, cards)
+}
+
+@Composable
+private fun DeckPageDot(
+    selected: Boolean,
+    activeColor: Color,
+    idleColor: Color,
+    onClick: () -> Unit
+) {
+    val pillWidth = animateDpAsState(
+        targetValue = if (selected) 20.dp else 6.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
+        label = "deckDotWidth"
+    )
+    val dotColor = animateColorAsState(
+        targetValue = if (selected) activeColor else idleColor,
+        animationSpec = tween(220),
+        label = "deckDotColor"
+    )
+    Box(
+        modifier = Modifier
+            .layout { measurable, _ ->
+                val placeable = measurable.measure(
+                    Constraints.fixed(pillWidth.value.roundToPx().coerceAtLeast(0), 6.dp.roundToPx())
+                )
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            .clip(CircleShape)
+            .drawBehind { drawRect(dotColor.value) }
+            .clickable(onClick = onClick)
+    )
 }
 
 @Composable
@@ -1538,6 +1706,7 @@ private fun MixedAlbumDeckControlsFooter(
     count: Int,
     nextAlbumTitle: String,
     frontAccentColor: Color,
+    nextLabel: String,
     onJumpToIndex: (Int) -> Unit,
     onStepDeck: (Boolean) -> Unit
 ) {
@@ -1559,23 +1728,11 @@ private fun MixedAlbumDeckControlsFooter(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 repeat(count) { dotIndex ->
-                    val selected = dotIndex == safeFront
-                    val pillWidth by animateDpAsState(
-                        targetValue = if (selected) 20.dp else 6.dp,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
-                        label = "deckDotWidth"
-                    )
-                    val dotColor by animateColorAsState(
-                        targetValue = if (selected) activeAccent else scheme.onSurface.copy(alpha = 0.22f),
-                        animationSpec = tween(220),
-                        label = "deckDotColor"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(width = pillWidth, height = 6.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                            .clickable { onJumpToIndex(dotIndex) }
+                    DeckPageDot(
+                        selected = dotIndex == safeFront,
+                        activeColor = activeAccent,
+                        idleColor = scheme.onSurface.copy(alpha = 0.22f),
+                        onClick = { onJumpToIndex(dotIndex) }
                     )
                 }
             }
@@ -1588,7 +1745,7 @@ private fun MixedAlbumDeckControlsFooter(
         }
 
         Text(
-            text = "Sig.: $nextAlbumTitle",
+            text = "$nextLabel: $nextAlbumTitle",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = scheme.onSurfaceVariant,
             maxLines = 1,
@@ -1602,7 +1759,7 @@ private fun MixedAlbumDeckControlsFooter(
         ) {
             DeckNavCircleButton(
                 icon = Icons.Rounded.ChevronLeft,
-                contentDescription = "Álbum anterior",
+                contentDescription = stringResource(R.string.cd_previous),
                 borderColor = navBorderColor,
                 contentColor = scheme.onSurface,
                 surfaceColor = scheme.surface,
@@ -1610,7 +1767,7 @@ private fun MixedAlbumDeckControlsFooter(
             )
             DeckNavCircleButton(
                 icon = Icons.Rounded.ChevronRight,
-                contentDescription = "Siguiente álbum",
+                contentDescription = stringResource(R.string.cd_next),
                 borderColor = navBorderColor,
                 contentColor = scheme.onSurface,
                 surfaceColor = scheme.surface,
@@ -1620,12 +1777,16 @@ private fun MixedAlbumDeckControlsFooter(
     }
 }
 
+/** Con [onPlayItem], el botón reproduce en lugar de abrir; con [onMenuAt], la pulsación larga abre ese menú y no el general. */
 @Composable
 internal fun MixedAlbumStackedDeck(
     albums: ImmutableList<CloudHomeItem>,
     viewModel: HomeViewModel?,
     onItemClick: (CloudHomeItem) -> Unit,
-    sectionKey: String
+    sectionKey: String,
+    onPlayItem: ((CloudHomeItem) -> Unit)? = null,
+    onMenuAt: ((CloudHomeItem, Rect?) -> Unit)? = null,
+    nextLabel: String = "Sig."
 ) {
     if (albums.isEmpty()) return
 
@@ -1723,16 +1884,22 @@ internal fun MixedAlbumStackedDeck(
             url?.let { CloudPaletteColorCache.get(it) }
                 ?: if (isInspection && url == null) previewAccentColorForTitle(item.title) else Color(0xFF7B8794)
         }
-        val activeDragValue = if (isDraggingDeck) liveDragPx else dragX.value
-        val (plates, cards) = buildDeckRenderLayers(
-            count = count,
-            safeFront = safeFront,
-            dragValue = activeDragValue,
-            swipeSpanPx = swipeSpanPx,
-            cardWidthPx = cardWidthPx,
-            density = density,
-            baseAccent = baseAccent
-        )
+        val layersState = remember(sectionKey, count, swipeSpanPx, cardWidthPx, density) {
+            derivedStateOf {
+                buildDeckRenderLayers(
+                    count = count,
+                    safeFront = ((frontIndex % count) + count) % count,
+                    dragValue = if (isDraggingDeck) liveDragPx else dragX.value,
+                    swipeSpanPx = swipeSpanPx,
+                    cardWidthPx = cardWidthPx,
+                    density = density
+                )
+            }
+        }
+        // El arrastre mueve capas; solo se recompone cuando entra o sale una pieza o cambia cuál responde al toque.
+        val slots by remember(layersState) {
+            derivedStateOf(structuralEqualityPolicy()) { layersState.value.slots() }
+        }
 
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -1819,11 +1986,14 @@ internal fun MixedAlbumStackedDeck(
                     },
                 contentAlignment = Alignment.CenterStart
             ) {
-                for (plate in plates) {
+                for (plate in slots.plates) {
                     key(plate.id) {
+                        val plateId = plate.id
                         DeckBackingSleevePlate(
-                            accentColor = plate.tint,
-                            pose = plate.pose,
+                            accentColor = baseAccent.copy(alpha = plate.tintAlpha),
+                            pose = remember(layersState, plateId) {
+                                { layersState.value.plates.firstOrNull { it.id == plateId }?.pose ?: HiddenDeckPose }
+                            },
                             cardWidth = cardWidth,
                             cardHeight = cardHeight,
                             cardWidthPx = cardWidthPx,
@@ -1832,37 +2002,42 @@ internal fun MixedAlbumStackedDeck(
                     }
                 }
 
-                for (layer in cards) {
+                for (layer in slots.cards) {
                     key(layer.index) {
                         val item = albums[layer.index]
                         val latestIsAccentSource by rememberUpdatedState(layer.isAccentSource)
                         val onOpenCard = remember(item, onItemClick) { { onItemClick(item) } }
+                        val onPlayCard = remember(item, onPlayItem) { onPlayItem?.let { play -> { play(item) } } }
+                        val onCardMenu = remember(item, onMenuAt) {
+                            onMenuAt?.let { menu -> { origin: Rect? -> menu(item, origin) } }
+                        }
                         val onPeekCardTap = remember(layer.index, onJumpToIndexCallback) { { onJumpToIndexCallback(layer.index) } }
                         val onAccentResolvedCallback = remember {
                             { resolved: Color ->
                                 if (latestIsAccentSource) frontAccentColor = resolved
                             }
                         }
+                        val cardIndex = layer.index
+                        val motion = remember(layersState, cardIndex) {
+                            { layersState.value.cards.firstOrNull { it.index == cardIndex } ?: hiddenDeckCard(cardIndex) }
+                        }
                         StackedAlbumDeckCard(
                             item = item,
                             index = layer.index,
                             totalCount = count,
                             viewModel = viewModel,
-                            activeWeight = layer.activeWeight,
-                            dragTiltOffset = layer.dragTiltOffset,
-                            vinylSpinDeg = layer.vinylSpinDeg,
-                            pose = layer.pose,
+                            motion = motion,
                             transformOrigin = layer.transformOrigin,
                             isFrontInteractive = layer.isFrontInteractive,
                             isPeekClickable = layer.isPeekClickable,
                             cardWidth = cardWidth,
                             cardHeight = cardHeight,
-                            cardWidthPx = cardWidthPx,
-                            cardHeightPx = cardHeightPx,
                             transitionKey = null,
                             onOpenItem = onOpenCard,
                             onPeekTap = onPeekCardTap,
-                            onAccentResolved = onAccentResolvedCallback
+                            onAccentResolved = onAccentResolvedCallback,
+                            onPlayItem = onPlayCard,
+                            onMenuAt = onCardMenu
                         )
                     }
                 }
@@ -1874,6 +2049,7 @@ internal fun MixedAlbumStackedDeck(
                     count = count,
                     nextAlbumTitle = albums[(safeFront + 1) % count].title,
                     frontAccentColor = frontAccentColor,
+                    nextLabel = nextLabel,
                     onJumpToIndex = onJumpToIndexCallback,
                     onStepDeck = onStepDeckCallback
                 )

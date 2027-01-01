@@ -205,6 +205,7 @@ int mnn_resize_t(MnnContext *ctx, int new_dim_t) {
     if (ctx->dim_t == new_dim_t) {
         return 1;
     }
+    int prev_dim_t = ctx->dim_t;
     ctx->net->resizeTensor(ctx->in_tensor, {1, 4, ctx->dim_f, new_dim_t});
     ctx->net->resizeSession(ctx->sess);
     auto shape = ctx->in_tensor->shape();
@@ -215,6 +216,8 @@ int mnn_resize_t(MnnContext *ctx, int new_dim_t) {
             "MNN resize_t failed for dim_t=%d",
             new_dim_t
         );
+        ctx->net->resizeTensor(ctx->in_tensor, {1, 4, ctx->dim_f, prev_dim_t});
+        ctx->net->resizeSession(ctx->sess);
         return 0;
     }
     auto *new_host_in = new MNN::Tensor(ctx->in_tensor, MNN::Tensor::CAFFE);
@@ -223,6 +226,8 @@ int mnn_resize_t(MnnContext *ctx, int new_dim_t) {
     if ((size_t)new_host_in->elementSize() != expected || (size_t)new_host_out->elementSize() != expected) {
         delete new_host_in;
         delete new_host_out;
+        ctx->net->resizeTensor(ctx->in_tensor, {1, 4, ctx->dim_f, prev_dim_t});
+        ctx->net->resizeSession(ctx->sess);
         return 0;
     }
     delete ctx->host_in;

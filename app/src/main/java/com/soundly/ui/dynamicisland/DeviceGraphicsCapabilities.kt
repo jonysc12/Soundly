@@ -273,8 +273,11 @@ object DeviceGraphicsCapabilities {
      * (si existe) o una lectura ligera sin bloquear el hilo principal.
      */
     private fun probeGpuRendererName(): String {
-        val current = runCatching { GLES20.glGetString(GLES20.GL_RENDERER) }.getOrNull()
-        if (!current.isNullOrBlank()) return current
+        // Sin contexto y fuera del hilo principal, glGetString no falla: cierra la app (SIGSEGV).
+        if (EGL14.eglGetCurrentContext() != EGL14.EGL_NO_CONTEXT) {
+            val current = runCatching { GLES20.glGetString(GLES20.GL_RENDERER) }.getOrNull()
+            if (!current.isNullOrBlank()) return current
+        }
 
         return runCatching {
             val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)

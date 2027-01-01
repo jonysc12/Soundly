@@ -17,6 +17,16 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- El chat abre el reloj con la alarma puesta; no la crea por su cuenta. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
+    <!-- Desde Android 11 hay que declararlo para poder usar el dictado por voz del sistema. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:name=".SoundlyApp"
@@ -80,7 +90,7 @@
             android:name=".player.PlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback"
-            android:stopWithTask="true">
+            android:stopWithTask="false">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
@@ -126,6 +136,7 @@
 
         <receiver
             android:name=".ui.widgets.MusicWidgetReceiver"
+            android:label="@string/widget_label_now_playing"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -133,6 +144,114 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/music_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.MediaDeckWidgetReceiver"
+            android:label="@string/widget_label_media_deck"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/media_deck_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.VinylWidgetReceiver"
+            android:label="@string/widget_label_vinyl"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vinyl_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.LyricsWidgetReceiver"
+            android:label="@string/widget_label_lyrics"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lyrics_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.QuickBarWidgetReceiver"
+            android:label="@string/widget_label_quick_bar"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/quick_bar_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.PlaylistsCatalogWidgetReceiver"
+            android:label="@string/widget_label_playlists"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/playlists_catalog_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.RecentsCatalogWidgetReceiver"
+            android:label="@string/widget_label_recents"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/recents_catalog_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.AlbumsCatalogWidgetReceiver"
+            android:label="@string/widget_label_albums"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/albums_catalog_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.FavoritesCatalogWidgetReceiver"
+            android:label="@string/widget_label_favorites"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/favorites_catalog_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".ui.widgets.TopSongsCatalogWidgetReceiver"
+            android:label="@string/widget_label_top_songs"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/top_songs_catalog_widget_info" />
         </receiver>
 
         <receiver
@@ -153,6 +272,18 @@
         <receiver
             android:name=".data.receiver.SpotifyImportActionReceiver"
             android:exported="false" />
+
+        <!-- WorkManager solo lo usan los widgets: se inicia al pedirlo (ver SoundlyApp.getWorkManagerConfiguration). -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
 
     </application>
 

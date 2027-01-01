@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -25,6 +27,7 @@ import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.MochiGlassSurface
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import ui.feice.mochi.effect.shadow.drawMochiShadow
+import ui.feice.mochi.navigation.MochiScrollEdgeDefaults
 import ui.feice.mochi.navigation.mochiScrollEdgeFade
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.theme.MochiGlass
@@ -147,6 +150,26 @@ fun SoundlyMochiSurface(
             content = content,
         )
     }
+}
+
+/**
+ * Avisa al motor de vidrio de Mochi de que [state] se está desplazando.
+ *
+ * Mientras dura el scroll, Mochi captura el fondo a 0,25x en lugar de 0,5x y recupera la calidad completa al
+ * detenerse. Ese aviso es interno y solo se emite desde [MochiScrollEdgeDefaults.progress], así que se invoca por
+ * ese efecto y se descarta el progreso que devuelve.
+ */
+@Composable
+fun SoundlyGlassScrollEffect(state: LazyListState) {
+    if (LocalVisualEffects.current?.isBlurActive == false) return
+    MochiScrollEdgeDefaults.progress(state)
+}
+
+/** Variante para cuadrículas de [SoundlyGlassScrollEffect]. */
+@Composable
+fun SoundlyGlassScrollEffect(state: LazyGridState) {
+    if (LocalVisualEffects.current?.isBlurActive == false) return
+    MochiScrollEdgeDefaults.progress(state)
 }
 
 /**

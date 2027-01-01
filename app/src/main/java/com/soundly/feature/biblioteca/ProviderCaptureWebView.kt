@@ -263,7 +263,8 @@ fun ProviderCaptureWebView(
             isAuthorized = { targetUrl ->
                 val pageUrl = currentPageHolder.get()
                 isPlayerUrl(pageUrl, provider.playerOrigins) &&
-                    (targetUrl.isBlank() || isAllowedProviderHost(targetUrl, provider))
+                    targetUrl.isNotBlank() &&
+                    isAllowedProviderHost(targetUrl, provider)
             },
             report = { n, v, u -> currentOnHeader(n, v, u) },
         )
@@ -322,7 +323,9 @@ fun ProviderCaptureWebView(
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-        addJavascriptInterface(bridge, BRIDGE_NAME)
+        if (!isPopup) {
+            addJavascriptInterface(bridge, BRIDGE_NAME)
+        }
 
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {

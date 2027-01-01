@@ -161,8 +161,9 @@ class AppUpdateRepository @Inject constructor(
                 if (versionCode > BuildConfig.VERSION_CODE &&
                     TAG_NAME.matches(tag) &&
                     size in 1..MAX_APK_SIZE &&
-                    sha256.length == 64 &&
-                    url != null
+                    HEX_SHA256.matches(sha256) &&
+                    url != null &&
+                    isExpectedReleaseDownloadUrl(url, tag)
                 ) {
                     UpdateCheck.Available(AppRelease(versionCode, tag, size, sha256, url, notesHtml))
                 } else {
@@ -313,7 +314,7 @@ class AppUpdateRepository @Inject constructor(
     }
 
     @Suppress("DEPRECATION")
-    private fun verifyApk(apk: File, release: AppRelease) {
+    internal fun verifyApk(apk: File, release: AppRelease) {
         val packages = context.packageManager
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
         val archive = packages.getPackageArchiveInfo(apk.absolutePath, flags)
@@ -362,9 +363,20 @@ private fun readBoundedReleaseBody(response: okhttp3.Response): String? {
 private const val GITHUB_REPOSITORY = "jonysc12/Soundly"
 private const val MAX_RELEASE_JSON_BYTES = 2L * 1024L * 1024L
 private const val MAX_APK_SIZE = 2L * 1024 * 1024 * 1024
-private val APK_NAME = Regex("""Soundly-([1-9][0-9]*)\.apk""")
+// Soundly-<versionCode>.apk vale para todos los teléfonos; con el sufijo de una ABI pesa cerca de la mitad.
+private val APK_NAME = Regex("""(?:Soundly|OrenMusic)-([1-9][0-9]*)(?:-(arm64-v8a|armeabi-v7a))?\.apk""")
 private val TAG_NAME = Regex("""v[0-9][A-Za-z0-9.+-]{0,63}""")
+private val HEX_SHA256 = Regex("""[0-9a-f]{64}""")
 private val ASSET_DIGEST = Regex("""sha256:([0-9a-f]{64})""")
+
+internal fun isExpectedReleaseDownloadUrl(url: HttpUrl, tag: String): Boolean {
+    if (url.scheme != "https" || url.host != "github.com") return false
+    val expectedPrefix = "/$GITHUB_REPOSITORY/releases/download/$tag/"
+    val path = url.encodedPath
+    if (!path.startsWith(expectedPrefix)) return false
+    val fileName = path.removePrefix(expectedPrefix)
+    return APK_NAME.matches(fileName)
+}
 private const val MAX_RELEASE_NOTES_LENGTH = 16_384
 private val releaseNotesParser by lazy { Parser.builder().build() }
 private val releaseNotesRenderer by lazy { HtmlRenderer.builder().build() }
@@ -378,7 +390,11 @@ private fun releaseNotesHtml(body: String?): String? {
     return notes.takeIf { Jsoup.parseBodyFragment(it).body().hasText() }
 }
 
-internal fun readLatestRelease(json: JSONObject, installedVersion: Int): UpdateCheck {
+internal fun readLatestRelease(
+    json: JSONObject,
+    installedVersion: Int,
+    supportedAbis: List<String> = Build.SUPPORTED_ABIS.asList(),
+): UpdateCheck {
     if (json.optBoolean("draft") || json.optBoolean("prerelease")) return UpdateCheck.Current
     val tag = json.optString("tag_name")
     if (!TAG_NAME.matches(tag)) return UpdateCheck.MissingApk
@@ -386,11 +402,15 @@ internal fun readLatestRelease(json: JSONObject, installedVersion: Int): UpdateC
     val apks = (0 until assets.length()).mapNotNull { index ->
         val asset = assets.optJSONObject(index) ?: return@mapNotNull null
         val name = asset.optString("name")
-        val versionCode = APK_NAME.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
-            ?: return@mapNotNull null
-        versionCode to asset
+        val match = APK_NAME.matchEntire(name) ?: return@mapNotNull null
+        val versionCode = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+        Triple(versionCode, match.groupValues[2], asset)
     }
-    val (versionCode, asset) = apks.singleOrNull() ?: return UpdateCheck.MissingApk
+    // Todos los APK de una publicación son la misma versión; si no, no se sabe cuál es la buena.
+    val versionCode = apks.map { it.first }.distinct().singleOrNull() ?: return UpdateCheck.MissingApk
+    val asset = (supportedAbis + "").firstNotNullOfOrNull { abi ->
+        apks.filter { it.second == abi }.takeIf { it.isNotEmpty() }
+    }?.singleOrNull()?.third ?: return UpdateCheck.MissingApk
     if (versionCode <= installedVersion) return UpdateCheck.Current
     val name = asset.optString("name")
     val size = asset.optLong("size")

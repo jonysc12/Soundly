@@ -2,14 +2,9 @@ package com.soundly.feature.library.pages
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -100,7 +95,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -123,10 +117,14 @@ import com.soundly.feature.library.components.MediaMenuAnchor
 import com.soundly.feature.library.components.MediaPreviewBacking
 import com.soundly.feature.library.components.SongMenuTrigger
 import com.soundly.feature.library.components.mediaItemClickable
+import com.soundly.ui.componentes.AMBIENT_SMOOTH_FRAME_MS
 import com.soundly.ui.componentes.DetailHeaderOption
 import com.soundly.ui.componentes.LocalNavStackHeight
 import com.soundly.ui.componentes.RegisterDetailHeader
+import com.soundly.ui.componentes.ambientPulse
 import com.soundly.ui.componentes.fadingEdge
+import com.soundly.ui.componentes.rememberAmbientClock
+import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.navigation.CircleCornerRadius
 import com.soundly.ui.navigation.WithContainerSection
 import com.soundly.ui.navigation.containerTransformSource
@@ -135,6 +133,7 @@ import com.soundly.ui.navigation.markContainerTransformTap
 import com.soundly.ui.navigation.recordContainerCacheKey
 import com.soundly.ui.navigation.rememberScopedContainerKey
 import com.soundly.ui.navigation.rememberStableCoverRequest
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.effect.elastic.mochiPressDeform
 
@@ -218,7 +217,6 @@ internal fun ArtistCatalogScreen(
     palette: ArtistImmersivePalette,
     backgroundColorProvider: () -> Color,
     state: ArtistCatalogState,
-    registerHeader: Boolean,
     onBack: () -> Unit,
     onItemClick: (CloudHomeItem, List<CloudHomeItem>) -> Unit,
     onPlayAll: (List<CloudHomeItem>, Boolean) -> Unit,
@@ -255,6 +253,7 @@ internal fun ArtistCatalogScreen(
     }
 
     val gridState = rememberLazyGridState()
+    SoundlyGlassScrollEffect(gridState)
     val statusBarHeightPx = WindowInsets.statusBars.getTop(density).toFloat()
     val statusBarHeightDp = with(density) { statusBarHeightPx.toDp() }
     val heroBannerHeightDp = remember(configuration.screenWidthDp, statusBarHeightDp) {
@@ -555,15 +554,13 @@ internal fun ArtistCatalogScreen(
             }
         }
 
-        if (registerHeader) {
-            RegisterDetailHeader(
-                title = title,
-                subtitle = artistName,
-                scrollProgress = scrollProgress,
-                onBack = onBack,
-                options = headerOptions,
-            )
-        }
+        RegisterDetailHeader(
+            title = title,
+            subtitle = artistName,
+            scrollProgress = scrollProgress,
+            onBack = onBack,
+            options = headerOptions,
+        )
     }
 }
 
@@ -579,7 +576,7 @@ private fun ArtistCatalogHeroBackground(
     val density = LocalDensity.current
     val sharpRequest = rememberStableCoverRequest(model = artwork, targetSizePx = 1000)
     val blurRequest = rememberStableCoverRequest(model = artwork, targetSizePx = 256)
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Box(
         modifier = Modifier
@@ -700,7 +697,7 @@ private fun ArtistCatalogHeroForeground(
             .crossfade(true)
             .build()
     }
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Box(
         modifier = Modifier
@@ -1230,7 +1227,7 @@ private fun CatalogSquareGridCard(
         targetSizePx = 420,
     )
     val hasCache = hasCachedCover(artUrl, containerKey)
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Column(
         modifier = modifier
@@ -1309,7 +1306,7 @@ private fun CatalogArtistGridCard(
         targetSizePx = 360,
     )
     val hasCache = hasCachedCover(artUrl, containerKey)
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Column(
         modifier = modifier
@@ -1383,7 +1380,7 @@ private fun CatalogVideoGridCard(
             .allowHardware(true)
             .build()
     }
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Column(
         modifier = modifier
@@ -1466,7 +1463,7 @@ private fun CatalogSongListRow(
         model = artUrl.ifBlank { R.drawable.carga },
         targetSizePx = 180,
     )
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
     val numberColor = if (trackNumber <= 3 && palette.hasColor) {
         palette.actionColor
     } else {
@@ -1536,7 +1533,7 @@ private fun CatalogVideoListRow(
             .allowHardware(true)
             .build()
     }
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     val rowTrigger = remember(item) { SongMenuTrigger(MediaPreviewBacking.Surface(16.dp)) }
     Row(
@@ -1619,7 +1616,7 @@ private fun CatalogArtistListRow(
         targetSizePx = 200,
     )
     val hasCache = hasCachedCover(artUrl, containerKey)
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     val rowAnchor = remember { MediaMenuAnchor(MediaPreviewBacking.Surface(16.dp)) }
     Row(
@@ -1697,7 +1694,7 @@ private fun CatalogCollectionListRow(
         targetSizePx = 220,
     )
     val hasCache = hasCachedCover(artUrl, containerKey)
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     val rowAnchor = remember { MediaMenuAnchor(MediaPreviewBacking.Surface(16.dp)) }
     Row(
@@ -1848,18 +1845,15 @@ private fun ArtistCatalogSkeleton(
     kind: ArtistCatalogKind,
     palette: ArtistImmersivePalette,
 ) {
-    val transition = rememberInfiniteTransition(label = "catalogSkeletonPulse")
-    val pulse by transition.animateFloat(
-        initialValue = if (palette.isDark) 0.07f else 0.05f,
-        targetValue = if (palette.isDark) 0.16f else 0.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "skeletonAlpha",
-    )
+    val clock = rememberAmbientClock(frameMs = AMBIENT_SMOOTH_FRAME_MS)
     val base = if (palette.hasColor) palette.actionColor else palette.titleColor
-    val shimmerColor = base.copy(alpha = pulse)
+    val restAlpha = if (palette.isDark) 0.07f else 0.05f
+    val peakAlpha = if (palette.isDark) 0.16f else 0.12f
+    // El pulso se lee al dibujar: el esqueleto entero no se recompone con cada paso.
+    val shimmer = Modifier.drawBehind {
+        val pulse = ambientPulse(clock.longValue, periodMs = 1800)
+        drawRect(base.copy(alpha = restAlpha + (peakAlpha - restAlpha) * pulse))
+    }
 
     if (isGrid && kind != ArtistCatalogKind.VIDEOS) {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -1875,7 +1869,7 @@ private fun ArtistCatalogSkeleton(
                                     .fillMaxWidth()
                                     .aspectRatio(1f)
                                     .clip(if (kind == ArtistCatalogKind.ARTISTS) CircleShape else CatalogGridCardShape)
-                                    .background(shimmerColor),
+                                    .then(shimmer),
                             )
                             Spacer(Modifier.height(8.dp))
                             Box(
@@ -1883,7 +1877,7 @@ private fun ArtistCatalogSkeleton(
                                     .fillMaxWidth(0.76f)
                                     .height(13.dp)
                                     .clip(CircleShape)
-                                    .background(shimmerColor),
+                                    .then(shimmer),
                             )
                             Spacer(Modifier.height(6.dp))
                             Box(
@@ -1891,7 +1885,7 @@ private fun ArtistCatalogSkeleton(
                                     .fillMaxWidth(0.48f)
                                     .height(10.dp)
                                     .clip(CircleShape)
-                                    .background(shimmerColor),
+                                    .then(shimmer),
                             )
                         }
                     }
@@ -1910,7 +1904,7 @@ private fun ArtistCatalogSkeleton(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(if (kind == ArtistCatalogKind.ARTISTS) CircleShape else CatalogSongRowThumbShape)
-                            .background(shimmerColor),
+                            .then(shimmer),
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Box(
@@ -1918,14 +1912,14 @@ private fun ArtistCatalogSkeleton(
                                 .fillMaxWidth(0.7f)
                                 .height(13.dp)
                                 .clip(CircleShape)
-                                .background(shimmerColor),
+                                .then(shimmer),
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.42f)
                                 .height(10.dp)
                                 .clip(CircleShape)
-                                .background(shimmerColor),
+                                .then(shimmer),
                         )
                     }
                 }

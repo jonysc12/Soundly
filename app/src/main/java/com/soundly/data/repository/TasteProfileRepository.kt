@@ -5,6 +5,7 @@ import android.util.LruCache
 import com.soundly.cloud.CloudHomeItem
 import com.soundly.cloud.CloudHomeSection
 import com.soundly.cloud.ResultType
+import com.soundly.cloud.Song as CloudSong
 import com.soundly.data.local.CloudTrackEntity
 import com.soundly.data.model.Song
 import com.soundly.data.spotify.LocalCloudPlaylistStore
@@ -378,6 +379,51 @@ class TasteProfileRepository @Inject constructor(
         seeds.values.take(limit)
     }
 
+    /**
+     * Canciones online que mejor representan los gustos del perfil activo, de más a menos afines.
+     * Solo cuenta lo que tiene señales a favor: favoritos, reproducciones y playlists guardadas.
+     */
+    suspend fun getTasteTracks(limit: Int = 60): List<TasteTrack> = withContext(Dispatchers.IO) {
+        val profile = tasteProfile.value
+        val favorites = musicRepository.favoriteSongIdsFlow.value
+        val scopeId = musicRepository.currentProfileScope()
+        val cloudTracks = (musicRepository.observeCloudTracks() as? StateFlow<Map<Long, CloudTrackEntity>>)?.value.orEmpty()
+
+        val tracks = LinkedHashMap<String, TasteTrack>()
+        cloudTracks.values.forEach { track ->
+            val favorite = track.songId in favorites
+            val score = (profile.songScores[track.songId] ?: 0f) + if (favorite) FAVORITE_TRACK_BONUS else 0f
+            // Sin el identificador real del vídeo solo queda su hash, que no sirve para pedir la radio.
+            val hasRealId = track.videoId.isNotBlank() && track.videoId.hashCode().toLong() == track.songId
+            if (score > MIN_TASTE_SCORE && hasRealId && track.songId !in profile.suppressedSongIds) {
+                tracks[track.videoId] = TasteTrack(
+                    song = CloudSong(
+                        id = track.videoId,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        duration = "",
+                        thumbnailUrl = track.thumbnailUrl,
+                        streamUrl = null,
+                        videoUrl = track.videoUrl,
+                        durationSeconds = track.durationMs / 1000L,
+                    ),
+                    score = score,
+                )
+            }
+        }
+        localCloudPlaylistStore.playlistsFlow.value
+            .filter { it.profileId == scopeId }
+            .flatMap { it.songs }
+            .forEach { song ->
+                val songId = song.id.hashCode().toLong()
+                if (song.id.isNotBlank() && song.id !in tracks && songId !in profile.suppressedSongIds) {
+                    tracks[song.id] = TasteTrack(song, profile.songScores[songId] ?: MIN_TASTE_SCORE)
+                }
+            }
+        tracks.values.sortedByDescending { it.score }.take(limit)
+    }
+
     /** Construye una estantería inmediata para Guest usando lo ya escuchado o guardado en local. */
     fun synthesizeGuestMixSection(profile: LocalTasteProfile): CloudHomeSection? {
         if (!profile.hasPersonalData) return null
@@ -510,5 +556,7 @@ class TasteProfileRepository @Inject constructor(
         const val CROSSMIX_CACHE_VERSION = 6
         const val MAX_CROSSMIX_ARRAY = 200_000
         const val NEGATIVE_CACHE_TTL_MS = 60_000L
+        const val FAVORITE_TRACK_BONUS = 4f
+        const val MIN_TASTE_SCORE = 0.5f
     }
 }

@@ -84,6 +84,9 @@ class PlaybackViewModel @Inject constructor(
     fun removeQueueItems(indices: Collection<Int>) = playbackManager.removeQueueItems(indices)
     fun clearQueue() = playbackManager.clearQueue()
     fun clearUserQueue() = playbackManager.clearUserQueue()
+    fun replaceUpcomingQueue(newUpcoming: List<Song>, sourceTitle: String? = null) =
+        playbackManager.replaceUpcomingQueue(newUpcoming, sourceTitle)
+    fun setVoicePromptDucking(ducked: Boolean) = playbackManager.setVoicePromptDucking(ducked)
     fun queueTrackFromTimeline(index: Int, playNext: Boolean) =
         playbackManager.queueTrackFromTimeline(index, playNext)
     fun queueTracksFromTimeline(indices: Collection<Int>, playNext: Boolean) =
@@ -97,5 +100,6 @@ class PlaybackViewModel @Inject constructor(
     fun scheduleSleepTimer(minutes: Int) = playbackManager.scheduleSleepTimer(minutes * 60_000L)
     fun cancelSleepTimer() = playbackManager.cancelSleepTimer()
     fun setVocalLevel(level: Float) = playbackManager.setVocalLevel(level)
+    fun setCastVideoEnabled(enabled: Boolean) = playbackManager.setCastVideoEnabled(enabled)
     fun stop() = playbackManager.stopPlayback()
 }

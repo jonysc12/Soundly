@@ -44,4 +44,9 @@ internal class AppUpdateViewModel @Inject constructor(
 
     suspend fun download(release: AppRelease, onProgress: (Float) -> Unit) =
         repository.download(release, onProgress)
+
+    suspend fun verifyCachedApk(apk: java.io.File, release: AppRelease) =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            repository.verifyApk(apk, release)
+        }
 }

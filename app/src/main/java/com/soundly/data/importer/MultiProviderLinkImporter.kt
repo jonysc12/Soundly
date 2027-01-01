@@ -13,7 +13,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -56,7 +58,8 @@ class MultiProviderLinkImporter @Inject constructor(
     suspend fun fetchFromLink(rawInput: String): ImportedPlaylistPayload = withContext(Dispatchers.IO) {
         val rawUrl = extractLinkUrl(rawInput)
             ?: error("No parece un enlace válido.")
-        val resolvedUrl = if (SHORT_LINK_HOSTS.any { rawUrl.contains(it, ignoreCase = true) }) {
+        val rawHost = runCatching { URI(rawUrl).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        val resolvedUrl = if (SHORT_LINK_HOSTS.any { rawHost == it || rawHost.endsWith(".$it") }) {
             resolveShortLink(rawUrl)
         } else {
             rawUrl

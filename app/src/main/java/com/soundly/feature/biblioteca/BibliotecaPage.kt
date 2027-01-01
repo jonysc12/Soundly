@@ -6,33 +6,26 @@ import androidx.compose.animation.core.tween
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.text.font.FontWeight
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soundly.R
@@ -50,149 +43,36 @@ import com.soundly.data.repository.MusicRepository
 import com.soundly.data.spotify.ActiveSpotifyImport
 import com.soundly.data.spotify.LocalCloudPlaylistStore
 import com.soundly.data.spotify.SpotifyImportEvent
-import com.soundly.feature.biblioteca.pages.AlbumsListPage
-import com.soundly.feature.biblioteca.pages.ArtistsListPage
-import com.soundly.feature.biblioteca.pages.BibliotecaOnlinePage
-import com.soundly.feature.biblioteca.pages.FoldersListPage
-import com.soundly.feature.biblioteca.pages.PlaylistsListPage
-import com.soundly.feature.biblioteca.pages.TodoPage
-import com.soundly.feature.home.ProvideSharedShimmerClock
+import com.soundly.feature.biblioteca.pages.LibraryEntryActions
+import com.soundly.feature.biblioteca.pages.LibraryOfflinePage
+import com.soundly.feature.biblioteca.pages.LibraryOnlinePage
+import com.soundly.feature.biblioteca.pages.OnlineLibraryLoading
+import com.soundly.feature.biblioteca.pages.source
+import com.soundly.feature.library.components.MediaActionsViewModel
 import com.soundly.feature.library.pages.AlbumDetailScreen
 import com.soundly.feature.library.pages.ArtistDetailScreen
 import com.soundly.feature.library.pages.FolderDetailScreen
 import com.soundly.feature.library.pages.PlaylistDetailScreen
-import com.soundly.ui.componentes.HeaderMode
-import com.soundly.ui.componentes.LibraryFilter
-import com.soundly.ui.componentes.OptionPillsRow
+import com.soundly.home.ui.DetailDestination
+import com.soundly.home.ui.HomeBarAvatar
+import com.soundly.home.ui.HomeDetailMochiHost
+import com.soundly.home.ui.rememberHomeDetailNavigator
 import com.soundly.ui.componentes.SoundlyToast
 import com.soundly.ui.componentes.SoundlyToastState
-import com.soundly.ui.componentes.SoundlyUserHeader
 import com.soundly.ui.navigation.DetailContainerTarget
-import com.soundly.ui.navigation.DetailSlideHost
 import com.soundly.ui.navigation.LocalBackStackCoordinator
 import com.soundly.ui.navigation.consumePendingContainerTransformKey
-import com.soundly.ui.navigation.containerOpenTransition
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-
-@Immutable
-private sealed interface BibliotecaDetailDestination {
-    val transitionKey: String?
-
-    @Immutable
-    data class PlaylistDetail(
-        val id: String,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : BibliotecaDetailDestination
-
-    @Immutable
-    data class AlbumDetail(
-        val id: Long,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : BibliotecaDetailDestination
-
-    @Immutable
-    data class ArtistDetail(
-        val id: Long,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : BibliotecaDetailDestination
-
-    @Immutable
-    data class FolderDetail(
-        val path: String,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : BibliotecaDetailDestination
-
-    @Immutable
-    data class CloudAlbumDetail(
-        val id: String,
-        val title: String,
-        val artist: String,
-        val thumbnailUrl: String,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : BibliotecaDetailDestination
-
-    @Immutable
-    data class CloudArtistDetail(
-        val id: String,
-        val name: String,
-        val thumbnailUrl: String,
-        val url: String,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : BibliotecaDetailDestination
-
-    @Immutable
-    data class CloudPlaylistDetail(
-        val id: String,
-        val title: String,
-        val uploader: String,
-        val thumbnailUrl: String,
-        override val transitionKey: String? = consumePendingContainerTransformKey(),
-    ) : BibliotecaDetailDestination
-}
+import kotlinx.coroutines.launch
 
 private fun isCloudPlaylistId(id: String): Boolean =
     classifyBibliotecaPlaylistOrigin(id) != BibliotecaPlaylistOrigin.LOCAL_DEVICE
 
-private fun BibliotecaDetailDestination?.sameEntityAs(other: BibliotecaDetailDestination?): Boolean {
-    if (this == null || other == null) return false
-    return when (this) {
-        is BibliotecaDetailDestination.PlaylistDetail -> other is BibliotecaDetailDestination.PlaylistDetail && id == other.id
-        is BibliotecaDetailDestination.AlbumDetail -> other is BibliotecaDetailDestination.AlbumDetail && id == other.id
-        is BibliotecaDetailDestination.ArtistDetail -> other is BibliotecaDetailDestination.ArtistDetail && id == other.id
-        is BibliotecaDetailDestination.FolderDetail -> other is BibliotecaDetailDestination.FolderDetail && path == other.path
-        is BibliotecaDetailDestination.CloudAlbumDetail -> other is BibliotecaDetailDestination.CloudAlbumDetail && id == other.id
-        is BibliotecaDetailDestination.CloudArtistDetail -> other is BibliotecaDetailDestination.CloudArtistDetail && id == other.id
-        is BibliotecaDetailDestination.CloudPlaylistDetail -> other is BibliotecaDetailDestination.CloudPlaylistDetail && id == other.id
-    }
-}
-
-private fun BibliotecaDetailDestination.toPersistedValue(): String = when (this) {
-    is BibliotecaDetailDestination.PlaylistDetail -> "playlist:$id"
-    is BibliotecaDetailDestination.AlbumDetail -> "album:$id"
-    is BibliotecaDetailDestination.ArtistDetail -> "artist:$id"
-    is BibliotecaDetailDestination.FolderDetail -> "folder:$path"
-    is BibliotecaDetailDestination.CloudAlbumDetail -> "cloud_album:$id|$title|$artist|$thumbnailUrl"
-    is BibliotecaDetailDestination.CloudArtistDetail -> "cloud_artist:$id|$name|$thumbnailUrl|$url"
-    is BibliotecaDetailDestination.CloudPlaylistDetail -> "cloud_playlist:$id|$title|$uploader|$thumbnailUrl"
-}
-
-private fun persistedValueToBibliotecaDetail(value: String): BibliotecaDetailDestination? {
-    val parts = value.split(":", limit = 2)
-    if (parts.size != 2) return null
-    return when (parts[0]) {
-        "playlist" -> BibliotecaDetailDestination.PlaylistDetail(parts[1], transitionKey = null)
-        "album" -> parts[1].toLongOrNull()?.let { BibliotecaDetailDestination.AlbumDetail(it, transitionKey = null) }
-        "artist" -> parts[1].toLongOrNull()?.let { BibliotecaDetailDestination.ArtistDetail(it, transitionKey = null) }
-        "folder" -> BibliotecaDetailDestination.FolderDetail(parts[1], transitionKey = null)
-        "cloud_album" -> {
-            val sub = parts[1].split("|")
-            if (sub.size == 4) BibliotecaDetailDestination.CloudAlbumDetail(sub[0], sub[1], sub[2], sub[3], transitionKey = null) else null
-        }
-        "cloud_artist" -> {
-            val sub = parts[1].split("|")
-            if (sub.size == 4) BibliotecaDetailDestination.CloudArtistDetail(sub[0], sub[1], sub[2], sub[3], transitionKey = null) else null
-        }
-        "cloud_playlist" -> {
-            val sub = parts[1].split("|")
-            if (sub.size == 4) BibliotecaDetailDestination.CloudPlaylistDetail(sub[0], sub[1], sub[2], sub[3], transitionKey = null) else null
-        }
-        else -> null
-    }
-}
-
-private val bibliotecaDetailStackSaver = listSaver<SnapshotStateList<BibliotecaDetailDestination>, String>(
-    save = { stack -> stack.map(BibliotecaDetailDestination::toPersistedValue) },
-    restore = { values ->
-        mutableStateListOf<BibliotecaDetailDestination>().apply {
-            values.mapNotNullTo(this, ::persistedValueToBibliotecaDetail)
-        }
-    }
-)
-
 @Composable
-fun BibliotecaPage(
+internal fun BibliotecaPage(
+    avatar: HomeBarAvatar,
     viewModel: BibliotecaViewModel = hiltViewModel(),
     onDetailVisibilityChanged: (Boolean) -> Unit = {},
     onArtistEdgeToEdgeChanged: (Boolean) -> Unit = {},
@@ -204,10 +84,8 @@ fun BibliotecaPage(
     onCurrentArtistChanged: (Long?) -> Unit = {},
     isHostPageVisible: Boolean = true
 ) {
-    val detailStack = rememberSaveable(saver = bibliotecaDetailStackSaver) {
-        mutableStateListOf<BibliotecaDetailDestination>()
-    }
-    val currentDetail = detailStack.lastOrNull()
+    val navigator = rememberHomeDetailNavigator("biblioteca")
+    val currentDetail = navigator.lastOrNull()
 
     val onDetailVisibilityChangedStable = remember(onDetailVisibilityChanged) { { v: Boolean -> onDetailVisibilityChanged(v) } }
     val onArtistEdgeToEdgeChangedStable = remember(onArtistEdgeToEdgeChanged) { { v: Boolean -> onArtistEdgeToEdgeChanged(v) } }
@@ -216,47 +94,35 @@ fun BibliotecaPage(
     val onViewQueueStable = remember(onViewQueue) { { onViewQueue() } }
 
     LaunchedEffect(currentDetail) {
-        onCurrentArtistChanged((currentDetail as? BibliotecaDetailDestination.ArtistDetail)?.id)
+        onCurrentArtistChanged((currentDetail as? DetailDestination.Artist)?.id)
     }
 
     val isDetailVisible = currentDetail != null
-    val isArtistDetailVisible = currentDetail is BibliotecaDetailDestination.ArtistDetail ||
-        currentDetail is BibliotecaDetailDestination.CloudArtistDetail
+    val isArtistDetailVisible = currentDetail is DetailDestination.Artist ||
+        currentDetail is DetailDestination.CloudArtist ||
+        currentDetail is DetailDestination.ArtistCatalog
 
-    val openDetail: (BibliotecaDetailDestination) -> Unit = remember(detailStack) {
-        { destination ->
-            if (!detailStack.lastOrNull().sameEntityAs(destination)) {
-                detailStack.add(destination)
-            }
-        }
-    }
+    val openDetail: (DetailDestination) -> Unit = remember(navigator) { navigator::open }
+    val popDetail: () -> Unit = remember(navigator) { navigator::pop }
 
-    val popDetail: () -> Unit = remember(detailStack) {
-        {
-            if (detailStack.isNotEmpty()) {
-                detailStack.removeAt(detailStack.lastIndex)
-            }
-        }
-    }
-
-    val onAlbumNav: (Long) -> Unit = remember(openDetail) { { openDetail(BibliotecaDetailDestination.AlbumDetail(it)) } }
-    val onArtistNav: (Long) -> Unit = remember(openDetail) { { openDetail(BibliotecaDetailDestination.ArtistDetail(it)) } }
-    val onPlaylistNav: (String) -> Unit = remember(openDetail) { { openDetail(BibliotecaDetailDestination.PlaylistDetail(it)) } }
-    val onFolderNav: (String) -> Unit = remember(openDetail) { { openDetail(BibliotecaDetailDestination.FolderDetail(it)) } }
+    val onAlbumNav: (Long) -> Unit = remember(openDetail) { { openDetail(DetailDestination.Album(it, transitionKey = consumePendingContainerTransformKey())) } }
+    val onArtistNav: (Long) -> Unit = remember(openDetail) { { openDetail(DetailDestination.Artist(it, transitionKey = consumePendingContainerTransformKey())) } }
+    val onPlaylistNav: (String) -> Unit = remember(openDetail) { { openDetail(DetailDestination.Playlist(it, transitionKey = consumePendingContainerTransformKey())) } }
+    val onFolderNav: (String) -> Unit = remember(openDetail) { { openDetail(DetailDestination.Folder(it, transitionKey = consumePendingContainerTransformKey())) } }
     val onCloudAlbumNav: (String, String, String, String) -> Unit = remember(openDetail) {
-        { id, t, a, thumb -> openDetail(BibliotecaDetailDestination.CloudAlbumDetail(id, t, a, thumb)) }
+        { id, t, a, thumb -> openDetail(DetailDestination.CloudAlbum(id, t, a, thumb, transitionKey = consumePendingContainerTransformKey())) }
     }
     val onCloudArtistNav: (String, String, String, String) -> Unit = remember(openDetail) {
-        { id, n, thumb, url -> openDetail(BibliotecaDetailDestination.CloudArtistDetail(id, n, thumb, url)) }
+        { id, n, thumb, url -> openDetail(DetailDestination.CloudArtist(id, n, thumb, url, transitionKey = consumePendingContainerTransformKey())) }
     }
     val onCloudPlaylistNav: (String, String, String, String) -> Unit = remember(openDetail) {
-        { id, t, u, thumb -> openDetail(BibliotecaDetailDestination.CloudPlaylistDetail(id, t, u, thumb)) }
+        { id, t, u, thumb -> openDetail(DetailDestination.CloudPlaylist(id, t, u, thumb, transitionKey = consumePendingContainerTransformKey())) }
     }
 
     LaunchedEffect(externalArtistRequest, isHostPageVisible) {
         if (isHostPageVisible) {
             externalArtistRequest?.let {
-                openDetail(BibliotecaDetailDestination.ArtistDetail(it, transitionKey = null))
+                openDetail(DetailDestination.Artist(it))
                 onExternalRequestConsumed()
             }
         }
@@ -270,7 +136,7 @@ fun BibliotecaPage(
     }
 
     val backStackCoordinator = LocalBackStackCoordinator.current
-    val backHandlerEnabled = detailStack.isNotEmpty() && isHostPageVisible && !backStackCoordinator.isOverlayActive
+    val backHandlerEnabled = navigator.isNotEmpty() && isHostPageVisible && !backStackCoordinator.isOverlayActive
 
     DisposableEffect(Unit) {
         onDispose {
@@ -280,17 +146,30 @@ fun BibliotecaPage(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        DetailSlideHost(
-            stack = detailStack,
+        HomeDetailMochiHost(
+            navigator = navigator,
+            avatar = avatar,
             backEnabled = backHandlerEnabled,
-            onBack = popDetail,
             modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds(),
-            transitionSpec = { containerOpenTransition() },
+            root = {
+                BibliotecaMainContent(
+                    viewModel = viewModel,
+                    backEnabled = isHostPageVisible && !isDetailVisible && !backStackCoordinator.isOverlayActive,
+                    onPlaylistClick = onPlaylistNav,
+                    onAlbumClick = onAlbumNav,
+                    onArtistClick = onArtistNav,
+                    onFolderClick = onFolderNav,
+                    onCloudAlbumClick = onCloudAlbumNav,
+                    onCloudArtistClick = onCloudArtistNav,
+                    onCloudPlaylistClick = onCloudPlaylistNav,
+                    onPlaySong = onPlaySongStable,
+                )
+            },
         ) { destination ->
             when (destination) {
-                is BibliotecaDetailDestination.AlbumDetail -> DetailContainerTarget(key = destination.transitionKey) {
+                is DetailDestination.Album -> DetailContainerTarget(key = destination.transitionKey) {
                     AlbumDetailScreen(
                         albumId = destination.id,
                         onAlbumClick = onAlbumNav,
@@ -304,12 +183,13 @@ fun BibliotecaPage(
                     )
                 }
 
-                is BibliotecaDetailDestination.ArtistDetail -> DetailContainerTarget(
+                is DetailDestination.Artist -> DetailContainerTarget(
                     key = destination.transitionKey,
                     isDarkContainer = true,
                 ) {
                     ArtistDetailScreen(
                         artistId = destination.id,
+                        artistNameHint = destination.name,
                         onAlbumClick = onAlbumNav,
                         onArtistClick = onArtistNav,
                         onCloudAlbumClick = onCloudAlbumNav,
@@ -322,7 +202,7 @@ fun BibliotecaPage(
                     )
                 }
 
-                is BibliotecaDetailDestination.PlaylistDetail -> DetailContainerTarget(key = destination.transitionKey) {
+                is DetailDestination.Playlist -> DetailContainerTarget(key = destination.transitionKey) {
                     BibliotecaPlaylistDetailHost(
                         playlistId = destination.id,
                         viewModel = viewModel,
@@ -337,7 +217,7 @@ fun BibliotecaPage(
                     )
                 }
 
-                is BibliotecaDetailDestination.CloudAlbumDetail -> DetailContainerTarget(key = destination.transitionKey) {
+                is DetailDestination.CloudAlbum -> DetailContainerTarget(key = destination.transitionKey) {
                     AlbumDetailScreen(
                         albumId = 0L,
                         cloudAlbumId = destination.id,
@@ -355,7 +235,7 @@ fun BibliotecaPage(
                     )
                 }
 
-                is BibliotecaDetailDestination.CloudArtistDetail -> DetailContainerTarget(
+                is DetailDestination.CloudArtist -> DetailContainerTarget(
                     key = destination.transitionKey,
                     isDarkContainer = true,
                 ) {
@@ -377,7 +257,7 @@ fun BibliotecaPage(
                     )
                 }
 
-                is BibliotecaDetailDestination.CloudPlaylistDetail -> DetailContainerTarget(key = destination.transitionKey) {
+                is DetailDestination.CloudPlaylist -> DetailContainerTarget(key = destination.transitionKey) {
                     val cloudPlaylist = remember(destination.id, destination.title, destination.thumbnailUrl) {
                         Playlist(
                             id = destination.id,
@@ -406,7 +286,7 @@ fun BibliotecaPage(
                     )
                 }
 
-                is BibliotecaDetailDestination.FolderDetail -> DetailContainerTarget(key = destination.transitionKey) {
+                is DetailDestination.Folder -> DetailContainerTarget(key = destination.transitionKey) {
                     FolderDetailScreen(
                         folderPath = destination.path,
                         onAlbumClick = onAlbumNav,
@@ -418,17 +298,8 @@ fun BibliotecaPage(
                     )
                 }
 
-                null -> BibliotecaMainContent(
-                    viewModel = viewModel,
-                    isHostPageVisible = isHostPageVisible,
-                    onPlaylistClick = onPlaylistNav,
-                    onAlbumClick = onAlbumNav,
-                    onArtistClick = onArtistNav,
-                    onFolderClick = onFolderNav,
-                    onCloudAlbumClick = onCloudAlbumNav,
-                    onCloudArtistClick = onCloudArtistNav,
-                    onCloudPlaylistClick = onCloudPlaylistNav
-                )
+                // Los demás destinos solo se abren desde Inicio y Búsqueda.
+                else -> Unit
             }
         }
 
@@ -544,23 +415,19 @@ private fun SpotifyImportToastOverlay(viewModel: BibliotecaViewModel) {
 @Composable
 private fun BibliotecaMainContent(
     viewModel: BibliotecaViewModel,
-    isHostPageVisible: Boolean,
+    backEnabled: Boolean,
     onPlaylistClick: (String) -> Unit,
     onAlbumClick: (Long) -> Unit,
     onArtistClick: (Long) -> Unit,
     onFolderClick: (String) -> Unit,
     onCloudAlbumClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onCloudArtistClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
-    onCloudPlaylistClick: (String, String, String, String) -> Unit = { _, _, _, _ -> }
+    onCloudPlaylistClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onPlaySong: (Song, List<Song>) -> Unit,
 ) {
     val context = LocalContext.current
     val appMode by viewModel.appMode.collectAsStateWithLifecycle()
     val isOnlineMode = appMode == AppMode.ONLINE
-    val isPlaylistsLoading by viewModel.isPlaylistsLoading.collectAsStateWithLifecycle()
-    val isPodcastsLoading by viewModel.isPodcastsLoading.collectAsStateWithLifecycle()
-    val isSubscriptionsLoading by viewModel.isSubscriptionsLoading.collectAsStateWithLifecycle()
-    val isCatalogLoading by viewModel.isCatalogLoading.collectAsStateWithLifecycle()
-    val hasSyncedOnlineOnce by viewModel.hasSyncedOnlineOnce.collectAsStateWithLifecycle()
 
     val showCreatePlaylistSheet = rememberSaveable { mutableStateOf(false) }
     val showSpotifyImportSheet = rememberSaveable { mutableStateOf(false) }
@@ -638,6 +505,10 @@ private fun BibliotecaMainContent(
             )
             showMenu.value = true
         }
+    }
+
+    val menus = remember(showPlaylistMenu, showAlbumMenu, showArtistMenu, showFolderMenu) {
+        LibraryMenus(showPlaylistMenu, showAlbumMenu, showArtistMenu, showFolderMenu)
     }
 
     if (showMenu.value && menuData.value != null) {
@@ -795,48 +666,41 @@ private fun BibliotecaMainContent(
         )
     }
 
-    val anyLoading = if (isOnlineMode) {
-        isPlaylistsLoading || isPodcastsLoading || isSubscriptionsLoading || isCatalogLoading || !hasSyncedOnlineOnce
-    } else {
-        isCatalogLoading || isPlaylistsLoading
-    }
-
-    ProvideSharedShimmerClock(active = anyLoading, hostVisible = isHostPageVisible) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Crossfade(
-                targetState = isOnlineMode,
-                animationSpec = tween(durationMillis = 280),
-                label = "biblioteca_mode_fade"
-            ) { online ->
-                if (online) {
-                    BibliotecaOnlineContent(
-                        viewModel = viewModel,
-                        isHostPageVisible = isHostPageVisible,
-                        onPlaylistClick = onPlaylistClick,
-                        onAlbumClick = onAlbumClick,
-                        onFolderClick = onFolderClick,
-                        onCloudAlbumClick = onCloudAlbumClick,
-                        onCloudArtistClick = onCloudArtistClick,
-                        onCloudPlaylistClick = onCloudPlaylistClick,
-                        onCreatePlaylistClick = { showCreatePlaylistSheet.value = true },
-                        onImportSpotifyClick = { showSpotifyImportSheet.value = true },
-                        onImportingSpotifyClick = { pendingCancelImport = it },
-                        onPlaylistLongClick = showPlaylistMenu
-                    )
-                } else {
-                    BibliotecaOfflineContent(
-                        viewModel = viewModel,
-                        onPlaylistClick = onPlaylistClick,
-                        onAlbumClick = onAlbumClick,
-                        onArtistClick = onArtistClick,
-                        onFolderClick = onFolderClick,
-                        onCreatePlaylistClick = { showCreatePlaylistSheet.value = true },
-                        onPlaylistLongClick = showPlaylistMenu,
-                        onAlbumLongClick = showAlbumMenu,
-                        onArtistLongClick = showArtistMenu,
-                        onFolderLongClick = showFolderMenu
-                    )
-                }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Crossfade(
+            targetState = isOnlineMode,
+            animationSpec = tween(durationMillis = 280),
+            label = "biblioteca_mode_fade"
+        ) { online ->
+            if (online) {
+                BibliotecaOnlineContent(
+                    viewModel = viewModel,
+                    backEnabled = backEnabled,
+                    onPlaylistClick = onPlaylistClick,
+                    onAlbumClick = onAlbumClick,
+                    onArtistClick = onArtistClick,
+                    onFolderClick = onFolderClick,
+                    onCloudAlbumClick = onCloudAlbumClick,
+                    onCloudArtistClick = onCloudArtistClick,
+                    onCloudPlaylistClick = onCloudPlaylistClick,
+                    onCreatePlaylistClick = { showCreatePlaylistSheet.value = true },
+                    onImportSpotifyClick = { showSpotifyImportSheet.value = true },
+                    onImportingSpotifyClick = { pendingCancelImport = it },
+                    onPlaySong = onPlaySong,
+                    menus = menus,
+                )
+            } else {
+                BibliotecaOfflineContent(
+                    viewModel = viewModel,
+                    backEnabled = backEnabled,
+                    onPlaylistClick = onPlaylistClick,
+                    onAlbumClick = onAlbumClick,
+                    onArtistClick = onArtistClick,
+                    onFolderClick = onFolderClick,
+                    onCreatePlaylistClick = { showCreatePlaylistSheet.value = true },
+                    onPlaySong = onPlaySong,
+                    menus = menus,
+                )
             }
         }
     }
@@ -866,12 +730,62 @@ private fun CreatePlaylistSheetHost(
     )
 }
 
+/** Abre y muestra el menú de cualquier elemento; una sola instancia para todas las tarjetas. */
+@Composable
+private fun rememberLibraryActions(
+    isOverview: Boolean,
+    viewModel: BibliotecaViewModel,
+    player: MediaActionsViewModel,
+    onPlaylistClick: (String) -> Unit,
+    onAlbumClick: (Long) -> Unit,
+    onArtistClick: (Long) -> Unit,
+    onFolderClick: (String) -> Unit,
+    onPlaySong: (Song, List<Song>) -> Unit,
+    menus: LibraryMenus,
+): LibraryEntryActions {
+    val scope = rememberCoroutineScope()
+    return remember(
+        isOverview, viewModel, player, onPlaylistClick, onAlbumClick, onArtistClick, onFolderClick, onPlaySong, menus, scope,
+    ) {
+        LibraryEntryActions(
+            open = { entry ->
+                when (entry) {
+                    is LibraryEntry.PlaylistItem -> onPlaylistClick(entry.playlist.id)
+                    is LibraryEntry.AlbumItem -> onAlbumClick(entry.album.id)
+                    is LibraryEntry.ArtistItem -> onArtistClick(entry.artist.id)
+                    is LibraryEntry.FolderItem -> onFolderClick(entry.folder.path)
+                }
+            },
+            showMenu = { entry, origin ->
+                when (entry) {
+                    is LibraryEntry.PlaylistItem -> menus.playlist(entry.playlist, origin)
+                    is LibraryEntry.AlbumItem -> menus.album(entry.album, origin)
+                    is LibraryEntry.ArtistItem -> menus.artist(entry.artist, origin)
+                    is LibraryEntry.FolderItem -> menus.folder(entry.folder, isOverview, origin)
+                }
+            },
+            play = { entry -> player.playCollection(entry.source, shuffled = false) {} },
+            shuffle = { entry -> player.playCollection(entry.source, shuffled = true) {} },
+            playLiked = { song -> scope.launch { onPlaySong(song, viewModel.likedQueue(song)) } },
+        )
+    }
+}
+
+@Stable
+private class LibraryMenus(
+    val playlist: (Playlist, Rect?) -> Unit,
+    val album: (Album, Rect?) -> Unit,
+    val artist: (Artist, Rect?) -> Unit,
+    val folder: (FolderSummary, Boolean, Rect?) -> Unit,
+)
+
 @Composable
 private fun BibliotecaOnlineContent(
     viewModel: BibliotecaViewModel,
-    isHostPageVisible: Boolean,
+    backEnabled: Boolean,
     onPlaylistClick: (String) -> Unit,
     onAlbumClick: (Long) -> Unit,
+    onArtistClick: (Long) -> Unit,
     onFolderClick: (String) -> Unit,
     onCloudAlbumClick: (String, String, String, String) -> Unit,
     onCloudArtistClick: (String, String, String, String) -> Unit,
@@ -879,13 +793,16 @@ private fun BibliotecaOnlineContent(
     onCreatePlaylistClick: () -> Unit,
     onImportSpotifyClick: () -> Unit,
     onImportingSpotifyClick: (ActiveSpotifyImport) -> Unit,
-    onPlaylistLongClick: (Playlist, Rect?) -> Unit
+    onPlaySong: (Song, List<Song>) -> Unit,
+    menus: LibraryMenus,
+    player: MediaActionsViewModel = hiltViewModel(),
 ) {
-    val downloadedContent by viewModel.downloadedContent.collectAsStateWithLifecycle()
-    val folders by viewModel.folders.collectAsStateWithLifecycle()
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    val likedPreview by viewModel.likedPreview.collectAsStateWithLifecycle()
+    val library by viewModel.onlineLibrary.collectAsStateWithLifecycle()
     val podcastItems by viewModel.podcastItems.collectAsStateWithLifecycle()
+    val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val layout by viewModel.layout.collectAsStateWithLifecycle()
+    val showFoldersOption by viewModel.showFoldersOption.collectAsStateWithLifecycle()
     val isYouTubeSignedIn by viewModel.isYouTubeSignedIn.collectAsStateWithLifecycle()
     val isPlaylistsLoading by viewModel.isPlaylistsLoading.collectAsStateWithLifecycle()
     val isPodcastsLoading by viewModel.isPodcastsLoading.collectAsStateWithLifecycle()
@@ -930,170 +847,78 @@ private fun BibliotecaOnlineContent(
         }
     }
 
-    val headerComposable: @Composable () -> Unit = remember {
-        {
-            SoundlyUserHeader(
-                mode = HeaderMode.BIBLIOTECA,
-                useStatusBarsPadding = true,
-                horizontalPadding = 20.dp
-            )
-        }
-    }
-
-    BibliotecaOnlinePage(
-        downloadedContent = downloadedContent,
-        activeDownloadsFlow = viewModel.activeDownloads,
-        folders = folders,
-        playlists = playlists,
-        activeSpotifyImportsFlow = viewModel.activeSpotifyImports,
-        subscriptions = subscriptions,
-        podcastItems = podcastItems,
+    // Sin sesión no hay primera sincronización que esperar.
+    val isFirstSync = isYouTubeSignedIn && !hasSyncedOnlineOnce
+    LibraryOnlinePage(
+        library = library,
+        podcasts = podcastItems,
+        activeDownloads = viewModel.activeDownloads,
+        activeImports = viewModel.activeSpotifyImports,
+        selectedFilter = selectedFilter,
+        layout = layout,
+        showFoldersFilter = showFoldersOption,
         isYouTubeSignedIn = isYouTubeSignedIn,
-        isHostPageVisible = isHostPageVisible,
-        isPlaylistsLoading = isPlaylistsLoading || (isYouTubeSignedIn && !hasSyncedOnlineOnce),
-        isSubscriptionsLoading = isSubscriptionsLoading || (isYouTubeSignedIn && !hasSyncedOnlineOnce),
-        isPodcastsLoading = isPodcastsLoading || (isYouTubeSignedIn && !hasSyncedOnlineOnce),
-        isFoldersLoading = isCatalogLoading,
-        onRefresh = viewModel::refresh,
-        onDownloadedClick = onDownloadedClick,
-        onFolderClick = onFolderClick,
+        loading = OnlineLibraryLoading(
+            playlists = isPlaylistsLoading || isFirstSync,
+            subscriptions = isSubscriptionsLoading || isFirstSync,
+            podcasts = isPodcastsLoading || isFirstSync,
+            folders = isCatalogLoading,
+        ),
+        backEnabled = backEnabled,
+        // Online se listan todas las carpetas, no solo las favoritas: su menú es el de la sección completa.
+        actions = rememberLibraryActions(
+            false, viewModel, player, onPlaylistClick, onAlbumClick, onArtistClick, onFolderClick, onPlaySong, menus,
+        ),
+        onFilterSelected = viewModel::setSelectedFilter,
+        onLayoutChange = viewModel::setLayout,
         onCreatePlaylistClick = onCreatePlaylistClick,
-        onImportSpotifyClick = onImportSpotifyClick,
-        onImportingSpotifyClick = onImportingSpotifyClick,
-        onPlaylistClick = onPlaylistClick,
-        onPlaylistLongClick = onPlaylistLongClick,
-        onArtistClick = onCloudArtistClick,
+        onImportClick = onImportSpotifyClick,
+        onActiveImportClick = onImportingSpotifyClick,
+        onDownloadedClick = onDownloadedClick,
+        onSubscriptionClick = { artist ->
+            onCloudArtistClick(artist.id, artist.name, artist.thumbnailUrl, "https://music.youtube.com/channel/${artist.id}")
+        },
         onPodcastClick = onPodcastClick,
-        headerContent = headerComposable
+        onRefresh = viewModel::refresh,
+        likedPreview = likedPreview,
     )
 }
 
 @Composable
 private fun BibliotecaOfflineContent(
     viewModel: BibliotecaViewModel,
+    backEnabled: Boolean,
     onPlaylistClick: (String) -> Unit,
     onAlbumClick: (Long) -> Unit,
     onArtistClick: (Long) -> Unit,
     onFolderClick: (String) -> Unit,
     onCreatePlaylistClick: () -> Unit,
-    onPlaylistLongClick: (Playlist, Rect?) -> Unit,
-    onAlbumLongClick: (Album, Rect?) -> Unit,
-    onArtistLongClick: (Artist, Rect?) -> Unit,
-    onFolderLongClick: (FolderSummary, Boolean, Rect?) -> Unit
+    onPlaySong: (Song, List<Song>) -> Unit,
+    menus: LibraryMenus,
+    player: MediaActionsViewModel = hiltViewModel(),
 ) {
+    val likedPreview by viewModel.likedPreview.collectAsStateWithLifecycle()
+    val library by viewModel.offlineLibrary.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
-    val partitionedPlaylists by viewModel.partitionedPlaylists.collectAsStateWithLifecycle()
-    var remotePlaylistsExpanded by rememberSaveable { mutableStateOf(false) }
-    val albums by viewModel.favoriteAlbums.collectAsStateWithLifecycle()
-    val artists by viewModel.favoriteArtists.collectAsStateWithLifecycle()
-    val folders by viewModel.folders.collectAsStateWithLifecycle()
-    val favoriteFolderPaths by viewModel.favoriteFolderPaths.collectAsStateWithLifecycle()
-    val favoriteFolders = remember(folders, favoriteFolderPaths) {
-        folders.filter { it.path in favoriteFolderPaths }
-    }
-    val pinnedPlaylists by viewModel.pinnedPlaylistIds.collectAsStateWithLifecycle()
-    val pinnedAlbums by viewModel.pinnedAlbumIds.collectAsStateWithLifecycle()
-    val pinnedArtists by viewModel.pinnedArtistIds.collectAsStateWithLifecycle()
-    val pinnedFolders by viewModel.pinnedFolderPaths.collectAsStateWithLifecycle()
+    val layout by viewModel.layout.collectAsStateWithLifecycle()
     val showFoldersOption by viewModel.showFoldersOption.collectAsStateWithLifecycle()
     val isCatalogLoading by viewModel.isCatalogLoading.collectAsStateWithLifecycle()
     val isPlaylistsLoading by viewModel.isPlaylistsLoading.collectAsStateWithLifecycle()
 
-    val offlineHeaderComposable: @Composable () -> Unit = {
-        SoundlyUserHeader(
-            mode = HeaderMode.BIBLIOTECA,
-            useStatusBarsPadding = true,
-            horizontalPadding = 20.dp
-        )
-        OptionPillsRow(
-            selected = selectedFilter,
-            onSelect = viewModel::setSelectedFilter,
-            showFoldersOption = showFoldersOption
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-    }
-
-    Crossfade(
-        targetState = selectedFilter,
-        animationSpec = tween(durationMillis = 260),
-        label = "biblioteca_filter_fade"
-    ) { activeFilter ->
-    when (activeFilter) {
-        null -> TodoPage(
-            playlists = partitionedPlaylists.localPlaylists,
-            youtubePlaylists = partitionedPlaylists.youtubePlaylists,
-            soundlyCloudPlaylists = partitionedPlaylists.soundlyCloudPlaylists,
-            isRemotePlaylistsExpanded = remotePlaylistsExpanded,
-            onToggleRemotePlaylists = { remotePlaylistsExpanded = !remotePlaylistsExpanded },
-            albums = albums,
-            artists = artists,
-            favoriteFolders = favoriteFolders,
-            pinnedPlaylists = pinnedPlaylists,
-            pinnedAlbums = pinnedAlbums,
-            pinnedArtists = pinnedArtists,
-            pinnedFolders = pinnedFolders,
-            albumArtProvider = viewModel::getAlbumArtUri,
-            artistArtProvider = viewModel::getArtistArtUri,
-            onPlaylistClick = onPlaylistClick,
-            onAlbumClick = onAlbumClick,
-            onArtistClick = onArtistClick,
-            onFolderClick = onFolderClick,
-            onCreatePlaylistClick = onCreatePlaylistClick,
-            onPlaylistLongClick = onPlaylistLongClick,
-            onAlbumLongClick = onAlbumLongClick,
-            onArtistLongClick = onArtistLongClick,
-            onFolderLongClick = remember(onFolderLongClick) { { folder, origin -> onFolderLongClick(folder, true, origin) } },
-            isLoading = isCatalogLoading || isPlaylistsLoading,
-            onRefresh = viewModel::refresh,
-            headerContent = offlineHeaderComposable
-        )
-
-        LibraryFilter.PLAYLISTS -> PlaylistsListPage(
-            playlists = partitionedPlaylists.localPlaylists,
-            youtubePlaylists = partitionedPlaylists.youtubePlaylists,
-            soundlyCloudPlaylists = partitionedPlaylists.soundlyCloudPlaylists,
-            isRemotePlaylistsExpanded = remotePlaylistsExpanded,
-            onToggleRemotePlaylists = { remotePlaylistsExpanded = !remotePlaylistsExpanded },
-            onPlaylistClick = onPlaylistClick,
-            onCreatePlaylistClick = onCreatePlaylistClick,
-            onPlaylistLongClick = onPlaylistLongClick,
-            pinnedPlaylists = pinnedPlaylists,
-            isLoading = isCatalogLoading || isPlaylistsLoading,
-            onRefresh = viewModel::refresh,
-            headerContent = offlineHeaderComposable
-        )
-
-        LibraryFilter.ALBUMS -> AlbumsListPage(
-            albums = albums,
-            albumArtProvider = viewModel::getAlbumArtUri,
-            onAlbumClick = onAlbumClick,
-            onAlbumLongClick = onAlbumLongClick,
-            pinnedAlbums = pinnedAlbums,
-            isLoading = isCatalogLoading,
-            onRefresh = viewModel::refresh,
-            headerContent = offlineHeaderComposable
-        )
-
-        LibraryFilter.ARTISTS -> ArtistsListPage(
-            artists = artists,
-            artistArtProvider = viewModel::getArtistArtUri,
-            onArtistClick = onArtistClick,
-            onArtistLongClick = onArtistLongClick,
-            pinnedArtists = pinnedArtists,
-            isLoading = isCatalogLoading,
-            onRefresh = viewModel::refresh,
-            headerContent = offlineHeaderComposable
-        )
-
-        LibraryFilter.FOLDERS -> FoldersListPage(
-            folders = folders,
-            onFolderClick = onFolderClick,
-            onFolderLongClick = remember(onFolderLongClick) { { folder, origin -> onFolderLongClick(folder, false, origin) } },
-            pinnedFolders = pinnedFolders,
-            isLoading = isCatalogLoading,
-            onRefresh = viewModel::refresh,
-            headerContent = offlineHeaderComposable
-        )
-    }
-    }
+    LibraryOfflinePage(
+        library = library,
+        filter = selectedFilter,
+        layout = layout,
+        showFoldersFilter = showFoldersOption,
+        isLoading = isCatalogLoading || isPlaylistsLoading,
+        backEnabled = backEnabled,
+        actions = rememberLibraryActions(
+            selectedFilter == null, viewModel, player, onPlaylistClick, onAlbumClick, onArtistClick, onFolderClick, onPlaySong, menus,
+        ),
+        onFilterSelected = viewModel::setSelectedFilter,
+        onLayoutChange = viewModel::setLayout,
+        onCreatePlaylistClick = onCreatePlaylistClick,
+        onRefresh = viewModel::refresh,
+        likedPreview = likedPreview,
+    )
 }

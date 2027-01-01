@@ -2,6 +2,13 @@
 # You can control the set of applied configuration files using the
 # proguardFiles setting in build.gradle.
 
+# Strip verbose/debug logs in release builds (keeps Log.w and Log.e for diagnostics)
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
 # Preserve original source filenames and line numbers for CrashActivity stack traces
 -keepattributes SourceFile,LineNumberTable
 
@@ -61,3 +68,13 @@
 -dontwarn jdk.dynalink.**
 -dontwarn kotlin.uuid.**
 -dontwarn org.tukaani.xz.**
+
+# ML Kit GenAI (Gemini Nano y la voz de Soundly)
+-keep class com.google.mlkit.genai.** { *; }
+-dontwarn com.google.mlkit.genai.**
+# ML Kit crea sus piezas por nombre, con el constructor vacio. La regla que trae firebase-components conserva
+# la clase pero no el constructor, y sin el todo lo de GenAI falla con NullPointerException solo en release.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
+# La voz habla con la app de Google mediante su propia copia de gRPC, que tambien busca clases por nombre.
+-keep class com.google.android.gms.internal.mlkit_genai_text_to_speech.** { *; }
+-keep class com.google.android.gms.internal.mlkit_genai_prompt.** { *; }

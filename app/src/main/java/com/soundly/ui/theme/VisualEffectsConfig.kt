@@ -58,7 +58,7 @@ enum class VisualTopBarStyle(val mochiStyle: MochiTopBarStyle) {
 data class VisualEffectsState(
     val renderMode: VisualRenderMode = VisualRenderMode.AUTO,
     val graphicsTier: VisualGraphicsTier = VisualGraphicsTier.HIGH,
-    val topBarStyle: VisualTopBarStyle = VisualTopBarStyle.FROSTED,
+    val topBarStyle: VisualTopBarStyle = VisualTopBarStyle.GRADIENT_BLUR,
     val shadowsEnabled: Boolean = true,
     val reduceMotion: Boolean = false,
 )
@@ -219,7 +219,7 @@ object VisualEffectsSyncStore {
     fun read(prefs: SharedPreferences): VisualEffectsState {
         val renderMode = enumOrDefault(prefs.getString(KEY_RENDER_MODE, null), VisualRenderMode.AUTO)
         val graphicsTier = enumOrDefault(prefs.getString(KEY_GRAPHICS_TIER, null), VisualGraphicsTier.HIGH)
-        val topBarStyle = enumOrDefault(prefs.getString(KEY_TOP_BAR_STYLE, null), VisualTopBarStyle.FROSTED)
+        val topBarStyle = enumOrDefault(prefs.getString(KEY_TOP_BAR_STYLE, null), VisualTopBarStyle.GRADIENT_BLUR)
         val shadowsEnabled = prefs.getBoolean(KEY_SHADOWS_ENABLED, true)
         val reduceMotion = prefs.getBoolean(KEY_REDUCE_MOTION, false)
         return VisualEffectsState(

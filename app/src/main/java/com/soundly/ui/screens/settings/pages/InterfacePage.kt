@@ -1,10 +1,14 @@
 package com.soundly.ui.screens.settings.pages
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.animateColorAsState
+import kotlinx.collections.immutable.persistentListOf
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -13,20 +17,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import com.soundly.R
-import com.soundly.data.repository.FontMode
 import com.soundly.data.repository.NavBarStyle
 import com.soundly.data.repository.ThemeMode
 import com.soundly.ui.componentes.FeatureInDevelopmentRequest
@@ -42,9 +40,6 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.basic.MochiTextField
-import ui.feice.mochi.effect.content.mochiBounce
-import ui.feice.mochi.effect.elastic.mochiPressDeform
-import ui.feice.mochi.shape.MochiCapsule
 
 @Composable
 fun InterfacePage(
@@ -87,12 +82,6 @@ fun InterfacePage(
     } else {
         stringResource(R.string.visual_effects_card_desc)
     }
-    val visualEffectsBadge = when (resolvedVisualEffects?.effectiveMode) {
-        VisualRenderMode.LIQUID_GLASS -> stringResource(R.string.visual_effects_preview_badge_liquid)
-        VisualRenderMode.FROSTED_GLASS -> stringResource(R.string.visual_effects_preview_badge_frosted)
-        else -> null
-    }
-
     InterfacePageContent(
         showHomePage = showHomePage,
         useLegacyAlbumDesigns = useLegacyAlbumDesigns,
@@ -102,7 +91,6 @@ fun InterfacePage(
         mochiNavLiquidGlassEnabled = mochiNavLiquidGlassEnabled,
         soundlyMiniPlayerBlur = soundlyMiniPlayerBlur,
         visualEffectsSummary = visualEffectsSummary,
-        visualEffectsBadge = visualEffectsBadge,
         animatedArtistArt = animatedArtistArt,
         artistLogoEnabled = artistLogoEnabled,
         signatureApiEnabled = signatureApiEnabled,
@@ -139,7 +127,6 @@ fun InterfacePageContent(
     mochiNavLiquidGlassEnabled: Boolean = false,
     soundlyMiniPlayerBlur: Boolean = false,
     visualEffectsSummary: String = "",
-    visualEffectsBadge: String? = null,
     animatedArtistArt: Boolean,
     artistLogoEnabled: Boolean,
     signatureApiEnabled: Boolean,
@@ -175,310 +162,208 @@ fun InterfacePageContent(
         ThemeMode.DARK -> Icons.Rounded.DarkMode
         ThemeMode.SYSTEM -> Icons.Rounded.Android
     }
+    val showFeatureInDevelopment = LocalFeatureInDevelopmentSheet.current
+    val dynamicIslandTitle = stringResource(R.string.dynamic_island_title)
 
     SettingsLayout(
-        title = "",
+        title = stringResource(R.string.settings_interface_title),
         onBack = onBack
     ) {
-        // Hero Section
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 32.dp, bottom = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
+        SettingsPageColumn {
+            SettingsGroup(title = stringResource(R.string.interface_section_appearance)) {
+                SettingsLinkRow(
+                    title = stringResource(R.string.interface_theme_title),
+                    value = themeDescription,
+                    icon = themeIcon,
+                    onClick = onThemeClick
+                )
+                SettingsLinkRow(
+                    title = stringResource(R.string.visual_effects_title),
+                    subtitle = visualEffectsSummary.ifBlank { null },
+                    icon = Icons.Rounded.BlurOn,
+                    onClick = onVisualEffectsClick
+                )
+                SettingsLinkRow(
+                    title = dynamicIslandTitle,
+                    subtitle = stringResource(R.string.feature_in_development_badge),
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = {
+                        showFeatureInDevelopment(
+                            FeatureInDevelopmentRequest(
+                                featureName = dynamicIslandTitle,
+                                icon = Icons.Rounded.AutoAwesome,
+                            )
+                        )
+                    }
+                )
+            }
+
+            NavBarStyleCard(
+                style = navBarStyle,
+                onStyleChange = onSetNavBarStyle,
+                soundlyBlur = soundlyMiniPlayerBlur,
+                onSoundlyBlurChange = onSetSoundlyMiniPlayerBlur
+            )
+
+            SettingsGroup(title = stringResource(R.string.interface_section_home)) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.interface_enable_home_title),
+                    icon = Icons.Rounded.Home,
+                    checked = showHomePage,
+                    onCheckedChange = onSetShowHomePage
+                )
+                if (showHomePage) {
+                    SettingsLinkRow(
+                        title = stringResource(R.string.interface_customize_home_title),
+                        icon = Icons.Rounded.DashboardCustomize,
+                        onClick = onHomeSettingsClick
+                    )
+                }
+                SettingsSwitchRow(
+                    title = stringResource(R.string.home_settings_legacy_albums_title),
+                    icon = Icons.Rounded.History,
+                    checked = useLegacyAlbumDesigns,
+                    onCheckedChange = onSetUseLegacyAlbumDesigns
+                )
+            }
+
+            SettingsGroup(title = stringResource(R.string.interface_section_player)) {
+                SettingsLinkRow(
+                    title = stringResource(R.string.interface_player_title),
+                    icon = Icons.Rounded.PlayCircle,
+                    onClick = onPlayerClick
+                )
+                SettingsLinkRow(
+                    title = stringResource(R.string.interface_mini_player_title),
+                    icon = Icons.Rounded.PictureInPicture,
+                    onClick = onMiniPlayerClick
+                )
+                SettingsLinkRow(
+                    title = stringResource(R.string.interface_lyrics_title),
+                    icon = Icons.Rounded.Lyrics,
+                    onClick = onLyricsClick
+                )
+            }
+
+            SettingsGroup(title = stringResource(R.string.interface_section_artist)) {
+                SettingsSwitchRow(
+                    title = stringResource(R.string.interface_artist_animated_title),
+                    icon = Icons.Rounded.Movie,
+                    checked = animatedArtistArt,
+                    onCheckedChange = onSetAnimatedArtistArt
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.interface_artist_logo_title),
+                    icon = Icons.Rounded.Draw,
+                    checked = artistLogoEnabled,
+                    onCheckedChange = onSetArtistLogoEnabled
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.interface_signature_title),
+                    subtitle = stringResource(R.string.interface_signature_desc),
+                    icon = Icons.Rounded.Gesture,
+                    checked = signatureApiEnabled,
+                    onCheckedChange = onSetSignatureApiEnabled
+                )
+            }
+
+            AnimatedVisibility(visible = signatureApiEnabled) {
+                SettingsCard {
+                    SignatureApiField(
+                        url = signatureApiUrl,
+                        onUrlChange = onSetSignatureApiUrl,
+                        onCheck = onCheckSignatureApi
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavBarStyleCard(
+    style: NavBarStyle,
+    onStyleChange: (NavBarStyle) -> Unit,
+    soundlyBlur: Boolean,
+    onSoundlyBlurChange: (Boolean) -> Unit
+) {
+    SettingsCard {
+        Text(
+            text = stringResource(R.string.interface_navbar_style_title),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        NavBarPreview(floating = style == NavBarStyle.MOCHI)
+        MochiSegmentedControl(
+            items = persistentListOf(
+                stringResource(R.string.interface_navbar_default),
+                stringResource(R.string.interface_navbar_mochi)
+            ),
+            selectedIndex = style.ordinal,
+            onSelect = { onStyleChange(NavBarStyle.entries[it]) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        AnimatedVisibility(visible = style == NavBarStyle.DEFAULT) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(value = soundlyBlur, role = Role.Switch, onValueChange = onSoundlyBlurChange),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.interface_soundly_mini_blur_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                MochiSwitch(checked = soundlyBlur, onCheckedChange = onSoundlyBlurChange)
+            }
+        }
+    }
+}
+
+/** Miniatura de cada barra: compacta y opaca la clásica, más ancha y translúcida la de Mochi. */
+@Composable
+private fun NavBarPreview(floating: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val tabsWidth by animateDpAsState(if (floating) 196.dp else 132.dp, label = "navPreviewWidth")
+    val barColor by animateColorAsState(
+        if (floating) colors.onSurface.copy(alpha = 0.12f) else colors.surfaceContainerLowest,
+        label = "navPreviewColor",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(96.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.surfaceContainerHighest.copy(alpha = 0.55f))
+            .padding(bottom = 14.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .size(width = tabsWidth, height = 44.dp)
+                    .clip(CircleShape)
+                    .background(barColor),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                Icon(Icons.Rounded.Home, null, Modifier.size(20.dp), colors.primary)
+                Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(20.dp), colors.onSurfaceVariant)
+            }
             Box(
                 modifier = Modifier
-                    .size(80.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)
-                            )
-                        )
-                    ),
+                    .background(barColor),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Palette,
-                    contentDescription = null,
-                    modifier = Modifier.size(40.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = stringResource(R.string.settings_interface_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = stringResource(R.string.settings_interface_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 4.dp)
-                )
+                Icon(Icons.Rounded.Search, null, Modifier.size(20.dp), colors.onSurfaceVariant)
             }
         }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Universal Section
-        InterfaceGroupHeader(stringResource(R.string.interface_section_universal))
-
-        InterfaceHeroCard(
-            title = stringResource(R.string.interface_theme_title),
-            description = themeDescription,
-            icon = themeIcon,
-            onClick = onThemeClick
-        )
-
-        InterfaceHeroCard(
-            title = stringResource(R.string.visual_effects_title),
-            description = visualEffectsSummary.ifBlank { stringResource(R.string.visual_effects_card_desc) },
-            icon = Icons.Rounded.BlurOn,
-            badgeText = visualEffectsBadge,
-            onClick = onVisualEffectsClick
-        )
-
-        val showFeatureInDevelopment = LocalFeatureInDevelopmentSheet.current
-        val dynamicIslandTitle = stringResource(R.string.dynamic_island_title)
-        InterfaceHeroCard(
-            title = dynamicIslandTitle,
-            description = stringResource(R.string.dynamic_island_interface_desc),
-            icon = Icons.Rounded.AutoAwesome,
-            visuallyEnabled = false,
-            badgeText = stringResource(R.string.feature_in_development_badge),
-            onClick = {
-                showFeatureInDevelopment(
-                    FeatureInDevelopmentRequest(
-                        featureName = dynamicIslandTitle,
-                        icon = Icons.Rounded.AutoAwesome,
-                    )
-                )
-            }
-        )
-
-        // Estilo de Barra de Navegación (Predeterminado vs Mochi)
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ViewCarousel,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.interface_navbar_style_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = stringResource(R.string.interface_navbar_style_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                MochiSegmentedControl(
-                    items = kotlinx.collections.immutable.persistentListOf(
-                        stringResource(R.string.interface_navbar_default),
-                        stringResource(R.string.interface_navbar_mochi)
-                    ),
-                    selectedIndex = navBarStyle.ordinal,
-                    onSelect = { idx ->
-                        onSetNavBarStyle(NavBarStyle.entries[idx])
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                AnimatedVisibility(visible = navBarStyle == NavBarStyle.DEFAULT) {
-                    Column {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = stringResource(R.string.interface_soundly_mini_blur_title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = stringResource(R.string.interface_soundly_mini_blur_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            MochiSwitch(
-                                checked = soundlyMiniPlayerBlur,
-                                onCheckedChange = onSetSoundlyMiniPlayerBlur,
-                            )
-                        }
-                    }
-                }
-                AnimatedVisibility(visible = navBarStyle == NavBarStyle.MOCHI) {
-                    Column {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(onClick = onVisualEffectsClick)
-                                .padding(horizontal = 6.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = stringResource(R.string.nav_bar_visual_effects_title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = visualEffectsSummary.ifBlank { stringResource(R.string.nav_bar_visual_effects_desc) },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        // Home Section
-        InterfaceGroupHeader(stringResource(R.string.interface_section_home))
-
-        InterfaceTransformingCard(
-            title = stringResource(R.string.interface_enable_home_title),
-            description = stringResource(R.string.interface_enable_home_desc),
-            icon = Icons.Rounded.Home,
-            checked = showHomePage,
-            onCheckedChange = { onSetShowHomePage(it) }
-        ) {
-            InterfaceHeroCard(
-                title = stringResource(R.string.interface_customize_home_title),
-                description = stringResource(R.string.interface_customize_home_desc),
-                icon = Icons.Rounded.DashboardCustomize,
-                onClick = onHomeSettingsClick,
-                paddingHorizontal = 0.dp,
-                paddingVertical = 8.dp,
-                backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-            )
-        }
-
-        InterfaceSwitchCard(
-            title = stringResource(R.string.home_settings_legacy_albums_title),
-            description = stringResource(R.string.home_settings_legacy_albums_desc),
-            icon = Icons.Rounded.History,
-            checked = useLegacyAlbumDesigns,
-            onCheckedChange = onSetUseLegacyAlbumDesigns
-        )
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        // Player Section
-        InterfaceGroupHeader(stringResource(R.string.interface_section_player))
-
-        InterfaceHeroCard(
-            title = stringResource(R.string.interface_player_title),
-            description = stringResource(R.string.interface_player_desc),
-            icon = Icons.Rounded.PlayCircle,
-            onClick = onPlayerClick
-        )
-
-        InterfaceHeroCard(
-            title = stringResource(R.string.interface_mini_player_title),
-            description = stringResource(R.string.interface_mini_player_desc),
-            icon = Icons.Rounded.PictureInPicture,
-            onClick = onMiniPlayerClick
-        )
-
-        InterfaceHeroCard(
-            title = stringResource(R.string.interface_lyrics_title),
-            description = stringResource(R.string.interface_lyrics_desc),
-            icon = Icons.Rounded.Lyrics,
-            onClick = onLyricsClick
-        )
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        // Artist Section
-        InterfaceGroupHeader(stringResource(R.string.interface_section_artist))
-
-        InterfaceSwitchCard(
-            title = stringResource(R.string.interface_artist_animated_title),
-            description = stringResource(R.string.interface_artist_animated_desc),
-            icon = Icons.Rounded.Movie,
-            checked = animatedArtistArt,
-            onCheckedChange = { onSetAnimatedArtistArt(it) }
-        )
-
-        InterfaceSwitchCard(
-            title = stringResource(R.string.interface_artist_logo_title),
-            description = stringResource(R.string.interface_artist_logo_desc),
-            icon = Icons.Rounded.Draw,
-            checked = artistLogoEnabled,
-            onCheckedChange = { onSetArtistLogoEnabled(it) }
-        )
-
-        InterfaceTransformingCard(
-            title = stringResource(R.string.interface_signature_title),
-            description = stringResource(R.string.interface_signature_desc),
-            icon = Icons.Rounded.Gesture,
-            checked = signatureApiEnabled,
-            onCheckedChange = { onSetSignatureApiEnabled(it) }
-        ) {
-            SignatureApiField(
-                url = signatureApiUrl,
-                onUrlChange = onSetSignatureApiUrl,
-                onCheck = onCheckSignatureApi
-            )
-        }
-
-        Spacer(modifier = Modifier.height(32.dp))
     }
 }
 
@@ -499,7 +384,7 @@ private fun SignatureApiField(
         }
     }
 
-    Column(modifier = Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             text = stringResource(R.string.interface_signature_url_label),
             style = MaterialTheme.typography.labelMedium,
@@ -560,238 +445,6 @@ private fun SignatureApiField(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp)
         )
-    }
-}
-
-@Composable
-private fun InterfaceGroupHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp)
-    )
-}
-
-@Composable
-private fun InterfaceHeroCard(
-    title: String,
-    description: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    paddingHorizontal: androidx.compose.ui.unit.Dp = 20.dp,
-    paddingVertical: androidx.compose.ui.unit.Dp = 6.dp,
-    backgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f),
-    visuallyEnabled: Boolean = true,
-    badgeText: String? = null,
-) {
-    val cardBg = if (visuallyEnabled) backgroundColor else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.42f)
-    val contentAlpha = if (visuallyEnabled) 1f else 0.48f
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = paddingHorizontal, vertical = paddingVertical)
-            .mochiPressDeform(scale = 0.97f),
-        shape = RoundedCornerShape(28.dp),
-        color = cardBg
-    ) {
-        Row(
-            modifier = Modifier.padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (visuallyEnabled) 1f else 0.6f))
-                    .graphicsLayer { alpha = contentAlpha },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .graphicsLayer { alpha = contentAlpha }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (badgeText != null) {
-                        Surface(
-                            shape = MochiCapsule,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (visuallyEnabled) 0.5f else 0.25f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun InterfaceSwitchCard(
-    title: String,
-    description: String,
-    icon: ImageVector,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
-
-    Surface(
-        onClick = { onCheckedChange(!checked) },
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .mochiPressDeform(scale = 0.98f),
-        shape = RoundedCornerShape(24.dp),
-        color = backgroundColor
-    ) {
-        Row(
-            modifier = Modifier.padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .mochiBounce(checked),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            MochiSwitch(
-                checked = checked,
-                onCheckedChange = onCheckedChange
-            )
-        }
-    }
-}
-
-@Composable
-private fun InterfaceTransformingCard(
-    title: String,
-    description: String,
-    icon: ImageVector,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    content: @Composable () -> Unit
-) {
-    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
-
-    Surface(
-        onClick = { onCheckedChange(!checked) },
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(24.dp),
-        color = backgroundColor
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .mochiBounce(checked),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (!checked) {
-                        Text(
-                            text = description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                MochiSwitch(
-                    checked = checked,
-                    onCheckedChange = onCheckedChange
-                )
-            }
-
-            AnimatedVisibility(
-                visible = checked,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                content()
-            }
-        }
     }
 }
 

@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.dynamicIslandDataStore by preferencesDataStore(name = "dynamic_island_settings")
+internal val Context.dynamicIslandDataStore by preferencesDataStore(name = "dynamic_island_settings")
 
 /**
  * Repositorio persistido en DataStore Preferences para toda la configuración de la Isla Dinámica:

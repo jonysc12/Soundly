@@ -3,6 +3,7 @@ package com.soundly.data.repository
 import com.soundly.cloud.CloudHomeItem
 import com.soundly.cloud.CloudHomeSection
 import com.soundly.cloud.ResultType
+import com.soundly.cloud.Song as CloudSong
 import com.soundly.data.model.Song
 import kotlin.math.abs
 
@@ -29,6 +30,12 @@ data class LocalTasteProfile(
     val topArtistsRanked: List<String> = emptyList(),
     val targetVibe: TrackVibeFeatures? = null,
     val hasPersonalData: Boolean = false,
+)
+
+/** Canción online con señales de gusto a favor; [score] crece con favoritos y reproducciones. */
+data class TasteTrack(
+    val song: CloudSong,
+    val score: Float,
 )
 
 /**

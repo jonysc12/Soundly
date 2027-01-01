@@ -2,6 +2,7 @@ package com.soundly.player.crossmix
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -76,6 +77,8 @@ class CrossmixDirector(
     }
 
     private var planningJob: Job? = null
+    private var abortReleaseJob: Job? = null
+    private var abortRescheduleJob: Job? = null
     private var planningKey: String? = null
     private var planningGeneration = 0L
     private var pendingNext: Pair<Int, String>? = null
@@ -153,12 +156,13 @@ class CrossmixDirector(
 
     fun schedule(jumpToMix: Boolean = false, immediateNow: Boolean = false) {
         if (running != null) return
-        val player = host.currentPlayer
-        val item = player.currentMediaItem ?: return cancelPending()
         host.crossmixBlocker()?.let { reason ->
             report(reason)
             return cancelPending()
         }
+        val player = host.currentPlayer
+        if (Looper.myLooper() != player.applicationLooper) return
+        val item = player.currentMediaItem ?: return cancelPending()
         if (!CrossmixNative.available) {
             report(host.message(R.string.automix_state_format))
             return cancelPending()
@@ -237,6 +241,7 @@ class CrossmixDirector(
 
     private fun currentPairKey(): String? {
         val player = host.currentPlayer
+        if (Looper.myLooper() != player.applicationLooper) return null
         val item = player.currentMediaItem ?: return null
         val nextIndex = host.nextIndex()
         if (nextIndex == C.INDEX_UNSET) return null
@@ -298,8 +303,11 @@ class CrossmixDirector(
         }
         armed = null
         if (hadPending && running == null) {
-            runCatching { host.currentPlayer.pauseAtEndOfMediaItems = false }
-            host.processorFor(host.currentPlayer)?.clear()
+            val player = host.currentPlayer
+            if (Looper.myLooper() == player.applicationLooper) {
+                runCatching { player.pauseAtEndOfMediaItems = false }
+                host.processorFor(player)?.clear()
+            }
             host.onPreview(null)
         }
     }
@@ -810,7 +818,8 @@ class CrossmixDirector(
         if (!session.released) {
             session.outProcessor.fadeOutNow()
             session.released = true
-            scope.launch {
+            abortReleaseJob?.cancel()
+            abortReleaseJob = scope.launch {
                 delay(90)
                 host.release(session.outgoing)
             }
@@ -819,7 +828,8 @@ class CrossmixDirector(
         if (current.speed != session.base.speed || current.pitch != session.base.pitch) {
             session.incoming.playbackParameters = session.base
         }
-        scope.launch { delay(150); schedule() }
+        abortRescheduleJob?.cancel()
+        abortRescheduleJob = scope.launch { delay(150); schedule() }
     }
 
     private fun script(plan: CrossmixPlan, role: CrossmixRole, calibrationMs: Double, calibrationNanos: Long) =

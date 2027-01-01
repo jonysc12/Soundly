@@ -165,8 +165,8 @@ fun CloudArtistCardWithSongs(
 
     LaunchedEffect(artistItem.id) {
         if (artistSongs.isNotEmpty()) return@LaunchedEffect
-        // Breve espera para evitar disparos HTTP en flings rápidos por el feed.
-        delay(90L)
+        // Espera para evitar disparos HTTP en flings rápidos por el feed.
+        delay(260L)
         try {
             artistSongs = onFetchArtistSongs(artistItem.id, artistItem.title, artistItem.thumbnailUrl)
         } catch (c: CancellationException) {
@@ -507,7 +507,8 @@ fun CloudLibrarySection(
     LaunchedEffect(playlistIdsKey, viewModel) {
         val missing = playlistItems.filter { it.id !in previews }
         if (missing.isEmpty()) return@LaunchedEffect
-        val gate = Semaphore(3)
+        delay(220L)
+        val gate = Semaphore(2)
         val fetched = coroutineScope {
             missing.map { item ->
                 async {
@@ -750,10 +751,15 @@ fun CloudLibraryArtistCard(
         val stackOverlap = (portraitHeight * 0.33f).coerceAtMost(78.dp)
         ArtworkMeshBackdrop(
             mesh = backdrop,
-            seam = portraitHeight,
+            seam = 0.dp,
             fallback = background,
-            modifier = Modifier.matchParentSize(),
-            scrim = SolidColor(Color.Black.copy(alpha = 0.24f))
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    scaleX = 1.6f
+                    scaleY = 1.6f
+                },
+            scrim = SolidColor(Color.Transparent)
         )
         Column(verticalArrangement = Arrangement.spacedBy(-stackOverlap)) {
             Box(
@@ -988,19 +994,21 @@ private fun CloudLibrarySongStack(
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val coverSize = (maxWidth * 0.33f).coerceAtMost(130.dp)
-        val pileHeight = maxOf(110.dp, coverSize + 12.dp)
+        val pileHeight = maxOf(124.dp, coverSize + 24.dp)
         val collapsedHeight = pileHeight + overlap * 0.35f
         val rowTop = overlap + if (playbackControls != null) 54.dp else 10.dp
         val expandedHeight = rowTop + coverSize + titleHeight + 25.dp
         val stackWidth = coverSize + stackSpacing * (stackCount - 1)
-        val stackStart = maxWidth - stackWidth - 17.dp
+        val stackStart = maxWidth - stackWidth - 22.dp
 
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(collapsedHeight + (expandedHeight - collapsedHeight) * expansion.value)
-                .clipToBounds()
         ) {
+            // La LazyRow solo dibuja las portadas apiladas cuando ya está expandida (carrusel activo).
+            // Mientras está apilada o animándose, las dibujamos fuera de la LazyRow para evitar que
+            // el recorte horizontal del viewport corte la última portada rotada.
             LazyRow(
                 state = listState,
                 userScrollEnabled = isCarousel,
@@ -1019,70 +1027,63 @@ private fun CloudLibrarySongStack(
             ) {
                 itemsIndexed(songs, key = { _, song -> song.id }, contentType = { _, _ -> "library_song" }) { index, song ->
                     val inStack = index < stackCount
-                    val rowStart = startPadding + (coverSize + spacing) * index
-                    val packedStart = stackStart + stackSpacing * index
-                    val packedTop = (pileHeight - coverSize) / 2 + (8 - index * 9).dp
-                    val tilt = if (index == 0) -7f else 4f + (index - 1) * 7f
-
-                    Column(
+                    LibraryStackSongTile(
+                        song = song,
+                        coverSize = coverSize,
+                        textStyle = textStyle,
+                        shadowAlpha = if (isCarousel) 0f else 1f - expansion.value,
+                        titleAlpha = ((expansion.value - 0.55f) / 0.45f).coerceIn(0f, 1f),
+                        enabled = isCarousel,
+                        onClick = { onSongClick(song) },
                         modifier = Modifier
                             .width(coverSize)
-                            .zIndex(if (inStack) (stackCount - index).toFloat() else 0f)
                             .graphicsLayer {
                                 val progress = expansion.value
                                 val folded = 1f - progress
-                                transformOrigin = TransformOrigin(0.5f, 0f)
-                                if (inStack) {
+                                alpha = when {
+                                    isCarousel -> 1f
+                                    inStack -> 0f
+                                    else -> ((progress - 0.42f) / 0.58f).coerceIn(0f, 1f)
+                                }
+                                if (!inStack) {
+                                    translationX = 24.dp.toPx() * direction * folded
+                                }
+                            },
+                    )
+                }
+            }
+
+            if (!isCarousel) {
+                for (index in (stackCount - 1) downTo 0) {
+                    val song = songs[index]
+                    key(song.id) {
+                        val rowStart = startPadding + (coverSize + spacing) * index
+                        val packedStart = stackStart + stackSpacing * index
+                        val packedTop = (pileHeight - coverSize) / 2 + (8 - index * 8).dp
+                        val tilt = if (index == 0) -7f else 4f + (index - 1) * 7f
+                        LibraryStackSongTile(
+                            song = song,
+                            coverSize = coverSize,
+                            textStyle = textStyle,
+                            shadowAlpha = 1f - expansion.value,
+                            titleAlpha = ((expansion.value - 0.55f) / 0.45f).coerceIn(0f, 1f),
+                            enabled = false,
+                            onClick = {},
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .width(coverSize)
+                                .graphicsLayer {
+                                    val progress = expansion.value
+                                    val folded = 1f - progress
+                                    transformOrigin = TransformOrigin(0.5f, 0f)
                                     val scale = 1f - folded * (0.05f + index * 0.065f)
                                     scaleX = scale
                                     scaleY = scale
                                     rotationZ = tilt * direction * folded
-                                    translationX = (packedStart - rowStart).toPx() * direction * folded
-                                    translationY = packedTop.toPx() * folded
-                                } else {
-                                    alpha = ((progress - 0.42f) / 0.58f).coerceIn(0f, 1f)
-                                    translationX = 24.dp.toPx() * direction * folded
-                                }
-                            }
-                            .mediaItemClickable(song, enabled = isCarousel, onClick = { onSongClick(song) })
-                    ) {
-                        val artwork = rememberStableCoverRequest(
-                            model = song.thumbnailUrl.ifBlank { R.drawable.carga },
-                            targetSizePx = 320
-                        )
-                        val artworkHasCache = artwork.placeholderMemoryCacheKey != null
-                        val stackFallback = rememberCargaPainter()
-                        AsyncImage(
-                            model = artwork,
-                            contentDescription = null,
-                            placeholder = if (artworkHasCache) null else stackFallback,
-                            error = stackFallback,
-                            contentScale = ContentScale.Crop,
-                            onSuccess = { state ->
-                                if (song.thumbnailUrl.isNotBlank()) {
-                                    recordCoverModelCacheKey(song.thumbnailUrl, state.result.memoryCacheKey)
-                                }
-                            },
-                            modifier = Modifier
-                                .size(coverSize)
-                                .graphicsLayer {
-                                    shape = MINI_COVER_SHAPE_16
-                                    clip = true
-                                    shadowElevation = 7.dp.toPx() * (1f - expansion.value)
-                                }
-                                .background(Color(0xFF35353F))
-                        )
-                        Text(
-                            text = song.title,
-                            style = textStyle,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    alpha = ((expansion.value - 0.55f) / 0.45f).coerceIn(0f, 1f)
-                                }
-                                .padding(top = 8.dp)
+                                    val xDp = lerpFloat(packedStart.value, rowStart.value, progress).dp
+                                    translationX = xDp.toPx() * direction
+                                    translationY = lerpFloat(packedTop.value, rowTop.value, progress).dp.toPx()
+                                },
                         )
                     }
                 }
@@ -1143,6 +1144,63 @@ private fun CloudLibrarySongStack(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LibraryStackSongTile(
+    song: CloudHomeItem,
+    coverSize: Dp,
+    textStyle: androidx.compose.ui.text.TextStyle,
+    shadowAlpha: Float,
+    titleAlpha: Float,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = if (enabled) {
+            modifier.mediaItemClickable(song, enabled = true, onClick = onClick)
+        } else {
+            modifier
+        }
+    ) {
+        val artwork = rememberStableCoverRequest(
+            model = song.thumbnailUrl.ifBlank { R.drawable.carga },
+            targetSizePx = 320
+        )
+        val artworkHasCache = artwork.placeholderMemoryCacheKey != null
+        val stackFallback = rememberCargaPainter()
+        AsyncImage(
+            model = artwork,
+            contentDescription = null,
+            placeholder = if (artworkHasCache) null else stackFallback,
+            error = stackFallback,
+            contentScale = ContentScale.Crop,
+            onSuccess = { state ->
+                if (song.thumbnailUrl.isNotBlank()) {
+                    recordCoverModelCacheKey(song.thumbnailUrl, state.result.memoryCacheKey)
+                }
+            },
+            modifier = Modifier
+                .size(coverSize)
+                .graphicsLayer {
+                    shape = MINI_COVER_SHAPE_16
+                    clip = true
+                    shadowElevation = 7.dp.toPx() * shadowAlpha
+                }
+                .background(Color(0xFF35353F))
+        )
+        Text(
+            text = song.title,
+            style = textStyle,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .graphicsLayer { alpha = titleAlpha }
+                .padding(top = 8.dp)
+        )
     }
 }
 

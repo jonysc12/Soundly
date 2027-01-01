@@ -5,12 +5,17 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.soundly.data.repository.AppMode
+import com.soundly.data.repository.SavedYouTubeAccount
+import com.soundly.data.repository.UserSettingsRepository
 import com.soundly.inicio.data.ProfilePreferences
+import com.soundly.ui.screens.accounts.highResolutionProfileArtwork
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,6 +28,23 @@ enum class EditableProfileTarget {
     GUEST,
 }
 
+enum class ProfilePreviewKind {
+    OFFLINE,
+    GUEST,
+    YOUTUBE,
+}
+
+@Immutable
+data class ProfilePreviewCardData(
+    val id: String,
+    val kind: ProfilePreviewKind,
+    val displayName: String,
+    val subtitle: String? = null,
+    val avatarModel: Any? = null,
+    val isActive: Boolean = false,
+    val isCurrentDraft: Boolean = false,
+)
+
 @Immutable
 data class ProfileUiState(
     val imageUri: Uri? = null,
@@ -33,22 +55,131 @@ data class ProfileUiState(
     val showBottomSheet: Boolean = false,
     val target: EditableProfileTarget = EditableProfileTarget.OFFLINE,
     val isEditMode: Boolean = false,
+    val otherProfiles: List<ProfilePreviewCardData> = emptyList(),
+)
+
+private data class ExistingProfilesSnapshot(
+    val appMode: AppMode,
+    val isGuestMode: Boolean,
+    val activeAccountId: String?,
+    val savedAccounts: List<SavedYouTubeAccount>,
+    val localProfile: Triple<String, Uri?, Long>,
+    val guestProfile: Triple<String, Uri?, Long>,
 )
 
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
-    private val application: Application
+    private val application: Application,
+    private val userSettingsRepository: UserSettingsRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ProfileUiState())
     val uiState: StateFlow<ProfileUiState> = _uiState.asStateFlow()
 
+    private val activeTarget = MutableStateFlow(EditableProfileTarget.OFFLINE)
     private var activeSessionKey: String? = null
+
+    init {
+        viewModelScope.launch {
+            val accountSnapshotFlow = combine(
+                userSettingsRepository.appModeFlow,
+                userSettingsRepository.isGuestCloudFlow,
+                userSettingsRepository.activeCloudAccountIdFlow,
+                userSettingsRepository.savedYouTubeAccountsFlow,
+            ) { mode, isGuest, activeId, accounts ->
+                Triple(mode to isGuest, activeId, accounts)
+            }
+
+            combine(
+                accountSnapshotFlow,
+                ProfilePreferences.getProfileFlow(application),
+                ProfilePreferences.getGuestProfileFlow(application),
+                activeTarget,
+            ) { (modeAndGuest, activeId, accounts), localProfile, guestProfile, target ->
+                buildOtherProfiles(
+                    target = target,
+                    snapshot = ExistingProfilesSnapshot(
+                        appMode = modeAndGuest.first,
+                        isGuestMode = modeAndGuest.second,
+                        activeAccountId = activeId,
+                        savedAccounts = accounts,
+                        localProfile = localProfile,
+                        guestProfile = guestProfile,
+                    ),
+                )
+            }.collect { others ->
+                _uiState.update { state ->
+                    if (state.otherProfiles == others) state else state.copy(otherProfiles = others)
+                }
+            }
+        }
+    }
+
+    private fun buildOtherProfiles(
+        target: EditableProfileTarget,
+        snapshot: ExistingProfilesSnapshot,
+    ): List<ProfilePreviewCardData> {
+        val result = mutableListOf<ProfilePreviewCardData>()
+        val isOnlineMode = snapshot.appMode == AppMode.ONLINE
+
+        val sortedYt = snapshot.savedAccounts.sortedByDescending { account ->
+            val isActive = isOnlineMode && !snapshot.isGuestMode && account.id == snapshot.activeAccountId
+            if (isActive) Long.MAX_VALUE else account.lastUsedAt
+        }
+
+        sortedYt.forEach { account ->
+            val isActive = isOnlineMode && !snapshot.isGuestMode && account.id == snapshot.activeAccountId
+            val artwork = account.avatarUrl
+                .takeIf { it.isNotBlank() }
+                ?.let { highResolutionProfileArtwork(it) }
+            result += ProfilePreviewCardData(
+                id = "yt_${account.id}",
+                kind = ProfilePreviewKind.YOUTUBE,
+                displayName = account.name.ifBlank { "YouTube Music" },
+                subtitle = account.email?.takeIf { it.isNotBlank() },
+                avatarModel = artwork,
+                isActive = isActive,
+            )
+        }
+
+        when (target) {
+            EditableProfileTarget.OFFLINE -> {
+                val (guestName, guestUri, _) = snapshot.guestProfile
+                if (guestName.isNotBlank() || guestUri != null) {
+                    result += ProfilePreviewCardData(
+                        id = "local_guest",
+                        kind = ProfilePreviewKind.GUEST,
+                        displayName = guestName.trim(),
+                        subtitle = null,
+                        avatarModel = guestUri,
+                        isActive = isOnlineMode && snapshot.isGuestMode,
+                    )
+                }
+            }
+
+            EditableProfileTarget.GUEST -> {
+                val (localName, localUri, _) = snapshot.localProfile
+                if (localName.isNotBlank() || localUri != null) {
+                    result += ProfilePreviewCardData(
+                        id = "local_offline",
+                        kind = ProfilePreviewKind.OFFLINE,
+                        displayName = localName.trim(),
+                        subtitle = null,
+                        avatarModel = localUri,
+                        isActive = snapshot.appMode == AppMode.OFFLINE,
+                    )
+                }
+            }
+        }
+
+        return result
+    }
 
     fun prepareForTarget(target: EditableProfileTarget, isEditMode: Boolean) {
         val sessionKey = "${target.name}:$isEditMode"
         if (activeSessionKey == sessionKey) return
         activeSessionKey = sessionKey
+        activeTarget.value = target
 
         viewModelScope.launch {
             val (savedName, savedImage) = withContext(Dispatchers.IO) {
@@ -59,16 +190,19 @@ class ProfileViewModel @Inject constructor(
                         ProfilePreferences.getGuestUsername(application) to ProfilePreferences.getGuestImageUri(application)
                 }
             }
-            _uiState.value = ProfileUiState(
-                imageUri = savedImage,
-                username = savedName,
-                step = 1,
-                isUsernameConfirmed = false,
-                isEditingImage = false,
-                showBottomSheet = false,
-                target = target,
-                isEditMode = isEditMode,
-            )
+            _uiState.update { current ->
+                ProfileUiState(
+                    imageUri = savedImage,
+                    username = savedName,
+                    step = 1,
+                    isUsernameConfirmed = false,
+                    isEditingImage = false,
+                    showBottomSheet = false,
+                    target = target,
+                    isEditMode = isEditMode,
+                    otherProfiles = current.otherProfiles,
+                )
+            }
         }
     }
 

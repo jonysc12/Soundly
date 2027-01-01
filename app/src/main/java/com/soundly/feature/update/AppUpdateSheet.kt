@@ -314,16 +314,28 @@ private fun UpdateDetails(
         val ready = step as? InstallStep.Ready ?: return@LaunchedEffect
         if (!resumed || !sheetState.isVisible) return@LaunchedEffect
         try {
+            val updatesDir = File(context.cacheDir, "app_updates").canonicalFile
+            val apkFile = ready.apk.canonicalFile
+            val updatesPrefix = if (updatesDir.path.endsWith(File.separator)) updatesDir.path else updatesDir.path + File.separator
+            if (!apkFile.isFile || !apkFile.path.startsWith(updatesPrefix)) {
+                step = InstallStep.Idle
+                return@LaunchedEffect
+            }
+            viewModel.verifyCachedApk(apkFile, release)
             if (context.packageManager.canRequestPackageInstalls()) {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", ready.apk)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
                 step = InstallStep.Confirming
                 installer.launch(installIntent(uri))
             } else {
-                step = InstallStep.NeedsPermission(ready.apk)
+                step = InstallStep.NeedsPermission(apkFile)
                 permissionSettings.launch(
                     Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
                 )
             }
+        } catch (_: InvalidUpdateApk) {
+            step = InstallStep.Error(R.string.app_update_install_error)
+        } catch (_: IOException) {
+            step = InstallStep.Error(R.string.app_update_install_error)
         } catch (_: ActivityNotFoundException) {
             step = InstallStep.Error(R.string.app_update_install_error)
         } catch (_: SecurityException) {

@@ -200,6 +200,7 @@ fun AppNavHost(navController: NavHostController, repository: MusicRepository) {
                                 popUpTo(InicioRoute.Onboarding.route) { inclusive = true }
                             }
                         },
+                        upNext = { LanguageSelectionScreen(onLanguageSelected = {}) },
                     )
                 }
 

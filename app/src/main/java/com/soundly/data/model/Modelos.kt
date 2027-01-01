@@ -13,7 +13,9 @@ private val ARTIST_SEPARATORS_REGEX = Regex(
     "(?:\\s+(?:feat|ft|featuring|with)\\.?\\s+)",  // feat. ft. featuring with
     RegexOption.IGNORE_CASE
 )
-private val UNKNOWN_ARTIST_LIST = listOf("Unknown Artist")
+/** Nombre que recibe una canción sin artista en sus etiquetas. */
+internal const val UNKNOWN_ARTIST_NAME = "Unknown Artist"
+private val UNKNOWN_ARTIST_LIST = listOf(UNKNOWN_ARTIST_NAME)
 
 /**
  * 🎵 Representa una canción individual
@@ -78,8 +80,15 @@ fun splitArtistNames(artist: String): List<String> {
  * Genera un ID estable para un artista basado en su nombre.
  */
 fun generateArtistId(name: String): Long {
-    return name.lowercase(java.util.Locale.ROOT).trim().hashCode().toLong()
+    val id = name.lowercase(java.util.Locale.ROOT).trim().hashCode().toLong()
+    if (name.isNotBlank()) artistNamesById.putIfAbsent(id, name.trim())
+    return id
 }
+
+private val artistNamesById = java.util.concurrent.ConcurrentHashMap<Long, String>()
+
+/** El nombre del que salió un ID de [generateArtistId]: un artista online no está en la biblioteca para buscarlo. */
+fun artistNameOf(id: Long): String? = artistNamesById[id]
 
 /**
  * 💿 Representa un álbum musical

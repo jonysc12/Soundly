@@ -177,6 +177,49 @@ internal class PlaybackStatePersistence(
         }
     }
 
+    /**
+     * Persiste de forma acotada y síncrona para rutas de teardown (`onTaskRemoved`).
+     */
+    fun flushBlocking(livePosMs: Long? = null) {
+        val prev = latestSnapshot ?: return
+        if (clearedState) return
+        val updated = prev.copy(posMs = (livePosMs ?: prev.posMs).coerceAtLeast(0L))
+        latestSnapshot = updated
+        pendingPersistJob?.cancel()
+        runCatching {
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    writeMutex.withLock {
+                        if (clearedState) return@withLock
+                        val serialized = serializeRestorePayload(
+                            entries = updated.entries,
+                            tiers = updated.tiers,
+                            currentId = updated.currentId,
+                            currentIndex = updated.currentIndex,
+                            posMs = updated.posMs,
+                            durMs = updated.durMs,
+                            shuffle = updated.shuffle,
+                            repeat = updated.repeat,
+                            autoplay = updated.autoplay,
+                            sourceTitle = updated.sourceTitle,
+                        )
+                        context.playbackDataStore.edit { prefs ->
+                            prefs[KEY_CLEARED] = false
+                            prefs[KEY_QUEUE_IDS] = updated.queueIdsCsv
+                            prefs[KEY_CURRENT_ID] = updated.currentId
+                            prefs[KEY_POSITION] = updated.posMs
+                            prefs[KEY_DURATION] = updated.durMs
+                            prefs[KEY_SHUFFLE] = updated.shuffle
+                            prefs[KEY_REPEAT] = updated.repeat.toLong()
+                            prefs[KEY_AUTOPLAY] = updated.autoplay
+                            prefs[KEY_SNAPSHOT_JSON] = serialized
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun clearAll() {
         clearedState = true
         latestSnapshot = null
@@ -397,10 +440,12 @@ internal class PlaybackStatePersistence(
 
             val isHttp = path.startsWith("http:", ignoreCase = true) || path.startsWith("https:", ignoreCase = true)
             val isContent = path.startsWith("content:", ignoreCase = true)
+            val isFileUri = path.startsWith("file:", ignoreCase = true)
+            val checkPath = if (isFileUri) android.net.Uri.parse(path).path ?: path else path
             val isWatch = path.contains("youtube.com/watch") || path.contains("youtu.be/")
-            val isRawVid = path.length in 8..15 && !isHttp && !isContent && !path.contains("/")
-            val isLocalFile = !isHttp && !isContent && !isWatch && !isRawVid && path.startsWith("/")
-            if (isLocalFile && !File(path).exists()) continue
+            val isRawVid = path.length in 8..15 && !isHttp && !isContent && !isFileUri && !path.contains("/")
+            val isLocalFile = !isHttp && !isContent && !isWatch && !isRawVid && checkPath.startsWith("/")
+            if (isLocalFile && !File(checkPath).exists()) continue
 
             if (songId == savedIdFromJson && activeSongOriginalIndex == -1) {
                 activeSongOriginalIndex = parsedSongs.size

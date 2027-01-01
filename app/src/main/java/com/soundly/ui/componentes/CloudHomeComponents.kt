@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,10 +35,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -53,7 +60,9 @@ import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.palette.graphics.Palette
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import coil.imageLoader
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Size as CoilSize
 import coil.transform.Transformation
@@ -66,9 +75,12 @@ import com.soundly.ui.navigation.rememberStableCoverRequest
 import com.soundly.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal val CloudPaletteColorCache = LruCache<String, Color>(128)
+private val inFlightPaletteKeys = ConcurrentHashMap.newKeySet<String>()
 internal val CARD_SHAPE_32 = RoundedCornerShape(32.dp)
 internal val COVER_SHAPE_24 = RoundedCornerShape(24.dp)
 internal val TILTED_COVER_SHAPE_22 = RoundedCornerShape(22.dp)
@@ -280,6 +292,54 @@ internal suspend fun extractVibrantColorCached(url: String?, bitmap: Bitmap): Co
     }
 }
 
+/**
+ * Extrae el color vibrante sin copiar bitmaps `HARDWARE` de alta resolución desde GPU a CPU.
+ * Tras un `onSuccess` de Coil, lee una miniatura software de 32×32 desde caché en disco (sin red)
+ * y la memoriza en [CloudPaletteColorCache].
+ */
+internal suspend fun extractVibrantColorFromModelCached(
+    context: android.content.Context,
+    model: Any?,
+    urlKey: String?,
+): Color? {
+    if (!urlKey.isNullOrEmpty()) {
+        CloudPaletteColorCache.get(urlKey)?.let { return it }
+    }
+    if (model == null) return null
+    val key = urlKey ?: model.toString()
+    if (!inFlightPaletteKeys.add(key)) return null
+    return try {
+        val isRemote = when (model) {
+            is String -> model.startsWith("http://") || model.startsWith("https://")
+            is android.net.Uri -> model.scheme == "http" || model.scheme == "https"
+            else -> false
+        }
+        val request = ImageRequest.Builder(context)
+            .data(model)
+            .size(32)
+            .allowHardware(false)
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .apply {
+                if (isRemote) {
+                    diskCachePolicy(CachePolicy.READ_ONLY)
+                    networkCachePolicy(CachePolicy.DISABLED)
+                }
+            }
+            .build()
+        val result = withContext(Dispatchers.IO) {
+            context.imageLoader.execute(request)
+        }
+        val bmp = (result.drawable as? BitmapDrawable)?.bitmap ?: return null
+        extractVibrantColorCached(urlKey, bmp)
+    } catch (c: kotlinx.coroutines.CancellationException) {
+        throw c
+    } catch (_: Exception) {
+        null
+    } finally {
+        inFlightPaletteKeys.remove(key)
+    }
+}
+
 internal fun previewAccentColorForTitle(title: String): Color {
     val hash = title.hashCode()
     val index = if (hash == Int.MIN_VALUE) 0 else abs(hash)
@@ -306,6 +366,17 @@ internal data class SoundlyShowcasePalette(
     val vinylGrooveColor: Color
 )
 
+/**
+ * Las dos puntas de una paleta que cambia con el foco. Los colores que dependen del foco varían en línea recta
+ * entre [rest] (foco 0) y [focused] (foco 1), así que las capas de dibujo interpolan entre ambas y mover el foco
+ * no recompone la tarjeta. Los colores de texto, insignia y botón son iguales en las dos.
+ */
+@Immutable
+internal data class SoundlyShowcaseFocusPalette(
+    val rest: SoundlyShowcasePalette,
+    val focused: SoundlyShowcasePalette,
+)
+
 @Composable
 internal fun rememberSoundlyShowcasePalette(
     accentColor: Color?,
@@ -314,73 +385,154 @@ internal fun rememberSoundlyShowcasePalette(
 ): SoundlyShowcasePalette {
     val scheme = MaterialTheme.colorScheme
     val isDark = LocalIsDarkTheme.current || scheme.surface.luminance() < 0.5f
+    val animatedAccent = rememberShowcaseAccent(accentColor, scheme.primary, animateAccent)
+    return remember(scheme, isDark, animatedAccent, focusFraction) {
+        buildSoundlyShowcasePalette(scheme, isDark, animatedAccent, focusFraction)
+    }
+}
+
+/** Como [rememberSoundlyShowcasePalette], para tarjetas cuyo foco se anima o sigue al dedo. */
+@Composable
+internal fun rememberSoundlyShowcaseFocusPalette(accentColor: Color?): SoundlyShowcaseFocusPalette {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = LocalIsDarkTheme.current || scheme.surface.luminance() < 0.5f
+    val animatedAccent = rememberShowcaseAccent(accentColor, scheme.primary, animateAccent = true)
+    return remember(scheme, isDark, animatedAccent) {
+        SoundlyShowcaseFocusPalette(
+            rest = buildSoundlyShowcasePalette(scheme, isDark, animatedAccent, 0f),
+            focused = buildSoundlyShowcasePalette(scheme, isDark, animatedAccent, 1f),
+        )
+    }
+}
+
+@Composable
+private fun rememberShowcaseAccent(accentColor: Color?, fallback: Color, animateAccent: Boolean): Color {
     val targetAccent = accentColor?.takeIf {
         it != Color.Transparent && it != Color.Black
-    } ?: scheme.primary
+    } ?: fallback
+    if (!animateAccent) return targetAccent
+    return animateColorAsState(
+        targetValue = targetAccent,
+        animationSpec = tween(durationMillis = 320),
+        label = "showcaseAccent"
+    ).value
+}
 
-    val animatedAccent = if (animateAccent) {
-        animateColorAsState(
-            targetValue = targetAccent,
-            animationSpec = tween(durationMillis = 320),
-            label = "showcaseAccent"
-        ).value
+internal fun buildSoundlyShowcasePalette(
+    scheme: ColorScheme,
+    isDark: Boolean,
+    accent: Color,
+    focusFraction: Float,
+): SoundlyShowcasePalette {
+    val cardBackground = if (isDark) {
+        lerp(scheme.surface, accent, lerpFloat(0.04f, 0.09f, focusFraction))
     } else {
-        targetAccent
+        lerp(scheme.surfaceContainerLowest, accent, lerpFloat(0.025f, 0.055f, focusFraction))
+    }
+    val borderStart = if (isDark) {
+        lerp(
+            Color.White.copy(alpha = 0.09f),
+            lerp(Color.White.copy(alpha = 0.16f), accent.copy(alpha = 0.24f), 0.35f),
+            focusFraction
+        )
+    } else {
+        lerp(
+            scheme.onSurface.copy(alpha = 0.06f),
+            lerp(scheme.onSurface.copy(alpha = 0.12f), accent.copy(alpha = 0.20f), 0.30f),
+            focusFraction
+        )
+    }
+    val badgeBackground = if (isDark) {
+        lerp(Color.White.copy(alpha = 0.10f), accent.copy(alpha = 0.24f), 0.65f)
+    } else {
+        lerp(scheme.onSurface.copy(alpha = 0.06f), accent.copy(alpha = 0.14f), 0.70f)
+    }
+    val badgeContent = if (isDark) {
+        Color.White.copy(alpha = 0.92f)
+    } else {
+        scheme.onSurface.copy(alpha = 0.88f)
     }
 
-    return remember(scheme, isDark, animatedAccent, focusFraction) {
-        val cardBackground = if (isDark) {
-            lerp(scheme.surface, animatedAccent, lerpFloat(0.04f, 0.09f, focusFraction))
+    return SoundlyShowcasePalette(
+        isDark = isDark,
+        cardBackground = cardBackground,
+        cardBorderStart = borderStart,
+        cardBorderMid = borderStart.copy(alpha = borderStart.alpha * 0.32f),
+        titleColor = scheme.onSurface,
+        subtitleColor = scheme.onSurfaceVariant,
+        badgeBackground = badgeBackground,
+        badgeContent = badgeContent,
+        accentGlow = accent.copy(
+            alpha = if (isDark) lerpFloat(0.18f, 0.34f, focusFraction) else lerpFloat(0.10f, 0.22f, focusFraction)
+        ),
+        coverPlaceholderBg = if (isDark) {
+            lerp(Color(0xFF262629), accent, 0.20f)
         } else {
-            lerp(scheme.surfaceContainerLowest, animatedAccent, lerpFloat(0.025f, 0.055f, focusFraction))
-        }
-        val borderStart = if (isDark) {
-            lerp(
-                Color.White.copy(alpha = 0.09f),
-                lerp(Color.White.copy(alpha = 0.16f), animatedAccent.copy(alpha = 0.24f), 0.35f),
-                focusFraction
-            )
-        } else {
-            lerp(
-                scheme.onSurface.copy(alpha = 0.06f),
-                lerp(scheme.onSurface.copy(alpha = 0.12f), animatedAccent.copy(alpha = 0.20f), 0.30f),
-                focusFraction
-            )
-        }
-        val badgeBackground = if (isDark) {
-            lerp(Color.White.copy(alpha = 0.10f), animatedAccent.copy(alpha = 0.24f), 0.65f)
-        } else {
-            lerp(scheme.onSurface.copy(alpha = 0.06f), animatedAccent.copy(alpha = 0.14f), 0.70f)
-        }
-        val badgeContent = if (isDark) {
-            Color.White.copy(alpha = 0.92f)
-        } else {
-            scheme.onSurface.copy(alpha = 0.88f)
-        }
+            lerp(Color(0xFFECECEF), accent, 0.16f)
+        },
+        coverRimStart = Color.White.copy(alpha = if (isDark) 0.22f else 0.55f),
+        playButtonBackground = if (isDark) Color.White else scheme.onSurface,
+        playButtonContent = if (isDark) Color(0xFF0A0A0A) else scheme.surfaceContainerLowest,
+        playHaloColor = accent.copy(alpha = if (isDark) 0.20f else 0.13f),
+        vinylDiscColor = if (isDark) Color(0xFF0B0B0D) else Color(0xFF17171A),
+        vinylGrooveColor = Color.White.copy(alpha = 0.14f)
+    )
+}
 
-        SoundlyShowcasePalette(
-            isDark = isDark,
-            cardBackground = cardBackground,
-            cardBorderStart = borderStart,
-            cardBorderMid = borderStart.copy(alpha = borderStart.alpha * 0.32f),
-            titleColor = scheme.onSurface,
-            subtitleColor = scheme.onSurfaceVariant,
-            badgeBackground = badgeBackground,
-            badgeContent = badgeContent,
-            accentGlow = animatedAccent.copy(
-                alpha = if (isDark) lerpFloat(0.18f, 0.34f, focusFraction) else lerpFloat(0.10f, 0.22f, focusFraction)
-            ),
-            coverPlaceholderBg = if (isDark) {
-                lerp(Color(0xFF262629), animatedAccent, 0.20f)
-            } else {
-                lerp(Color(0xFFECECEF), animatedAccent, 0.16f)
-            },
-            coverRimStart = Color.White.copy(alpha = if (isDark) 0.22f else 0.55f),
-            playButtonBackground = if (isDark) Color.White else scheme.onSurface,
-            playButtonContent = if (isDark) Color(0xFF0A0A0A) else scheme.surfaceContainerLowest,
-            playHaloColor = animatedAccent.copy(alpha = if (isDark) 0.20f else 0.13f),
-            vinylDiscColor = if (isDark) Color(0xFF0B0B0D) else Color(0xFF17171A),
-            vinylGrooveColor = Color.White.copy(alpha = 0.14f)
+/** Escalones del borde entre foco 0 y 1: su degradado se rehace como mucho estas veces por animación. */
+private const val SHOWCASE_BORDER_STEPS = 16
+
+/**
+ * Fondo y borde de una tarjeta que cambia con el foco, resueltos al dibujar: leer [focus] aquí solo redibuja.
+ * Va después del `clip`; el borde se pinta encima del contenido, igual que `Modifier.border`.
+ * [mirrored] lleva el brillo del borde a la esquina superior derecha.
+ */
+internal fun Modifier.showcaseFocusSurface(
+    palette: SoundlyShowcaseFocusPalette,
+    cornerRadius: Dp,
+    midStop: Float,
+    fadeStop: Float,
+    mirrored: Boolean = false,
+    focus: () -> Float,
+): Modifier = drawWithCache {
+    val strokePx = 1.dp.toPx()
+    val inset = strokePx / 2f
+    val stroke = Stroke(width = strokePx)
+    val borderSize = Size(
+        (size.width - strokePx).coerceAtLeast(0f),
+        (size.height - strokePx).coerceAtLeast(0f),
+    )
+    val borderCorner = CornerRadius((cornerRadius.toPx() - inset).coerceAtLeast(0f))
+    val brushStart = if (mirrored) Offset(size.width, 0f) else Offset.Zero
+    val brushEnd = if (mirrored) Offset(0f, size.height) else Offset(size.width, size.height)
+    var brushStep = -1
+    var borderBrush: Brush? = null
+
+    onDrawWithContent {
+        val f = focus().coerceIn(0f, 1f)
+        drawRect(lerp(palette.rest.cardBackground, palette.focused.cardBackground, f))
+        drawContent()
+        val step = (f * SHOWCASE_BORDER_STEPS).roundToInt()
+        val brush = borderBrush?.takeIf { step == brushStep } ?: run {
+            val t = step / SHOWCASE_BORDER_STEPS.toFloat()
+            createHalfFadeBorderBrush(
+                startColor = lerp(palette.rest.cardBorderStart, palette.focused.cardBorderStart, t),
+                midColor = lerp(palette.rest.cardBorderMid, palette.focused.cardBorderMid, t),
+                midStop = midStop,
+                fadeStop = fadeStop,
+                startOffset = brushStart,
+                endOffset = brushEnd,
+            ).also {
+                borderBrush = it
+                brushStep = step
+            }
+        }
+        drawRoundRect(
+            brush = brush,
+            topLeft = Offset(inset, inset),
+            size = borderSize,
+            cornerRadius = borderCorner,
+            style = stroke,
         )
     }
 }
@@ -426,13 +578,13 @@ internal fun ShowcasePlayCircleButton(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp,
     enabled: Boolean = true,
-    haloProgress: Float = 1f
+    haloProgress: () -> Float = { 1f }
 ) {
+    val haloColor = palette.playHaloColor
     Box(
         modifier = modifier
             .size(size + 8.dp)
-            .clip(CircleShape)
-            .background(palette.playHaloColor.copy(alpha = palette.playHaloColor.alpha * haloProgress)),
+            .drawBehind { drawCircle(haloColor, alpha = haloProgress().coerceIn(0f, 1f)) },
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -585,7 +737,7 @@ internal fun CoverArtworkImage(
     contentDescription: String?,
     previewTitle: String,
     accentColor: Color,
-    shape: RoundedCornerShape,
+    shape: Shape,
     isImageLoading: Boolean,
     hasCache: Boolean,
     modifier: Modifier = Modifier,

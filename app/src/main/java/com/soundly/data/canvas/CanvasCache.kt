@@ -62,4 +62,21 @@ object CanvasCache {
             .setCache(cache(context))
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /** Libera los clips cacheados de forma segura aunque [SimpleCache] esté abierto. */
+    fun clear(context: Context) {
+        val active = cache
+        if (active != null) {
+            runCatching {
+                active.keys.toList().forEach { key ->
+                    runCatching { active.removeResource(key) }
+                }
+            }
+        } else {
+            val dir = File(context.applicationContext.cacheDir, CACHE_DIR)
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+            }
+        }
+    }
 }

@@ -16,11 +16,11 @@ class MusicWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
-        WidgetPresence.setHasWidgets(false)
+        WidgetPresence.refreshFromSystem(context)
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetPresence.setHasWidgets(appWidgetIds.isNotEmpty())
+        if (appWidgetIds.isNotEmpty()) WidgetPresence.setHasWidgets(true)
         super.onUpdate(context, appWidgetManager, appWidgetIds)
     }
 
@@ -31,29 +31,60 @@ class MusicWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 /**
- * Caché liviana de presencia de widgets activos en el launcher.
- * Evita generar Bitmaps de gradiente, precargar 10 miniaturas de cola y hacer IPC de Glance
- * cada 800ms cuando el usuario no tiene ningún widget colocado en su pantalla de inicio.
+ * Lightweight presence cache for all active Soundly home-screen widgets.
+ * Splits player widgets (need artwork gradients & 2s progress ticks) from catalog widgets
+ * (need repository snapshots only on track/favorite/playlist changes or manual refresh).
  */
 object WidgetPresence {
     @Volatile
-    private var cachedHasWidgets: Boolean? = null
+    private var cachedHasPlayerWidgets: Boolean? = null
 
-    fun hasWidgetsCached(): Boolean = cachedHasWidgets == true
+    @Volatile
+    private var cachedHasCatalogWidgets: Boolean? = null
 
-    fun isInitialized(): Boolean = cachedHasWidgets != null
+    private val playerReceivers: List<Class<*>>
+        get() = listOf(
+            MusicWidgetReceiver::class.java,
+            MediaDeckWidgetReceiver::class.java,
+            VinylWidgetReceiver::class.java,
+            LyricsWidgetReceiver::class.java,
+            QuickBarWidgetReceiver::class.java,
+        )
+
+    private val catalogReceivers: List<Class<*>>
+        get() = listOf(
+            PlaylistsCatalogWidgetReceiver::class.java,
+            RecentsCatalogWidgetReceiver::class.java,
+            AlbumsCatalogWidgetReceiver::class.java,
+            FavoritesCatalogWidgetReceiver::class.java,
+            TopSongsCatalogWidgetReceiver::class.java,
+        )
+
+    fun hasWidgetsCached(): Boolean = cachedHasPlayerWidgets == true
+
+    fun hasCatalogWidgetsCached(): Boolean = cachedHasCatalogWidgets == true
+
+    fun isInitialized(): Boolean = cachedHasPlayerWidgets != null
 
     fun setHasWidgets(present: Boolean) {
-        cachedHasWidgets = present
+        cachedHasPlayerWidgets = present
+    }
+
+    fun setHasCatalogWidgets(present: Boolean) {
+        cachedHasCatalogWidgets = present
     }
 
     fun refreshFromSystem(context: Context): Boolean {
-        val present = runCatching {
-            val ids = AppWidgetManager.getInstance(context.applicationContext)
-                .getAppWidgetIds(ComponentName(context.applicationContext, MusicWidgetReceiver::class.java))
-            ids.isNotEmpty()
-        }.getOrDefault(false)
-        cachedHasWidgets = present
-        return present
+        val appCtx = context.applicationContext
+        val mgr = runCatching { AppWidgetManager.getInstance(appCtx) }.getOrNull()
+        val hasPlayer = mgr != null && playerReceivers.any { cls ->
+            runCatching { mgr.getAppWidgetIds(ComponentName(appCtx, cls)).isNotEmpty() }.getOrDefault(false)
+        }
+        val hasCatalog = mgr != null && catalogReceivers.any { cls ->
+            runCatching { mgr.getAppWidgetIds(ComponentName(appCtx, cls)).isNotEmpty() }.getOrDefault(false)
+        }
+        cachedHasPlayerWidgets = hasPlayer
+        cachedHasCatalogWidgets = hasCatalog
+        return hasPlayer
     }
 }

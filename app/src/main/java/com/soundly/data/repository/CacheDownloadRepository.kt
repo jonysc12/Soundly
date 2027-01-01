@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.soundly.cloud.CloudRepository
 import com.soundly.cloud.Song as CloudSong
+import com.soundly.cloud.detectImageExtension
+import com.soundly.cloud.sanitizeOfflineId
 import com.soundly.data.network.runSuspendCatching
 import com.soundly.data.receiver.CacheDownloadActionReceiver
 import com.soundly.data.spotify.LocalCloudPlaylistStore
@@ -121,8 +123,26 @@ class CacheDownloadRepository @Inject constructor(
     private val _activeDownloads = MutableStateFlow<Map<String, CacheDownloadProgress>>(emptyMap())
     val activeDownloads: StateFlow<Map<String, CacheDownloadProgress>> = _activeDownloads.asStateFlow()
 
+    /** Progreso en tiempo real (0..100) de descargas individuales por `videoId`. */
+    private val _singleSongDownloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val singleSongDownloadProgress: StateFlow<Map<String, Int>> = _singleSongDownloadProgress.asStateFlow()
+
+    /** Conjunto de `videoId` guardados en la playlist autogenerada «Descargas». */
+    private val _singleDownloadedVideoIds = MutableStateFlow<Set<String>>(emptySet())
+    val singleDownloadedVideoIds: StateFlow<Set<String>> = _singleDownloadedVideoIds.asStateFlow()
+
+    /** Conjunto global de `videoId` con archivo offline válido (individual, álbum o playlist). */
+    private val _allDownloadedVideoIds = MutableStateFlow<Set<String>>(emptySet())
+    val allDownloadedVideoIds: StateFlow<Set<String>> = _allDownloadedVideoIds.asStateFlow()
+
     /** Trabajo de cada descarga activa, para poder pausarla o cancelarla. */
     private val jobs = ConcurrentHashMap<String, Job>()
+
+    /** Trabajos activos de descargas individuales indexados por `videoId`. */
+    private val singleSongJobs = ConcurrentHashMap<String, Job>()
+
+    /** Serializa mutaciones sobre `songs.json` y metadatos de «Descargas». */
+    private val singleSongsMutex = Mutex()
 
     /**
      * Claves cuya descarga el usuario pausó o canceló: se deja de refrescar su progreso
@@ -139,8 +159,115 @@ class CacheDownloadRepository @Inject constructor(
     /** Garantiza que ninguna mutación o lectura inicial pierda el estado cargado de disco. */
     private val loadedDeferred = CompletableDeferred<Unit>()
 
-    /** Directorio base de la caché de descargas. */
-    private fun baseDir(): File = File(context.cacheDir, "soundly_cache")
+    /** Directorio base persistente de las descargas offline (evita purga de `cacheDir`). */
+    private fun baseDir(): File = File(context.filesDir, OFFLINE_DIR_NAME)
+
+    private fun legacyCacheBaseDir(): File = File(context.cacheDir, LEGACY_CACHE_DIR_NAME)
+
+    private fun safeChildFile(parent: File, childName: String): File? {
+        if (childName.isBlank() || childName == "." || childName == "..") return null
+        if (childName.contains('/') || childName.contains('\\') || childName.indexOf('\u0000') >= 0) return null
+        return runCatching {
+            val parentCanonical = parent.canonicalFile
+            val candidate = File(parentCanonical, childName).canonicalFile
+            val prefix = if (parentCanonical.path.endsWith(File.separator)) {
+                parentCanonical.path
+            } else {
+                parentCanonical.path + File.separator
+            }
+            if (candidate.path.startsWith(prefix)) candidate else null
+        }.getOrNull()
+    }
+
+    private fun resolveContentDir(rawId: String): File? = safeChildFile(baseDir(), rawId)
+
+    private fun findLocalCoverFile(dir: File, videoId: String): File? {
+        val safeId = sanitizeOfflineId(videoId)
+        for (ext in COVER_EXTENSIONS) {
+            val candidate = safeChildFile(dir, "cover_$safeId.$ext")
+            if (candidate != null && candidate.isFile && candidate.length() > 0L) return candidate
+        }
+        return null
+    }
+
+    private fun deleteLocalCoverFiles(dir: File, videoId: String) {
+        val safeId = sanitizeOfflineId(videoId)
+        for (ext in COVER_EXTENSIONS) {
+            safeChildFile(dir, "cover_$safeId.$ext")?.takeIf { it.exists() }?.delete()
+            safeChildFile(dir, "cover_$safeId.$ext.tmp")?.takeIf { it.exists() }?.delete()
+        }
+    }
+
+    private fun extractEmbeddedCoverIfMissing(dir: File, audioFile: File?, videoId: String): File? {
+        findLocalCoverFile(dir, videoId)?.let { return it }
+        if (audioFile == null || !audioFile.isFile) return null
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(audioFile.absolutePath)
+            val bytes = retriever.embeddedPicture ?: return null
+            if (bytes.isEmpty()) return null
+            val safeId = sanitizeOfflineId(videoId)
+            val ext = detectImageExtension(bytes)
+            val target = safeChildFile(dir, "cover_$safeId.$ext") ?: return null
+            val tmp = safeChildFile(dir, "cover_$safeId.$ext.tmp") ?: return null
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            target.takeIf { it.isFile && it.length() > 0L }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun readLocalAudioDurationSeconds(audioFile: File?): Long {
+        if (audioFile == null || !audioFile.isFile) return 0L
+        val retriever = android.media.MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(audioFile.absolutePath)
+            val ms = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            if (ms > 0L) (ms + 500L) / 1000L else 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun resolveOfflineArtworkUri(
+        dir: File,
+        videoId: String,
+        audioFile: File?,
+        remoteFallback: String,
+    ): String {
+        val localCover = extractEmbeddedCoverIfMissing(dir, audioFile, videoId)
+        return if (localCover != null) android.net.Uri.fromFile(localCover).toString() else remoteFallback
+    }
+
+    private fun migrateLegacyCacheIfNeeded() {
+        val legacy = legacyCacheBaseDir()
+        if (!legacy.isDirectory) return
+        val dest = baseDir()
+        if (!dest.exists()) dest.mkdirs()
+        legacy.listFiles()?.forEach { oldChild ->
+            val target = safeChildFile(dest, oldChild.name) ?: return@forEach
+            if (target.exists()) return@forEach
+            if (!oldChild.renameTo(target)) {
+                runCatching {
+                    oldChild.copyRecursively(target, overwrite = false)
+                    oldChild.deleteRecursively()
+                }
+            }
+        }
+        if (legacy.listFiles().isNullOrEmpty()) {
+            runCatching { legacy.delete() }
+        }
+    }
 
     init {
         scope.launch {
@@ -172,7 +299,7 @@ class CacheDownloadRepository @Inject constructor(
 
     /** Descarga una playlist de YouTube Music a la caché. */
     fun downloadCloudPlaylist(playlistId: String, title: String, owner: String, artworkUrl: String) {
-        if (playlistId.isBlank()) return
+        if (playlistId.isBlank() || playlistId == SINGLE_DOWNLOADS_PLAYLIST_ID) return
         startDownload(
             key = "playlist:$playlistId",
             type = CachedContentType.PLAYLIST,
@@ -183,6 +310,293 @@ class CacheDownloadRepository @Inject constructor(
         ) {
             fetchPlaylistSongs(playlistId, title, owner)
         }
+    }
+
+    /**
+     * Descarga una canción individual de YouTube Music a la caché persistente
+     * (`filesDir/soundly_offline/soundly_downloads/`) y la añade a la playlist autogenerada «Descargas».
+     */
+    fun downloadSingleSong(song: CloudSong) {
+        val videoId = song.id.trim()
+        if (videoId.isBlank()) return
+        cloudRepository.registerVideoId(videoId)
+        val existingJob = singleSongJobs[videoId]
+        if (existingJob?.isActive == true) return
+        if (videoId in _singleDownloadedVideoIds.value) return
+
+        val songTitle = song.title.ifBlank { videoId }
+        val job = scope.launch {
+            val notifId = ("single:$videoId").hashCode()
+            var lastNotifMs = 0L
+            var lastPercent = -1
+            _singleSongDownloadProgress.update { it + (videoId to 0) }
+            try {
+                loadedDeferred.await()
+                val alreadyExists = _downloadedContent.value
+                    .firstOrNull { it.key == SINGLE_DOWNLOADS_KEY }
+                    ?.filesByVideoId?.get(videoId)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { fname ->
+                        resolveContentDir(SINGLE_DOWNLOADS_PLAYLIST_ID)
+                            ?.let { dir -> safeChildFile(dir, fname)?.isFile == true }
+                    } == true
+                if (alreadyExists) {
+                    refreshDownloadedVideoIdSets(_downloadedContent.value)
+                    return@launch
+                }
+
+                val targetDir = resolveContentDir(SINGLE_DOWNLOADS_PLAYLIST_ID)
+                    ?: throw SecurityException("Unsafe offline folder identifier")
+                withContext(Dispatchers.IO) {
+                    if (!targetDir.exists()) targetDir.mkdirs()
+                }
+
+                val downloadsTitle = context.getString(com.soundly.R.string.downloads_playlist_title)
+                fun showWait(waiting: Boolean) {
+                    if (!waiting) return
+                    val label = if (cloudRepository.playbackSettings.value.wifiOnlyDownloads) {
+                        com.soundly.cloud.R.string.cloud_download_waiting_wifi
+                    } else com.soundly.cloud.R.string.cloud_download_waiting_connection
+                    notifyProgress(
+                        key = "single:$videoId",
+                        notificationId = notifId,
+                        title = songTitle,
+                        percent = 0,
+                        completed = 0,
+                        total = 1,
+                        waitingText = context.getString(label),
+                    )
+                }
+
+                notifyProgress("single:$videoId", notifId, songTitle, 0, 0, 1)
+                var lastError: String? = null
+                val fileName = cloudRepository.downloadSongToCache(
+                    context = context,
+                    song = song,
+                    targetDir = targetDir,
+                    onProgress = { rawPercent ->
+                        val percent = rawPercent.coerceIn(0, 100)
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            _singleSongDownloadProgress.update { it + (videoId to percent) }
+                            val now = System.currentTimeMillis()
+                            if (percent >= 100 || now - lastNotifMs >= PROGRESS_NOTIF_THROTTLE_MS) {
+                                lastNotifMs = now
+                                notifyProgress("single:$videoId", notifId, songTitle, percent, 0, 1)
+                            }
+                        }
+                    },
+                    notify = false,
+                    onWaitingForNetwork = { showWait(it) },
+                    onError = { msg -> if (msg.isNotBlank()) lastError = msg },
+                )
+
+                if (fileName.isNullOrBlank()) {
+                    throw IllegalStateException(lastError?.takeIf { it.isNotBlank() } ?: "Download failed")
+                }
+
+                singleSongsMutex.withLock {
+                    val savedAudioFile = safeChildFile(targetDir, fileName)
+                    val localArtworkUri = withContext(Dispatchers.IO) {
+                        resolveOfflineArtworkUri(targetDir, videoId, savedAudioFile, song.thumbnailUrl)
+                    }
+                    val resolvedDurationSeconds = if (song.durationSeconds > 0L) {
+                        song.durationSeconds
+                    } else {
+                        withContext(Dispatchers.IO) { readLocalAudioDurationSeconds(savedAudioFile) }
+                    }
+                    val existingSongs = readSongsJson(targetDir).filterNot { it.id == videoId }
+                    val cleanSong = song.copy(
+                        id = videoId,
+                        title = songTitle,
+                        videoUrl = song.videoUrl.ifBlank { "https://www.youtube.com/watch?v=$videoId" },
+                        thumbnailUrl = song.thumbnailUrl.ifBlank { localArtworkUri },
+                        durationSeconds = resolvedDurationSeconds,
+                        streamUrl = null,
+                    )
+                    val updatedSongs = listOf(cleanSong) + existingSongs
+                    writeSongsJson(targetDir, updatedSongs)
+
+                    val previous = _downloadedContent.value.firstOrNull { it.key == SINGLE_DOWNLOADS_KEY }
+                    val updatedFiles = (previous?.filesByVideoId ?: emptyMap()) + (videoId to fileName)
+                    val validFiles = updatedFiles.filterValues { it.isNotBlank() }
+                    val ids = updatedSongs.map { it.id }.filter { it in validFiles.keys }
+                    val artwork = localArtworkUri.ifBlank {
+                        cleanSong.thumbnailUrl.ifBlank { previous?.artworkUrl.orEmpty() }
+                    }
+                    val now = System.currentTimeMillis()
+                    val entry = DownloadedContent(
+                        key = SINGLE_DOWNLOADS_KEY,
+                        type = CachedContentType.PLAYLIST,
+                        id = SINGLE_DOWNLOADS_PLAYLIST_ID,
+                        title = downloadsTitle,
+                        subtitle = context.getString(com.soundly.R.string.app_name),
+                        artworkUrl = artwork,
+                        songCount = ids.size,
+                        downloadedAt = now,
+                        downloadedVideoIds = ids,
+                        filesByVideoId = validFiles,
+                        checkedAt = now,
+                    )
+                    mutateAndPersist { current ->
+                        val mutable = current.toMutableList()
+                        val idx = mutable.indexOfFirst { it.key == SINGLE_DOWNLOADS_KEY }
+                        if (idx >= 0) mutable[idx] = entry else mutable.add(entry)
+                        mutable
+                    }
+                }
+                notifyCompleted(notifId, songTitle)
+            } catch (cancel: CancellationException) {
+                runCatching { notificationManager().cancel(notifId) }
+                throw cancel
+            } catch (e: Exception) {
+                android.util.Log.e("CacheDownloads", "Error descargando canción $videoId: ${e.message}", e)
+                notifyError(notifId, songTitle, e.message)
+            } finally {
+                _singleSongDownloadProgress.update { it - videoId }
+                singleSongJobs.remove(videoId)
+            }
+        }
+        singleSongJobs[videoId] = job
+    }
+
+    /** Cancela la descarga individual en curso para [videoId] sin afectar el resto de «Descargas». */
+    fun cancelSingleSongDownload(videoId: String) {
+        if (videoId.isBlank()) return
+        val existing = singleSongJobs.remove(videoId)
+        _singleSongDownloadProgress.update { it - videoId }
+        existing?.cancel()
+        runCatching { notificationManager().cancel(("single:$videoId").hashCode()) }
+    }
+
+    /** Elimina una canción individual de la playlist autogenerada «Descargas» y borra su archivo. */
+    fun removeSingleSong(videoId: String) {
+        if (videoId.isBlank()) return
+        scope.launch { removeSingleSongAndAwait(videoId) }
+    }
+
+    /** Variante suspendida para refrescar métricas de almacenamiento de forma determinista. */
+    suspend fun removeSingleSongAndAwait(videoId: String) {
+        if (videoId.isBlank()) return
+        cancelSingleSongDownload(videoId)
+        loadedDeferred.await()
+        singleSongsMutex.withLock {
+            val previous = _downloadedContent.value.firstOrNull { it.key == SINGLE_DOWNLOADS_KEY }
+                ?: return@withLock
+            val targetDir = resolveContentDir(SINGLE_DOWNLOADS_PLAYLIST_ID)
+            val removedFile = previous.filesByVideoId[videoId]
+            if (targetDir != null) {
+                withContext(Dispatchers.IO) {
+                    if (!removedFile.isNullOrBlank()) {
+                        safeChildFile(targetDir, removedFile)?.takeIf { it.exists() }?.delete()
+                    }
+                    deleteLocalCoverFiles(targetDir, videoId)
+                }
+            }
+            val updatedFiles = previous.filesByVideoId.toMutableMap().apply { remove(videoId) }
+                .filterValues { it.isNotBlank() }
+            val remainingSongs = if (targetDir != null) {
+                readSongsJson(targetDir).filterNot { it.id == videoId || it.id !in updatedFiles.keys }
+            } else emptyList()
+
+            if (updatedFiles.isEmpty()) {
+                if (targetDir != null) {
+                    withContext(Dispatchers.IO) {
+                        if (targetDir.exists()) targetDir.deleteRecursively()
+                    }
+                }
+                mutateAndPersist { current -> current.filterNot { it.key == SINGLE_DOWNLOADS_KEY } }
+            } else {
+                if (targetDir != null) {
+                    writeSongsJson(targetDir, remainingSongs)
+                }
+                val ids = remainingSongs.map { it.id }.ifEmpty { updatedFiles.keys.toList() }
+                val newArtwork = remainingSongs.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl
+                    ?: previous.artworkUrl
+                val updatedEntry = previous.copy(
+                    title = context.getString(com.soundly.R.string.downloads_playlist_title),
+                    artworkUrl = newArtwork,
+                    songCount = ids.size,
+                    downloadedVideoIds = ids,
+                    filesByVideoId = updatedFiles,
+                    checkedAt = System.currentTimeMillis(),
+                )
+                mutateAndPersist { current ->
+                    current.map { if (it.key == SINGLE_DOWNLOADS_KEY) updatedEntry else it }
+                }
+            }
+        }
+    }
+
+    private fun readSongsJson(targetDir: File): List<CloudSong> {
+        val songsFile = safeChildFile(targetDir, "songs.json") ?: return emptyList()
+        if (!songsFile.exists()) return emptyList()
+        return runCatching {
+            val array = JSONArray(songsFile.readText())
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id")
+                    if (id.isBlank()) continue
+                    add(
+                        com.soundly.cloud.Song(
+                            id = id,
+                            title = obj.optString("title"),
+                            artist = obj.optString("artist"),
+                            album = obj.optString("album"),
+                            duration = obj.optString("duration"),
+                            thumbnailUrl = obj.optString("thumbnailUrl"),
+                            streamUrl = null,
+                            videoUrl = obj.optString("videoUrl"),
+                            durationSeconds = obj.optLong("durationSeconds"),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun writeSongsJson(targetDir: File, songs: List<CloudSong>) {
+        withContext(Dispatchers.IO) {
+            if (!targetDir.exists()) targetDir.mkdirs()
+            val jsonArr = JSONArray()
+            songs.forEach { s ->
+                jsonArr.put(JSONObject().apply {
+                    put("id", s.id)
+                    put("title", s.title)
+                    put("artist", s.artist)
+                    put("album", s.album)
+                    put("duration", s.duration)
+                    put("thumbnailUrl", s.thumbnailUrl)
+                    put("durationSeconds", s.durationSeconds)
+                    put("videoUrl", s.videoUrl)
+                })
+            }
+            val file = safeChildFile(targetDir, "songs.json") ?: return@withContext
+            file.writeText(jsonArr.toString())
+        }
+    }
+
+    private fun refreshDownloadedVideoIdSets(entries: List<DownloadedContent>) {
+        val singleIds = entries
+            .firstOrNull { it.key == SINGLE_DOWNLOADS_KEY }
+            ?.filesByVideoId
+            ?.filterValues { it.isNotBlank() }
+            ?.keys
+            ?.toSet()
+            .orEmpty()
+        val allIds = buildSet {
+            entries.forEach { entry ->
+                entry.filesByVideoId.forEach { (vid, fileName) ->
+                    if (vid.isNotBlank() && fileName.isNotBlank()) {
+                        add(vid)
+                        cloudRepository.registerVideoId(vid)
+                    }
+                }
+            }
+        }
+        _singleDownloadedVideoIds.value = singleIds
+        _allDownloadedVideoIds.value = allIds
     }
 
     private suspend fun fetchPlaylistSongs(
@@ -230,7 +644,33 @@ class CacheDownloadRepository @Inject constructor(
 
     /** Elimina una descarga de la caché y de la sección "En el dispositivo". */
     fun removeDownload(key: String) {
-        scope.launch { deleteDownloaded(key) }
+        scope.launch { removeDownloadAndAwait(key) }
+    }
+
+    /** Variante suspendida para refrescar métricas de almacenamiento sin carreras. */
+    suspend fun removeDownloadAndAwait(key: String) {
+        if (key == SINGLE_DOWNLOADS_KEY) {
+            singleSongJobs.keys.toList().forEach { cancelSingleSongDownload(it) }
+        } else {
+            jobs[key]?.cancelAndJoin()
+            jobs.remove(key)
+        }
+        deleteDownloaded(key)
+    }
+
+    /** Resuelve el archivo de portada local para [videoId] dentro de [contentId] si existe. */
+    fun getLocalCoverUriIfPresent(contentId: String, videoId: String): String? {
+        val dir = resolveContentDir(contentId) ?: return null
+        return findLocalCoverFile(dir, videoId)?.let { android.net.Uri.fromFile(it).toString() }
+    }
+
+    /** Calcula el tamaño en disco de un archivo de audio (y su portada local) dentro de [contentId]. */
+    fun songDiskBytes(contentId: String, videoId: String, fileName: String?): Long {
+        val dir = resolveContentDir(contentId) ?: return 0L
+        val audioBytes = fileName?.takeIf { it.isNotBlank() }
+            ?.let { safeChildFile(dir, it)?.takeIf { f -> f.isFile }?.length() } ?: 0L
+        val coverBytes = findLocalCoverFile(dir, videoId)?.length() ?: 0L
+        return audioBytes + coverBytes
     }
 
     /**
@@ -298,10 +738,12 @@ class CacheDownloadRepository @Inject constructor(
      * Úsalo para reproducir offline sin tocar la red.
      */
     suspend fun getLocalFileUri(videoId: String): android.net.Uri? = withContext(Dispatchers.IO) {
+        loadedDeferred.await()
         val entry = _downloadedContent.value.firstOrNull { it.filesByVideoId.containsKey(videoId) }
             ?: return@withContext null
         val fileName = entry.filesByVideoId[videoId]?.takeIf { it.isNotBlank() } ?: return@withContext null
-        val file = File(File(baseDir(), entry.id), fileName)
+        val dir = resolveContentDir(entry.id) ?: return@withContext null
+        val file = safeChildFile(dir, fileName) ?: return@withContext null
         if (file.exists()) android.net.Uri.fromFile(file) else null
     }
 
@@ -318,14 +760,20 @@ class CacheDownloadRepository @Inject constructor(
      */
     suspend fun buildOfflineSongs(key: String, originalSongs: List<com.soundly.cloud.Song>): List<com.soundly.cloud.Song> =
         withContext(Dispatchers.IO) {
+            loadedDeferred.await()
             val entry = _downloadedContent.value.firstOrNull { it.key == key } ?: return@withContext originalSongs
             val dirId = entry.id.ifBlank { entry.key.substringAfter(':') }
+            val dir = resolveContentDir(dirId) ?: return@withContext originalSongs
             originalSongs.map { song ->
                 val fileName = entry.filesByVideoId[song.id]?.takeIf { it.isNotBlank() }
                 if (fileName != null) {
-                    val file = File(File(baseDir(), dirId), fileName)
-                    if (file.exists()) {
-                        song.copy(streamUrl = android.net.Uri.fromFile(file).toString())
+                    val file = safeChildFile(dir, fileName)
+                    if (file != null && file.exists()) {
+                        val art = resolveOfflineArtworkUri(dir, song.id, file, song.thumbnailUrl)
+                        song.copy(
+                            streamUrl = android.net.Uri.fromFile(file).toString(),
+                            thumbnailUrl = art,
+                        )
                     } else song
                 } else song
             }
@@ -337,10 +785,11 @@ class CacheDownloadRepository @Inject constructor(
      * permitiendo ver y reproducir el contenido incluso cuando no hay conexión a internet ni datos.
      */
     suspend fun getCachedSongs(key: String): List<com.soundly.cloud.Song>? = withContext(Dispatchers.IO) {
+        loadedDeferred.await()
         val entry = _downloadedContent.value.firstOrNull { it.key == key } ?: return@withContext null
         val dirId = entry.id.ifBlank { entry.key.substringAfter(':') }
-        val targetDir = File(baseDir(), dirId)
-        val songsFile = File(targetDir, "songs.json")
+        val targetDir = resolveContentDir(dirId) ?: return@withContext null
+        val songsFile = safeChildFile(targetDir, "songs.json") ?: return@withContext null
 
         if (songsFile.exists()) {
             val list = runCatching {
@@ -350,10 +799,16 @@ class CacheDownloadRepository @Inject constructor(
                         val obj = array.optJSONObject(i) ?: continue
                         val videoId = obj.optString("id")
                         val fileName = entry.filesByVideoId[videoId]
-                        val localUri = if (!fileName.isNullOrBlank()) {
-                            val f = File(targetDir, fileName)
-                            if (f.exists()) android.net.Uri.fromFile(f).toString() else null
+                        val audioFile = if (!fileName.isNullOrBlank()) {
+                            safeChildFile(targetDir, fileName)?.takeIf { it.exists() }
                         } else null
+                        val localUri = audioFile?.let { android.net.Uri.fromFile(it).toString() }
+                        val remoteThumb = obj.optString("thumbnailUrl")
+                        val artworkUri = if (audioFile != null) {
+                            resolveOfflineArtworkUri(targetDir, videoId, audioFile, remoteThumb)
+                        } else remoteThumb
+                        val storedDuration = obj.optLong("durationSeconds")
+                        val durationSeconds = if (storedDuration > 0L) storedDuration else readLocalAudioDurationSeconds(audioFile)
                         add(
                             com.soundly.cloud.Song(
                                 id = videoId,
@@ -361,10 +816,10 @@ class CacheDownloadRepository @Inject constructor(
                                 artist = obj.optString("artist"),
                                 album = obj.optString("album"),
                                 duration = obj.optString("duration"),
-                                thumbnailUrl = obj.optString("thumbnailUrl"),
+                                thumbnailUrl = artworkUri,
                                 streamUrl = localUri,
                                 videoUrl = obj.optString("videoUrl"),
-                                durationSeconds = obj.optLong("durationSeconds")
+                                durationSeconds = durationSeconds
                             )
                         )
                     }
@@ -375,21 +830,26 @@ class CacheDownloadRepository @Inject constructor(
 
         // Fallback: Si no existe songs.json (descargas previas), reconstruir desde filesByVideoId
         if (entry.filesByVideoId.isNotEmpty()) {
-            return@withContext entry.filesByVideoId.map { (videoId, fileName) ->
-                val f = File(targetDir, fileName)
+            return@withContext entry.filesByVideoId.mapNotNull { (videoId, fileName) ->
+                if (fileName.isBlank()) return@mapNotNull null
+                val f = safeChildFile(targetDir, fileName) ?: return@mapNotNull null
                 val titleFromName = fileName.substringBeforeLast('.').replace('_', ' ')
+                val audioFile = f.takeIf { it.exists() }
+                val artworkUri = if (audioFile != null) {
+                    resolveOfflineArtworkUri(targetDir, videoId, audioFile, entry.artworkUrl)
+                } else entry.artworkUrl
                 com.soundly.cloud.Song(
                     id = videoId,
                     title = titleFromName,
                     artist = entry.subtitle.ifBlank { entry.title },
                     album = entry.title,
                     duration = "",
-                    thumbnailUrl = entry.artworkUrl,
-                    streamUrl = if (f.exists()) android.net.Uri.fromFile(f).toString() else null,
+                    thumbnailUrl = artworkUri,
+                    streamUrl = audioFile?.let { android.net.Uri.fromFile(it).toString() },
                     videoUrl = "https://www.youtube.com/watch?v=$videoId",
-                    durationSeconds = 0L
+                    durationSeconds = readLocalAudioDurationSeconds(audioFile)
                 )
-            }
+            }.takeIf { it.isNotEmpty() }
         }
         null
     }
@@ -400,10 +860,12 @@ class CacheDownloadRepository @Inject constructor(
     suspend fun getCachedAlbumDetail(key: String): com.soundly.cloud.AlbumDetailUiState? {
         val entry = _downloadedContent.value.firstOrNull { it.key == key } ?: return null
         val songs = getCachedSongs(key) ?: return null
+        val cover = songs.firstOrNull { it.thumbnailUrl.startsWith("file:", ignoreCase = true) }?.thumbnailUrl
+            ?: entry.artworkUrl
         return com.soundly.cloud.AlbumDetailUiState(
             title = entry.title,
             artist = entry.subtitle,
-            thumbnailUrl = entry.artworkUrl,
+            thumbnailUrl = cover,
             songs = songs
         )
     }
@@ -450,7 +912,7 @@ class CacheDownloadRepository @Inject constructor(
      */
     private suspend fun syncEntry(entry: DownloadedContent, minIntervalMs: Long) {
         val key = entry.key
-        if (entry.isLocal || entry.id.isBlank()) return
+        if (entry.isLocal || entry.id.isBlank() || key == SINGLE_DOWNLOADS_KEY || entry.id == SINGLE_DOWNLOADS_PLAYLIST_ID) return
         if (jobs[key]?.isActive == true) return
         if (_activeDownloads.value.containsKey(key)) return
         // Una descarga en pausa la reanuda el usuario, no la sincronización automática.
@@ -500,7 +962,7 @@ class CacheDownloadRepository @Inject constructor(
         val folderId = removed?.id?.takeIf { it.isNotBlank() }
         if (folderId != null) {
             withContext(Dispatchers.IO) {
-                val dir = File(baseDir(), folderId)
+                val dir = resolveContentDir(folderId) ?: return@withContext
                 if (dir.exists()) dir.deleteRecursively()
             }
         }
@@ -567,7 +1029,8 @@ class CacheDownloadRepository @Inject constructor(
                                 throw IllegalStateException("No se encontraron canciones para descargar.")
                             }
 
-                            val targetDir = File(baseDir(), id.ifBlank { key.substringAfter(':') })
+                            val targetDir = resolveContentDir(id.ifBlank { key.substringAfter(':') })
+                                ?: throw SecurityException("Unsafe offline folder identifier")
                             withContext(Dispatchers.IO) {
                                 if (!targetDir.exists()) targetDir.mkdirs()
                                 runCatching {
@@ -598,7 +1061,7 @@ class CacheDownloadRepository @Inject constructor(
                                     orphans.forEach { orphanId ->
                                         val fileName = filesByVideo.remove(orphanId)
                                         if (!fileName.isNullOrBlank()) {
-                                            File(targetDir, fileName).takeIf { it.exists() }?.delete()
+                                            safeChildFile(targetDir, fileName)?.takeIf { it.exists() }?.delete()
                                         }
                                     }
                                 }
@@ -707,6 +1170,9 @@ class CacheDownloadRepository @Inject constructor(
                                                     notify = false,
                                                     onWaitingForNetwork = {
                                                         showNetworkWait(it, filesByVideo.size, songs.size)
+                                                    },
+                                                    onError = { msg ->
+                                                        android.util.Log.w("CacheDownloads", "Fallo descargando ${song.id} en $key: $msg")
                                                     },
                                                 )
                                             }.getOrNull()
@@ -890,9 +1356,14 @@ class CacheDownloadRepository @Inject constructor(
     private suspend fun loadFromDisk() {
         try {
             statePersistMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    runCatching { migrateLegacyCacheIfNeeded() }
+                }
                 runSuspendCatching {
                     val raw = context.cacheDownloadsDataStore.data.first()[downloadsKey] ?: return@runSuspendCatching
-                    _downloadedContent.value = parse(raw)
+                    val loaded = parse(raw)
+                    _downloadedContent.value = loaded
+                    refreshDownloadedVideoIdSets(loaded)
                 }.onFailure {
                     android.util.Log.e("CacheDownloads", "Error leyendo descargas: ${it.message}")
                 }
@@ -909,7 +1380,10 @@ class CacheDownloadRepository @Inject constructor(
             _downloadedContent.update { current ->
                 transform(current)
                     .sortedByDescending { it.downloadedAt }
-                    .also { sortedSnapshot = it }
+                    .also {
+                        sortedSnapshot = it
+                        refreshDownloadedVideoIdSets(it)
+                    }
             }
             runSuspendCatching {
                 context.cacheDownloadsDataStore.edit { prefs ->
@@ -1001,6 +1475,11 @@ class CacheDownloadRepository @Inject constructor(
         private const val PROGRESS_NOTIF_THROTTLE_MS = 500L
 
         const val CHANNEL_ID = "soundly_cache_downloads"
+        const val SINGLE_DOWNLOADS_PLAYLIST_ID = "soundly_downloads"
+        const val SINGLE_DOWNLOADS_KEY = "playlist:$SINGLE_DOWNLOADS_PLAYLIST_ID"
+        const val OFFLINE_DIR_NAME = "soundly_offline"
+        private const val LEGACY_CACHE_DIR_NAME = "soundly_cache"
+        private val COVER_EXTENSIONS = listOf("jpg", "png", "webp")
 
         const val ACTION_PAUSE_DOWNLOAD = "com.soundly.action.PAUSE_CACHE_DOWNLOAD"
         const val ACTION_RESUME_DOWNLOAD = "com.soundly.action.RESUME_CACHE_DOWNLOAD"

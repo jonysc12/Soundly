@@ -30,6 +30,7 @@ import com.soundly.data.repository.AppMode
 import com.soundly.data.repository.CatalogAdaptationScorer
 import com.soundly.data.repository.LocalTasteProfile
 import com.soundly.data.repository.MusicRepository
+import com.soundly.data.repository.SearchHistoryRepository
 import com.soundly.data.repository.TasteProfileRepository
 import com.soundly.data.repository.UserSettingsRepository
 import com.soundly.player.PlaybackViewModel
@@ -412,10 +413,16 @@ class SearchViewModel @Inject constructor(
     private val cloudRepository: CloudRepository,
     private val userSettingsRepository: UserSettingsRepository,
     private val tasteProfileRepository: TasteProfileRepository,
+    private val searchHistoryRepository: SearchHistoryRepository,
 ) : ViewModel() {
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
+
+    /** Búsquedas recientes, de la más nueva a la más antigua. */
+    val searchHistory: StateFlow<ImmutableList<String>> = searchHistoryRepository.history
+        .map { it.toImmutableList() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), persistentListOf())
 
     val appMode: StateFlow<AppMode> = userSettingsRepository.appModeFlow
 
@@ -877,6 +884,7 @@ class SearchViewModel @Inject constructor(
         settleJob?.cancel()
         _isSearchSubmitted.value = true
         _suggestions.value = emptyList()
+        rememberQuery(trimmed)
         ensureLocalLibraryReadyIfNeeded()
         if (isCloudEnabled.value && (appMode.value == AppMode.ONLINE || _isOfflineCloudExpanded.value)) {
             _isSearchSettled.value = false
@@ -886,6 +894,25 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Guarda la búsqueda actual cuando el usuario abre un resultado. Sin conexión los resultados salen al
+     * escribir y nadie pulsa «Buscar», así que abrir uno es la señal de que la búsqueda le sirvió.
+     */
+    fun rememberCurrentQuery() = rememberQuery(_query.value)
+
+    private fun rememberQuery(query: String) {
+        if (query.isBlank()) return
+        viewModelScope.launch { searchHistoryRepository.record(query) }
+    }
+
+    fun removeFromHistory(query: String) {
+        viewModelScope.launch { searchHistoryRepository.remove(query) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch { searchHistoryRepository.clear() }
+    }
+
     fun onSuggestionClick(suggestion: String) {
         val trimmed = suggestion.trim()
         suggestionJob?.cancel()
@@ -893,6 +920,7 @@ class SearchViewModel @Inject constructor(
         _query.value = trimmed
         _isSearchSubmitted.value = true
         _suggestions.value = emptyList()
+        rememberQuery(trimmed)
         ensureLocalLibraryReadyIfNeeded()
         if (trimmed.isNotBlank() && isCloudEnabled.value && (appMode.value == AppMode.ONLINE || _isOfflineCloudExpanded.value)) {
             _isSearchSettled.value = false

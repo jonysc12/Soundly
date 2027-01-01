@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -57,11 +60,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -723,6 +728,179 @@ fun HomeCloudUserPlaylistsGrid(
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+fun LazyListScope.cloudMixedSectionItems(
+    section: CloudHomeSection,
+    keyPrefix: String,
+    viewModel: HomeViewModel,
+    onItemClick: (CloudHomeItem) -> Unit,
+    onSongClick: (CloudHomeItem) -> Unit,
+    onArtistClick: (String, String, String, String) -> Unit,
+    onFetchArtistSongs: suspend (String, String, String) -> List<CloudSong>,
+    onPlayArtistSongs: (List<CloudSong>, Boolean) -> Unit = { _, _ -> },
+    userPlaylists: ImmutableList<Playlist> = persistentListOf(),
+    onPlaylistClick: (String) -> Unit = {},
+    onCreatePlaylist: () -> Unit = {},
+    useLegacyAlbumDesigns: Boolean = false,
+    showUserPlaylists: Boolean = true,
+    wrapItem: @Composable LazyItemScope.(@Composable () -> Unit) -> Unit = { it() },
+) {
+    val albums = section.items.filter {
+        it.type == ResultType.ALBUM || it.id.startsWith("MPREb_") || it.id.startsWith("OLAK5uy_")
+    }.toImmutableList()
+    val songs = section.items.filter {
+        it.type == ResultType.SONG || it.type == ResultType.VIDEO ||
+            (!it.id.startsWith("MPREb_") && !it.id.startsWith("OLAK5uy_") && !it.id.startsWith("UC") &&
+                !it.id.startsWith("PL") && !it.id.startsWith("VL") && it.id.length == 11)
+    }
+    val artists = section.items.filter { it.type == ResultType.ARTIST || it.id.startsWith("UC") }
+
+    if (showUserPlaylists && userPlaylists.isNotEmpty()) {
+        item(key = "${keyPrefix}_playlists", contentType = "cloud_mixed_playlists") {
+            wrapItem {
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)) {
+                    HomeCloudUserPlaylistsGrid(
+                        playlists = userPlaylists,
+                        onPlaylistClick = onPlaylistClick,
+                        onCreatePlaylist = onCreatePlaylist,
+                    )
+                }
+            }
+        }
+    }
+
+    if (songs.isNotEmpty()) {
+        item(key = "${keyPrefix}_songs", contentType = "cloud_mixed_songs") {
+            wrapItem {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Text(
+                        text = "Canciones",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
+                    )
+                    Box(modifier = Modifier.fillMaxWidth().height(240.dp)) {
+                        val chunkedSongs = remember(songs) { songs.chunked(3) }
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(
+                                items = chunkedSongs,
+                                key = { chunk -> chunk.firstOrNull()?.id ?: 0L },
+                                contentType = { "cloud_mixed_songs_column" }
+                            ) { chunk ->
+                                Column(
+                                    modifier = Modifier.width(320.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    chunk.forEach { song ->
+                                        val cancion = remember(song.thumbnailUrl, song.title, song.subtitle) {
+                                            Cancion(
+                                                caratulaUri = Uri.parse(song.thumbnailUrl),
+                                                titulo = song.title,
+                                                artista = song.subtitle
+                                            )
+                                        }
+                                        ItemCancion(
+                                            cancion = cancion,
+                                            onClick = remember(song, onSongClick) { { onSongClick(song) } },
+                                            actionItem = song
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (albums.isNotEmpty()) {
+        item(key = "${keyPrefix}_albums", contentType = "cloud_mixed_albums") {
+            wrapItem {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Text(
+                        text = "Álbumes",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(
+                            start = 24.dp,
+                            end = 24.dp,
+                            bottom = if (useLegacyAlbumDesigns) 12.dp else 10.dp
+                        )
+                    )
+                    if (useLegacyAlbumDesigns) {
+                        MixedAlbumLegacySectionContent(
+                            albums = albums,
+                            viewModel = viewModel,
+                            onItemClick = onItemClick
+                        )
+                    } else {
+                        MixedAlbumStackedDeck(
+                            albums = albums,
+                            viewModel = viewModel,
+                            onItemClick = onItemClick,
+                            sectionKey = "cloud_mixed_albums_${section.pageName}_${section.title.hashCode()}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (artists.isNotEmpty()) {
+        item(key = "${keyPrefix}_artists", contentType = "cloud_mixed_artists") {
+            wrapItem {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Text(
+                        text = "Artistas",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(
+                            items = artists,
+                            key = { it.id },
+                            contentType = { "cloud_artist_card" }
+                        ) { artist ->
+                            val cachedSongs = remember(artist.id, viewModel) {
+                                viewModel.getCachedArtistTopSongs(artist.id).orEmpty()
+                            }
+                            Box(modifier = Modifier.width(320.dp)) {
+                                CloudArtistCardWithSongs(
+                                    artistItem = artist,
+                                    onArtistClick = onArtistClick,
+                                    onSongClick = onSongClick,
+                                    onFetchArtistSongs = onFetchArtistSongs,
+                                    onPlayArtistSongs = onPlayArtistSongs,
+                                    initialSongs = cachedSongs
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CloudMixedSection(
     section: CloudHomeSection,
@@ -954,7 +1132,7 @@ private fun TrendingPagerDot(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val width by animateDpAsState(
+    val width = animateDpAsState(
         targetValue = if (selected) 22.dp else 6.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -962,7 +1140,7 @@ private fun TrendingPagerDot(
         ),
         label = "trendingDotWidth"
     )
-    val color by animateColorAsState(
+    val color = animateColorAsState(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.primary
         } else {
@@ -974,9 +1152,14 @@ private fun TrendingPagerDot(
     Box(
         modifier = Modifier
             .padding(horizontal = 3.dp)
-            .size(width = width, height = 6.dp)
+            .layout { measurable, _ ->
+                val placeable = measurable.measure(
+                    Constraints.fixed(width.value.roundToPx().coerceAtLeast(0), 6.dp.roundToPx())
+                )
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
             .clip(CircleShape)
-            .background(color)
+            .drawBehind { drawRect(color.value) }
             .clickable(onClick = onClick)
     )
 }

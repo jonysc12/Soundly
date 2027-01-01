@@ -58,6 +58,9 @@ internal class PlaybackArtworkCoordinator(
     private var lastWidgetIsPlaying: Boolean = false
     private var lastWidgetArtwork: Uri? = null
     private var lastWidgetArtworkBitmap: Bitmap? = null
+    private var lastWidgetFavorite: Boolean = false
+    private var lastWidgetShuffle: Boolean = false
+    private var lastWidgetRepeat: Int = -1
     private var widgetRevision: Int = 0
 
     fun refreshWidgetPresenceAsync() {
@@ -223,15 +226,23 @@ internal class PlaybackArtworkCoordinator(
         val playStateChanged = lastWidgetIsPlaying != stateSnapshot.isPlaying
         val artworkChanged = lastWidgetArtwork != stateSnapshot.artworkUri
         val artworkBitmapChanged = lastWidgetArtworkBitmap != stateSnapshot.artworkBitmap
+        val favChanged = lastWidgetFavorite != stateSnapshot.isCurrentSongFavorite
+        val shuffleChanged = lastWidgetShuffle != stateSnapshot.isShuffleEnabled
+        val repeatChanged = lastWidgetRepeat != stateSnapshot.repeatMode
 
         val shouldUpdateProgress = stateSnapshot.isPlaying && now - lastWidgetUpdateMs >= 2_000L
 
-        if (titleChanged || playStateChanged || artworkChanged || artworkBitmapChanged || shouldUpdateProgress) {
+        if (titleChanged || playStateChanged || artworkChanged || artworkBitmapChanged ||
+            favChanged || shuffleChanged || repeatChanged || shouldUpdateProgress
+        ) {
             lastWidgetUpdateMs = now
             lastWidgetTitle = stateSnapshot.title
             lastWidgetIsPlaying = stateSnapshot.isPlaying
             lastWidgetArtwork = stateSnapshot.artworkUri
             lastWidgetArtworkBitmap = stateSnapshot.artworkBitmap
+            lastWidgetFavorite = stateSnapshot.isCurrentSongFavorite
+            lastWidgetShuffle = stateSnapshot.isShuffleEnabled
+            lastWidgetRepeat = stateSnapshot.repeatMode
             if (artworkChanged || artworkBitmapChanged) widgetRevision++
             val revSnapshot = widgetRevision
 

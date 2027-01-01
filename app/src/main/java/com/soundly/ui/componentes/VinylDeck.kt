@@ -1,7 +1,7 @@
 package com.soundly.ui.componentes
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -52,7 +54,9 @@ import com.soundly.R
 import com.soundly.data.model.Song
 import com.soundly.player.PlayerUiState
 import com.soundly.ui.componentes.canvas.CanvasArtworkOverlay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
@@ -63,6 +67,9 @@ import kotlin.math.sin
 private const val VINYL_TARGET_DEG_PER_SEC = 52f
 private const val VINYL_SPIN_UP_TAU_SEC = 0.28f
 private const val VINYL_COAST_DOWN_TAU_SEC = 0.34f
+
+/** Un avance menor que esto no llega a un píxel en la punta de la aguja. */
+private const val ARM_TICK_DEGREES = 0.1f
 
 @Composable
 internal fun VinylCover(state: PlayerUiState, preview: Boolean, modifier: Modifier) {
@@ -94,9 +101,10 @@ internal fun VinylDeck(
     preview: Boolean,
     animateArtwork: Boolean,
     presented: Boolean,
-    progress: Float,
+    progress: () -> Float,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    knownSize: IntSize = IntSize.Zero,
     collapseT: () -> Float = { 0f },
     collapsedCenterX: Dp = 45.dp,
     collapsedCenterY: Dp = 33.dp,
@@ -134,7 +142,7 @@ internal fun VinylDeck(
 
     val haptic = LocalHapticFeedback.current
     val artworkLabel = stringResource(R.string.cd_album_artwork)
-    BoxWithConstraints(modifier.clipToBounds().semantics { contentDescription = artworkLabel }) {
+    KnownSizeBox(knownSize, modifier.clipToBounds().semantics { contentDescription = artworkLabel }) {
         val baseHeight = stageHeightOverride ?: maxHeight
         val unit = minOf(maxWidth, baseHeight / 1.26f)
         val start = (maxWidth - unit) / 2
@@ -200,7 +208,16 @@ internal fun VinylDeck(
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
-                    Modifier.fillMaxSize().drawWithCache {
+                    Modifier
+                        .fillMaxSize()
+                        // Los surcos son más de cien trazos y giran sin parar: en su propia textura se pintan una vez
+                        // y girar es mover la textura. Encogido en la cabecera se dibujan sueltos, que ahí reducir
+                        // la textura los haría vibrar.
+                        .graphicsLayer {
+                            compositingStrategy =
+                                if (collapseT() < 0.5f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                        }
+                        .drawWithCache {
                         val c = Offset(size.width / 2f, size.height / 2f)
                         val r = size.minDimension / 2f
                         val baseDisc = Brush.radialGradient(
@@ -348,7 +365,13 @@ internal fun VinylDeck(
 
             // 3. Fixed-light anisotropic specular sheen ("hourglass vinyl reflection")
             Box(
-                Modifier.size(diameter).drawWithCache {
+                Modifier
+                    .size(diameter)
+                    .graphicsLayer {
+                        val shimmerDeg = sin(rotation.floatValue * PI.toFloat() / 90f) * 2.4f
+                        rotationZ = -26f + shimmerDeg
+                    }
+                    .drawWithCache {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val r = size.minDimension / 2f
                     val labelR = label.toPx() / 2f
@@ -368,15 +391,12 @@ internal fun VinylDeck(
                     )
                     val stroke = Stroke(width = annulusStroke)
                     onDrawBehind {
-                        val shimmerDeg = sin(rotation.floatValue * PI.toFloat() / 90f) * 2.4f
-                        rotate(degrees = -26f + shimmerDeg, pivot = center) {
-                            drawCircle(
-                                brush = sheen,
-                                radius = annulusMidR,
-                                center = center,
-                                style = stroke,
-                            )
-                        }
+                        drawCircle(
+                            brush = sheen,
+                            radius = annulusMidR,
+                            center = center,
+                            style = stroke,
+                        )
                     }
                 },
             )
@@ -406,17 +426,28 @@ internal fun VinylDeck(
         val density = LocalDensity.current
         val u = with(density) { unit.toPx() }
         val pivot = with(density) { Offset((start + unit * 0.88f).toPx(), (top + unit * 0.14f).toPx()) }
-        var dragFraction by remember(state.currentSongId) { mutableStateOf<Float?>(null) }
-        val angle by animateFloatAsState(
-            targetValue = if (!tonearmRetracted && (state.isPlaying || preview || dragFraction != null)) {
-                97f + (dragFraction ?: progress) * 23f
-            } else {
-                77f
-            },
-            animationSpec = tween(if (dragFraction == null) 420 else 0),
-            label = "stylus",
-        )
-        val currentAngle by rememberUpdatedState(angle)
+        val needleDrag = remember(state.currentSongId) { mutableStateOf<Float?>(null) }
+        var dragFraction by needleDrag
+        // La aguja avanza centésimas de grado con cada lectura de la posición. Animar cada una dejaba el plato
+        // recomponiéndose casi todo el tiempo: los avances pequeños se colocan sin más y solo se dibuja el brazo.
+        val latestProgress by rememberUpdatedState(progress)
+        val armDown by rememberUpdatedState(!tonearmRetracted && (state.isPlaying || preview))
+        val retracted by rememberUpdatedState(tonearmRetracted)
+        val awake by rememberUpdatedState(LocalPlayerAwake.current)
+        val currentDrag by rememberUpdatedState(needleDrag)
+        val armTarget = remember {
+            {
+                val dragged = currentDrag.value
+                if (armDown || (dragged != null && !retracted)) 97f + (dragged ?: latestProgress()) * 23f else 77f
+            }
+        }
+        val angle = remember { Animatable(Snapshot.withoutReadObservation { armTarget() }) }
+        LaunchedEffect(angle) {
+            snapshotFlow { armTarget() }.collectLatest { target ->
+                val jump = currentDrag.value != null || !awake() || abs(target - angle.value) < ARM_TICK_DEGREES
+                if (jump) angle.snapTo(target) else angle.animateTo(target, tween(420))
+            }
+        }
         val seek by rememberUpdatedState(onSeek)
         val duration = state.durationMs
         Canvas(
@@ -432,7 +463,7 @@ internal fun VinylDeck(
                     if (duration <= 0 || preview || u <= 0f || tonearmRetracted) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = true)
-                        val radians = currentAngle * PI / 180.0
+                        val radians = angle.value * PI / 180.0
                         val tip = pivot + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * (u * 0.64f)
                         if ((down.position - tip).getDistance() > 36.dp.toPx()) return@awaitEachGesture
                         val startDrag = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
@@ -456,12 +487,13 @@ internal fun VinylDeck(
                     }
                 },
         ) {
+            val degrees = angle.value
             val steel = Color(0xFFBEBDBF)
             val shadowOffset = Offset(u * 0.008f, u * 0.016f)
             drawCircle(Color.Black.copy(alpha = 0.45f), u * 0.072f, pivot + Offset(0f, u * 0.010f))
             drawCircle(Color(0xFF414044), u * 0.066f, pivot)
             drawCircle(Color.White.copy(alpha = 0.14f), u * 0.065f, pivot, style = Stroke(1.dp.toPx()))
-            rotate(angle, pivot) {
+            rotate(degrees, pivot) {
                 val elbow = pivot + Offset(u * 0.46f, 0f)
                 val head = pivot + Offset(u * 0.60f, u * 0.025f)
                 val tip = pivot + Offset(u * 0.66f, u * 0.036f)
@@ -469,7 +501,7 @@ internal fun VinylDeck(
                 drawLine(Color.Black.copy(alpha = 0.28f), elbow + shadowOffset, head + shadowOffset, u * 0.020f, StrokeCap.Round)
                 drawLine(Color.Black.copy(alpha = 0.34f), head + shadowOffset, tip + shadowOffset, u * 0.052f, StrokeCap.Round)
             }
-            rotate(angle, pivot) {
+            rotate(degrees, pivot) {
                 val elbow = pivot + Offset(u * 0.46f, 0f)
                 val head = pivot + Offset(u * 0.60f, u * 0.025f)
                 val tip = pivot + Offset(u * 0.66f, u * 0.036f)
@@ -484,23 +516,23 @@ internal fun VinylDeck(
         }
 
         // Ephemeral seek-time readout shown ONLY while actively dragging the tonearm needle
-        val activeDrag = dragFraction
-        val tipRadians = angle * PI / 180.0
-        val tipPos = pivot + Offset(cos(tipRadians).toFloat(), sin(tipRadians).toFloat()) * (u * 0.64f)
+        val dragging by remember(needleDrag) { derivedStateOf { needleDrag.value != null } }
         AnimatedVisibility(
-            visible = activeDrag != null && duration > 0L && !tonearmRetracted,
+            visible = dragging && duration > 0L && !tonearmRetracted,
             enter = fadeIn(tween(120)),
             exit = fadeOut(tween(160)),
             modifier = Modifier.offset {
                 val minX = 8.dp.roundToPx()
                 val maxX = (constraints.maxWidth - 64.dp.roundToPx()).coerceAtLeast(minX)
+                val tipRadians = angle.value * PI / 180.0
+                val tipPos = pivot + Offset(cos(tipRadians).toFloat(), sin(tipRadians).toFloat()) * (u * 0.64f)
                 IntOffset(
                     x = (tipPos.x - 28.dp.toPx()).roundToInt().coerceIn(minX, maxX),
                     y = (tipPos.y - 44.dp.toPx()).roundToInt().coerceAtLeast(minX),
                 )
             },
         ) {
-            val previewMs = ((activeDrag ?: progress) * duration.toDouble()).toLong().coerceIn(0L, duration)
+            val previewMs = ((needleDrag.value ?: progress()) * duration.toDouble()).toLong().coerceIn(0L, duration)
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = Color.Black.copy(alpha = 0.72f),

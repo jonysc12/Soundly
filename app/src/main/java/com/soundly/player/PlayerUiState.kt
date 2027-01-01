@@ -68,7 +68,9 @@ data class PlayerUiState(
     val canSkipPrevious: Boolean = false,
     val isShuffleEnabled: Boolean = false,
     val repeatMode: Int = androidx.media3.common.Player.REPEAT_MODE_OFF,
-    val sleepRemainingMs: Long? = null,
+    /** Fin del temporizador en `SystemClock.elapsedRealtime()`; `null` si no hay ninguno activo. */
+    val sleepTimerEndsAtMs: Long? = null,
+    val sleepTimerDurationMs: Long = 0L,
     val artistInfo: ArtistUiState = ArtistUiState(),
     val artistsInfo: List<ArtistUiState> = emptyList(),
     val queue: List<Song> = emptyList(),
@@ -82,6 +84,8 @@ data class PlayerUiState(
     val canUndoQueueChange: Boolean = false,
     val isCasting: Boolean = false,
     val castDeviceName: String? = null,
+    val isCastVideoEnabled: Boolean = true,
+    val isCastingVideo: Boolean = false,
     val currentBackgroundColor: Int = 0xFF121212.toInt(),
     val artworkBitmap: Bitmap? = null,
     val backgroundGradientSquare: Bitmap? = null,
@@ -93,6 +97,28 @@ data class PlayerUiState(
     val isVocalProcessing: Boolean = false,
     val vocalModelAvailable: Boolean = false,
 )
+
+/** Esta instantánea con la posición y duración que están sonando ahora mismo. */
+internal fun PlayerUiState.withLiveProgress(progress: PlaybackProgressState): PlayerUiState =
+    if (positionMs == progress.positionMs && durationMs == progress.durationMs) {
+        this
+    } else {
+        copy(positionMs = progress.positionMs, durationMs = progress.durationMs)
+    }
+
+/**
+ * Aplica [transform] sobre el último estado publicado combinado con el progreso en vivo.
+ * Devuelve `null` si no hay nada nuevo que publicar.
+ */
+internal inline fun reduceLiveUiState(
+    published: PlayerUiState,
+    progress: PlaybackProgressState,
+    transform: (PlayerUiState) -> PlayerUiState,
+): PlayerUiState? {
+    val live = published.withLiveProgress(progress)
+    val next = transform(live)
+    return next.takeIf { it !== live && it != published }
+}
 
 @Immutable
 data class LyricsUiState(

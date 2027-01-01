@@ -232,7 +232,7 @@ class NewPipeDownloader(
                     }
                 }
 
-                android.util.Log.d("NewPipeDownloader", "Visitor ID obtenido: ${getVisitorData()}")
+                android.util.Log.d("NewPipeDownloader", "Visitor ID obtenido (presente=${!getVisitorData().isNullOrBlank()})")
             }
         } catch (e: Exception) {
             android.util.Log.e("NewPipeDownloader", "Fallo al obtener Visitor ID inicial: ${e.message}")
@@ -241,7 +241,13 @@ class NewPipeDownloader(
 
     private val client = sharedHttpClient
 
-    override fun execute(request: NPRequest): NPResponse {
+    override fun execute(request: NPRequest): NPResponse = execute(request, allowNext = false)
+
+    /**
+     * [allowNext] deja pasar la petición real a [NEXT_ENDPOINT]. Solo lo pide la radio de una canción,
+     * que sí usa esa respuesta; en la extracción del audio sigue atajándose.
+     */
+    internal fun execute(request: NPRequest, allowNext: Boolean): NPResponse {
         val url = request.url()
         val parsedUrl: HttpUrl = url.toHttpUrl()
         val isHttps = parsedUrl.isHttps
@@ -256,7 +262,7 @@ class NewPipeDownloader(
         // medido hasta ~7 s, que se sumaban íntegros al arranque de la primera canción. Su contenido
         // (videos sugeridos) no lo usa la app, así que se responde en el acto con un JSON vacío pero
         // con la misma forma que el real, y NewPipe sigue su parseo sin excepción.
-        if (isNextEndpoint) {
+        if (isNextEndpoint && !allowNext) {
             return NPResponse(
                 200, "OK",
                 emptyMap<String, List<String>>(),
@@ -279,15 +285,19 @@ class NewPipeDownloader(
 
                 if (isYouTube || isGoogleVideo) {
                     session.youtubeCookies?.let { cookies ->
-                        header("Cookie", cookies)
-                        if (!hasReqHeader("X-Goog-AuthUser")) {
-                            header("X-Goog-AuthUser", session.authUser)
+                        if (isYouTube) {
+                            header("Cookie", cookies)
+                            if (!hasReqHeader("X-Goog-AuthUser")) {
+                                header("X-Goog-AuthUser", session.authUser)
+                            }
                         }
                     }
 
-                    session.visitorData?.let { vData ->
-                        if (!hasReqHeader("X-Goog-Visitor-Id")) {
-                            header("X-Goog-Visitor-Id", vData)
+                    if (isYouTube) {
+                        session.visitorData?.let { vData ->
+                            if (!hasReqHeader("X-Goog-Visitor-Id")) {
+                                header("X-Goog-Visitor-Id", vData)
+                            }
                         }
                     }
                 }
@@ -462,6 +472,42 @@ val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
         maxRequests = 32
         maxRequestsPerHost = 8
     })
+    .addNetworkInterceptor { chain ->
+        val req = chain.request()
+        val host = req.url.host.lowercase(Locale.ROOT)
+        val isGoogleOwned = host == "youtube.com" || host.endsWith(".youtube.com") ||
+            host == "google.com" || host.endsWith(".google.com") ||
+            host == "googleapis.com" || host.endsWith(".googleapis.com")
+        val sanitizedReq = if (!isGoogleOwned) {
+            val hasSensitive = listOf(
+                "Cookie",
+                "X-Goog-Api-Key",
+                "X-Goog-AuthUser",
+                "X-Goog-PageId",
+                "X-Goog-Visitor-Id",
+                "X-YouTube-Identity-Token",
+                "X-YouTube-Delegated-Session-Id",
+                "X-YouTube-Page-Label",
+            ).any { req.header(it) != null }
+            if (hasSensitive) {
+                req.newBuilder()
+                    .removeHeader("Cookie")
+                    .removeHeader("X-Goog-Api-Key")
+                    .removeHeader("X-Goog-AuthUser")
+                    .removeHeader("X-Goog-PageId")
+                    .removeHeader("X-Goog-Visitor-Id")
+                    .removeHeader("X-YouTube-Identity-Token")
+                    .removeHeader("X-YouTube-Delegated-Session-Id")
+                    .removeHeader("X-YouTube-Page-Label")
+                    .build()
+            } else {
+                req
+            }
+        } else {
+            req
+        }
+        chain.proceed(sanitizedReq)
+    }
     .build()
 
 /**

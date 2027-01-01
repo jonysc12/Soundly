@@ -137,7 +137,7 @@ class CapturedAccountCredentials {
         val obj = JSONObject(raw)
         val name = obj.optString("name").takeIf { it.isNotBlank() } ?: return null
         val hash = obj.optString("hash").takeIf { it.isNotBlank() } ?: return null
-        val url = obj.optString("url").takeIf { it.startsWith("https://") } ?: return null
+        val url = obj.optString("url").takeIf { it.isAllowedSpotifyQueryUrl() } ?: return null
         CapturedWebQuery(
             name = name,
             hash = hash,
@@ -147,6 +147,13 @@ class CapturedAccountCredentials {
             guessed = obj.optBoolean("guessed", false),
         )
     }.getOrNull()
+
+    private fun String.isAllowedSpotifyQueryUrl(): Boolean {
+        val parsed = runCatching { URI(this) }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        val host = parsed.host?.lowercase() ?: return false
+        return host == "api-partner.spotify.com" || host == "spotify.com" || host.endsWith(".spotify.com")
+    }
 
     private fun hostOf(url: String): String =
         runCatching { URI(url).host }.getOrNull()?.lowercase().orEmpty()
@@ -861,8 +868,10 @@ private object TidalAccountConnector {
         override val accountName: String? = null
 
         override suspend fun playlists(): List<RemotePlaylistSummary> {
+            val safeUserId = URLEncoder.encode(userId, "UTF-8")
+            val safeCountry = URLEncoder.encode(country, "UTF-8")
             val likedTotal = AccountHttpClient.getJson(
-                "$API/users/$userId/favorites/tracks?limit=1&countryCode=$country",
+                "$API/users/$safeUserId/favorites/tracks?limit=1&countryCode=$safeCountry",
                 headers,
                 SERVICE,
             )?.optInt("totalNumberOfItems", -1)?.takeIf { it >= 0 }
@@ -871,20 +880,23 @@ private object TidalAccountConnector {
                 RemotePlaylistSummary(LIKED_ID, "My Tracks", likedTotal, isLiked = true),
             )
             val seen = HashSet<String>()
-            forEachPage("$API/users/$userId/playlists?countryCode=$country", 50) { item ->
+            forEachPage("$API/users/$safeUserId/playlists?countryCode=$safeCountry", 50) { item ->
                 item.toSummary(null)?.takeIf { seen.add(it.id) }?.let(out::add)
             }
-            forEachPage("$API/users/$userId/favorites/playlists?countryCode=$country", 50) { entry ->
+            forEachPage("$API/users/$safeUserId/favorites/playlists?countryCode=$safeCountry", 50) { entry ->
                 entry.optJSONObject("item")?.toSummary("Saved")?.takeIf { seen.add(it.id) }?.let(out::add)
             }
             return out
         }
 
         override suspend fun readPlaylist(playlist: RemotePlaylistSummary): ImportedPlaylistPayload {
+            val safeUserId = URLEncoder.encode(userId, "UTF-8")
+            val safeCountry = URLEncoder.encode(country, "UTF-8")
+            val safePlaylistId = URLEncoder.encode(playlist.id, "UTF-8")
             val base = if (playlist.isLiked) {
-                "$API/users/$userId/favorites/tracks?countryCode=$country&order=DATE&orderDirection=DESC"
+                "$API/users/$safeUserId/favorites/tracks?countryCode=$safeCountry&order=DATE&orderDirection=DESC"
             } else {
-                "$API/playlists/${playlist.id}/items?countryCode=$country"
+                "$API/playlists/$safePlaylistId/items?countryCode=$safeCountry"
             }
             val tracks = mutableListOf<SpotifyImportTrack>()
             forEachPage(base, 100) { entry ->

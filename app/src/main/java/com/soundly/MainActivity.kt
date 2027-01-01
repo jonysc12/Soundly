@@ -1,6 +1,7 @@
 package com.soundly
 
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -43,24 +44,25 @@ class MainActivity : AppCompatActivity() {
     private var vocalRemovalOn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        QuietUi.onInteraction()
         val splashScreen = installSplashScreen()
         configureSoundlyWindowEdgeToEdge()
         super.onCreate(savedInstanceState)
         com.soundly.ui.screens.accounts.AccountCenterLaunchRequests.accept(intent)
+        com.soundly.ui.widgets.WidgetLaunchRequests.accept(intent)
 
         // El Splash Screen se queda hasta que el repositorio cargue la caché inicial
         splashScreen.setKeepOnScreenCondition {
             !repository.isReady.value
         }
 
-        // Habilitar transferencia de medios (Output Switcher / Cast) tras el primer frame
-        window.decorView.post {
-            lifecycleScope.launch {
-                val router = MediaRouter.getInstance(this@MainActivity)
-                router.routerParams = MediaRouterParams.Builder()
-                    .setMediaTransferReceiverEnabled(true)
-                    .build()
-            }
+        // Habilitar transferencia de medios (Output Switcher / Cast) cuando la pantalla esté quieta
+        lifecycleScope.launch {
+            QuietUi.awaitQuiet()
+            val router = MediaRouter.getInstance(this@MainActivity)
+            router.routerParams = MediaRouterParams.Builder()
+                .setMediaTransferReceiverEnabled(true)
+                .build()
         }
 
         setContent {
@@ -78,10 +80,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        QuietUi.onInteraction()
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         com.soundly.ui.screens.accounts.AccountCenterLaunchRequests.accept(intent)
+        com.soundly.ui.widgets.WidgetLaunchRequests.accept(intent)
     }
 
     override fun onStart() {

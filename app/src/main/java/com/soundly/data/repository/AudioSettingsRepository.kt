@@ -38,7 +38,7 @@ import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.audioDataStore by preferencesDataStore(name = "audio_settings")
+internal val Context.audioDataStore by preferencesDataStore(name = "audio_settings")
 
 enum class NormalizationLevel {
     LOW, NORMAL, HIGH

@@ -2,18 +2,17 @@
 
 package com.soundly.ui.dynamicisland
 
-import android.os.Build
+import com.soundly.ui.componentes.rememberAmbientClock
+import com.soundly.ui.componentes.ambientPulse
+import com.soundly.ui.componentes.ambientPhase
+import com.soundly.ui.componentes.AMBIENT_SMOOTH_FRAME_MS
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.SpringSpec
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -36,7 +35,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,7 +49,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -73,7 +70,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,7 +100,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -136,8 +131,6 @@ import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
 import com.soundly.ui.theme.soundlySoftShadow
 import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -739,16 +732,7 @@ private fun IdleCapsuleContent(
     palette: IslandVisualPalette,
     deadZoneDp: Float,
 ) {
-    val pulseTransition = rememberInfiniteTransition(label = "diIdlePulse")
-    val dotAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "diIdleDot",
-    )
+    val clock = rememberAmbientClock()
 
     Row(
         modifier = Modifier
@@ -766,7 +750,7 @@ private fun IdleCapsuleContent(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(palette.accent.copy(alpha = dotAlpha)),
+                    .drawBehind { drawRect(palette.accent, alpha = 0.35f + 0.5f * ambientPulse(clock.longValue, 4_400)) },
             )
             Icon(
                 imageVector = Icons.Rounded.MusicNote,
@@ -1473,16 +1457,7 @@ private fun AudioWaveformBars(
         return
     }
 
-    val transition = rememberInfiniteTransition(label = "diWaveform")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "diWavePhase",
-    )
+    val clock = rememberAmbientClock(frameMs = AMBIENT_SMOOTH_FRAME_MS)
 
     Canvas(modifier = modifier) {
         if (size.width < 2f || size.height < 2f) return@Canvas
@@ -1492,6 +1467,7 @@ private fun AudioWaveformBars(
         for (i in 0 until count) {
             // Mezcla de dos armónicos con desfase por barra para una onda musical viva y orgánica.
             val offset = i * 1.18f
+            val phase = ambientPhase(clock.longValue, 1_250) * (2f * PI).toFloat()
             val wave1 = sin(phase + offset) * 0.5f + 0.5f
             val wave2 = sin(phase * 2f - offset * 0.7f) * 0.5f + 0.5f
             val amp = (0.24f + 0.76f * (wave1 * 0.65f + wave2 * 0.35f)).coerceIn(0.22f, 1f)

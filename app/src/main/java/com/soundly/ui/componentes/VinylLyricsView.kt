@@ -171,10 +171,12 @@ internal fun VinylLyricsStage(
         lines = modernLyricLines,
     )
 
-    val isCanvasStyle = (lyricsStyle == LyricsStyle.MOCHI_WRITING &&
-        SoundlyLineScriptAdapter.canRender(state.lyrics, modernLyricLines)) ||
-        (lyricsStyle == LyricsStyle.CONSTELLATION &&
-            SoundlyConstellationAdapter.canRender(state.lyrics, modernLyricLines))
+    val isCanvasStyle = remember(lyricsStyle, state.lyrics, modernLyricLines) {
+        (lyricsStyle == LyricsStyle.MOCHI_WRITING &&
+            SoundlyLineScriptAdapter.canRender(state.lyrics, modernLyricLines)) ||
+            (lyricsStyle == LyricsStyle.CONSTELLATION &&
+                SoundlyConstellationAdapter.canRender(state.lyrics, modernLyricLines))
+    }
 
     // Completely transparent container so the player's continuous vertical backdrop flows
     // seamlessly across the header, lyrics stage, and bottom bar with zero contrast seams.
@@ -193,7 +195,7 @@ internal fun VinylLyricsStage(
             LyricsPanel(
                 state = state,
                 subLines = translationUi.subLines,
-                playheadMs = state.positionMs,
+                position = rememberPlayhead(state),
                 isPlaying = state.isPlaying && !preview,
                 onSeekToLine = onSeek,
                 trackKey = state.currentSongId,
@@ -250,11 +252,11 @@ internal fun MiniSpinningVinyl(
     modifier: Modifier = Modifier,
 ) {
     val rotation = remember { mutableFloatStateOf(0f) }
-    var velocity by remember { mutableFloatStateOf(0f) }
+    val velocity = remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(spinning) {
-        if (!spinning && velocity < 0.2f) {
-            velocity = 0f
+        if (!spinning && velocity.floatValue < 0.2f) {
+            velocity.floatValue = 0f
             return@LaunchedEffect
         }
         var previous = withFrameNanos { it }
@@ -264,10 +266,10 @@ internal fun MiniSpinningVinyl(
             previous = now
             val target = if (spinning) MINI_VINYL_TARGET_DEG_PER_SEC else 0f
             val tau = if (spinning) MINI_VINYL_SPIN_UP_TAU else MINI_VINYL_COAST_TAU
-            velocity += (target - velocity) * (1f - exp(-dt / tau))
-            rotation.floatValue = (rotation.floatValue + velocity * dt) % 360f
-            if (!spinning && velocity < 0.2f) {
-                velocity = 0f
+            velocity.floatValue += (target - velocity.floatValue) * (1f - exp(-dt / tau))
+            rotation.floatValue = (rotation.floatValue + velocity.floatValue * dt) % 360f
+            if (!spinning && velocity.floatValue < 0.2f) {
+                velocity.floatValue = 0f
                 break
             }
         }

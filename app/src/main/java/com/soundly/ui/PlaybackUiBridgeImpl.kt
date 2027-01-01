@@ -5,16 +5,15 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
-import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.media3.common.util.UnstableApi
 import com.soundly.player.PlaybackUiBridge
 import com.soundly.player.PlayerUiState
 import com.soundly.ui.componentes.seedArtworkMeshCache
 import com.soundly.ui.componentes.seedDominantColorCache
 import com.soundly.ui.componentes.seedPlayerTintCache
-import com.soundly.ui.widgets.MusicWidget
+import com.soundly.ui.widgets.WidgetCatalogLoader
 import com.soundly.ui.widgets.WidgetPresence
+import com.soundly.ui.widgets.WidgetStateKeys
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -33,6 +32,9 @@ import javax.inject.Singleton
 class PlaybackUiBridgeImpl @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : PlaybackUiBridge {
+
+    private var lastCatalogSongId: Long? = null
+    private var lastCatalogFavorite: Boolean? = null
 
     override suspend fun refreshWidgetPresence() {
         WidgetPresence.refreshFromSystem(context)
@@ -55,26 +57,27 @@ class PlaybackUiBridgeImpl @Inject constructor(
         revision: Int,
     ) {
         try {
-            val manager = GlanceAppWidgetManager(context)
-            val ids = manager.getGlanceIds(MusicWidget::class.java)
-            if (ids.isEmpty()) {
-                WidgetPresence.setHasWidgets(false)
-                return
+            WidgetCatalogLoader.refreshAllPlayerWidgets(context) { prefs ->
+                prefs[WidgetStateKeys.TITLE] = stateSnapshot.title
+                prefs[WidgetStateKeys.ARTIST] = stateSnapshot.artist
+                prefs[WidgetStateKeys.IS_PLAYING] = stateSnapshot.isPlaying
+                prefs[WidgetStateKeys.POSITION] = positionMs
+                prefs[WidgetStateKeys.DURATION] = durationMs
+                prefs[WidgetStateKeys.IS_FAVORITE] = stateSnapshot.isCurrentSongFavorite
+                prefs[WidgetStateKeys.IS_SHUFFLE] = stateSnapshot.isShuffleEnabled
+                prefs[WidgetStateKeys.REPEAT_MODE] = stateSnapshot.repeatMode
+                prefs[WidgetStateKeys.BG_COLOR] = stateSnapshot.currentBackgroundColor
+                prefs[WidgetStateKeys.REVISION] = revision
             }
 
-            val widget = MusicWidget()
-            for (glanceId in ids) {
-                updateAppWidgetState(context, glanceId) { prefs ->
-                    prefs[MusicWidget.KEY_TITLE] = stateSnapshot.title
-                    prefs[MusicWidget.KEY_ARTIST] = stateSnapshot.artist
-                    prefs[MusicWidget.KEY_IS_PLAYING] = stateSnapshot.isPlaying
-                    prefs[MusicWidget.KEY_POSITION] = positionMs
-                    prefs[MusicWidget.KEY_DURATION] = durationMs
-                    prefs[MusicWidget.KEY_IS_FAVORITE] = stateSnapshot.isCurrentSongFavorite
-                    prefs[MusicWidget.KEY_BG_COLOR] = stateSnapshot.currentBackgroundColor
-                    prefs[MusicWidget.KEY_REVISION] = revision
+            val trackOrFavChanged = lastCatalogSongId != stateSnapshot.currentSongId ||
+                lastCatalogFavorite != stateSnapshot.isCurrentSongFavorite
+            if (trackOrFavChanged) {
+                lastCatalogSongId = stateSnapshot.currentSongId
+                lastCatalogFavorite = stateSnapshot.isCurrentSongFavorite
+                if (WidgetPresence.hasCatalogWidgetsCached()) {
+                    WidgetCatalogLoader.refreshAllCatalogWidgets(context, forceReload = true)
                 }
-                widget.update(context, glanceId)
             }
         } catch (c: CancellationException) {
             throw c

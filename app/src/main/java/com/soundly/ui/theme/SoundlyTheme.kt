@@ -26,6 +26,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
@@ -42,7 +44,9 @@ import ui.feice.mochi.effect.content.MochiThemeRevealState
 import ui.feice.mochi.effect.content.rememberMochiThemeRevealState
 import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import ui.feice.mochi.theme.ColorSchemeMode
+import ui.feice.mochi.theme.LocalMochiControlPalette
 import ui.feice.mochi.theme.MochiColorScheme
+import ui.feice.mochi.theme.MochiControlPalette
 import ui.feice.mochi.theme.MochiGraphics
 import ui.feice.mochi.theme.MochiMaterials
 import ui.feice.mochi.theme.MochiTextStyles
@@ -280,7 +284,22 @@ fun SoundlyTheme(
                     motionScheme = MotionScheme.expressive(),
                     typography = resolvedTypography,
                 ) {
+                    val baseControlPalette = LocalMochiControlPalette.current
+                    val resolvedControlPalette = remember(baseControlPalette, isDark, animatedMochiColors.primary) {
+                        val primaryLum = animatedMochiColors.primary.luminance()
+                        if (isDark && primaryLum > 0.55f) {
+                            // MochiSwitch usa thumb blanco por defecto; oscurecer el track cuando primary es
+                            // blanco (monocromático oscuro) o pastel claro evita que el switch se vea plano.
+                            val darkenAmount = ((primaryLum - 0.55f) / 0.45f).coerceIn(0.24f, 0.50f)
+                            val trackColor = lerp(animatedMochiColors.primary, Color(0xFF141416), darkenAmount)
+                            baseControlPalette?.copy(switchTrack = trackColor)
+                                ?: MochiControlPalette(thumb = Color.White, switchTrack = trackColor)
+                        } else {
+                            baseControlPalette
+                        }
+                    }
                     CompositionLocalProvider(
+                        LocalMochiControlPalette provides resolvedControlPalette,
                         LocalIsDarkTheme provides isDark,
                         LocalMochiThemeRevealState provides revealState,
                         LocalVisualEffects provides resolvedEffects,

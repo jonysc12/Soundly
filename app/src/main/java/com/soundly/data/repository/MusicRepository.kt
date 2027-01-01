@@ -606,6 +606,9 @@ class MusicRepository @Inject constructor(
     private fun findSongOrCloud(songId: Long): Song? =
         librarySongs.value.find { it.id == songId } ?: cloudTracksMap.value[songId]?.toDomain()
 
+    /** Las que se conozcan de [ids], en el mismo orden. */
+    fun songsByIds(ids: List<Long>): List<Song> = ids.mapNotNull(::findSongOrCloud)
+
     fun resolveSongForActions(title: String, artist: String): Song? =
         librarySongs.value.firstOrNull { it.title == title && it.artist == artist }
             ?: cloudTracksMap.value.values.firstOrNull { it.title == title && it.artist == artist }?.toDomain()
@@ -1581,7 +1584,7 @@ class MusicRepository @Inject constructor(
             if (!force && !mediaStoreSyncDone) return@withLock
 
             if (!hasAudioReadPermission()) {
-                clearLocalCache()
+                // No borrar caché ni dejar favoritos/playlists/historial huérfanos en modo Online o revocación temporal.
                 mediaStoreSyncDone = true
                 return@withLock
             }

@@ -26,7 +26,7 @@ import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.subscriptionsDataStore by preferencesDataStore(name = "artist_subscriptions")
+internal val Context.subscriptionsDataStore by preferencesDataStore(name = "artist_subscriptions")
 
 internal const val GUEST_SUBSCRIPTIONS_KEY_NAME = "subscriptions_json_guest"
 internal const val LEGACY_SUBSCRIPTIONS_KEY_NAME = "subscriptions_json"

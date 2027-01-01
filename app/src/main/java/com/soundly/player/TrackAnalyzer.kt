@@ -109,8 +109,11 @@ class TrackAnalyzer {
 
             analysisExecutor.execute {
                 try {
+                    val localCandidate = if (song.path.startsWith("file:", ignoreCase = true)) {
+                        android.net.Uri.parse(song.path).path ?: song.path
+                    } else song.path
                     val pathToAnalyze = when {
-                        File(song.path).exists() -> song.path
+                        File(localCandidate).exists() -> localCandidate
                         !resolvedStreamUrl.isNullOrBlank() && !resolvedStreamUrl.contains("youtube.com/watch") -> resolvedStreamUrl
                         song.path.startsWith("http") && !song.path.contains("youtube.com/watch") && !song.path.contains("youtu.be/") -> song.path
                         else -> null

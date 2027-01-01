@@ -115,6 +115,10 @@ class OnnxAnalyzer private constructor(private val appContext: Context) {
             } catch (e: Exception) {
                 Log.e(TAG, "Error inicializando BeatSession ONNX", e)
                 null
+            } catch (e: LinkageError) {
+                // Sin la librería nativa en este teléfono queda el análisis heurístico; no es motivo para cerrar la app.
+                Log.e(TAG, "Librería nativa de ONNX no disponible", e)
+                null
             }
         }
     }

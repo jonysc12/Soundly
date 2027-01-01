@@ -1,10 +1,14 @@
 package com.soundly.feature.library.components
 
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.LaunchedEffect
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
@@ -51,8 +55,10 @@ import com.soundly.cloud.CloudRepository
 import com.soundly.cloud.ResultType
 import com.soundly.data.model.Album
 import com.soundly.data.model.Artist
+import com.soundly.data.model.FolderSummary
 import com.soundly.data.model.Playlist
 import com.soundly.data.model.Song
+import com.soundly.data.repository.CacheDownloadRepository
 import com.soundly.data.repository.MusicRepository
 import com.soundly.data.repository.SubscriptionRepository
 import com.soundly.data.spotify.LocalCloudPlaylistStore
@@ -74,7 +80,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 private val YT_THUMB_VIDEO_ID_REGEX = Regex("/(?:vi|vi_webp)/([A-Za-z0-9_-]{11})/")
-private val IGNORED_ALBUM_TITLES = setOf("Cloud Album", "Soundly Cloud", "<unknown>", "YouTube Music", "YouTube")
+private val YT_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+private val IGNORED_ALBUM_TITLES = setOf("Cloud Album", "Soundly Cloud", "Orem Cloud", "Oren Cloud", "<unknown>", "YouTube Music", "YouTube")
 private val MediaActionArtworkShape = RoundedCornerShape(16.dp)
 
 @Immutable
@@ -109,6 +116,7 @@ fun Modifier.mediaItemClickable(
     enabled: Boolean = true,
     onMenuAt: ((Rect?) -> Unit)? = null,
     previewBacking: MediaPreviewBacking = MediaPreviewBacking.Freeform,
+    interactionSource: MutableInteractionSource? = null,
 ): Modifier {
     val anchor = remember(previewBacking) { MediaMenuAnchor(previewBacking) }
     return then(anchor.modifier).mediaItemClickable(
@@ -118,9 +126,11 @@ fun Modifier.mediaItemClickable(
         onLongClick = onLongClick,
         enabled = enabled,
         onMenuAt = onMenuAt,
+        interactionSource = interactionSource,
     )
 }
 
+/** Con [interactionSource], el elemento pinta su propia pulsación y no lleva la onda de Material. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Modifier.mediaItemClickable(
@@ -130,11 +140,14 @@ internal fun Modifier.mediaItemClickable(
     onLongClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     onMenuAt: ((Rect?) -> Unit)? = null,
+    interactionSource: MutableInteractionSource? = null,
 ): Modifier {
     val actions = LocalMediaActions.current
     val prepare = LocalMediaActionPreparation.current
     val haptic = LocalHapticFeedback.current
     return combinedClickable(
+        interactionSource = interactionSource,
+        indication = if (interactionSource == null) LocalIndication.current else null,
         enabled = enabled,
         onClick = onClick,
         onLongClick = {
@@ -160,11 +173,15 @@ class MediaActionsViewModel @Inject constructor(
     private val sharing: SongSharing,
     private val subscriptions: SubscriptionRepository,
     private val localPlaylists: com.soundly.data.spotify.LocalCloudPlaylistStore,
+    private val cacheDownloads: CacheDownloadRepository,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
     val playlists = repository.userPlaylistsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val favorites = repository.favoriteSongIdsFlow
     val memberships = repository.playlistMembershipBySongFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    val singleDownloadProgress = cacheDownloads.singleSongDownloadProgress
+    val singleDownloadedVideoIds = cacheDownloads.singleDownloadedVideoIds
+    val allDownloadedVideoIds = cacheDownloads.allDownloadedVideoIds
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
     val albumFavorites = repository.favoriteAlbumIdsFlow
@@ -294,11 +311,50 @@ class MediaActionsViewModel @Inject constructor(
         when (item) {
             is Album -> catalog.songsByAlbumId[item.id]?.let { if (it.isNotEmpty()) return it }
             is Artist -> catalog.songsByArtistId[item.id]?.let { if (it.isNotEmpty()) return it }
+            is FolderSummary -> return catalog.songsByFolderPath[item.path].orEmpty()
             is Playlist -> {
+                if (item.id == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) {
+                    val cached = cacheDownloads.getCachedSongs(CacheDownloadRepository.SINGLE_DOWNLOADS_KEY).orEmpty()
+                    return cached.map { s ->
+                        Song(
+                            id = s.id.hashCode().toLong(),
+                            title = s.title,
+                            artist = s.artist,
+                            artistId = 0L,
+                            album = s.album,
+                            albumId = 0L,
+                            dateAdded = 0L,
+                            duration = s.durationSeconds * 1000L,
+                            path = s.streamUrl?.let { raw ->
+                                if (raw.startsWith("file:", ignoreCase = true)) android.net.Uri.parse(raw).path ?: raw else raw
+                            } ?: s.videoUrl.ifBlank { "https://music.youtube.com/watch?v=${s.id}" },
+                            thumbnailUrl = s.thumbnailUrl,
+                        )
+                    }
+                }
                 val local = repository.getSongsForPlaylist(item.id).first()
                 if (local.isNotEmpty() || item.id.startsWith("playlist_") || item.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID) return local
             }
             is CloudHomeItem -> {
+                if (item.id == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) {
+                    val cached = cacheDownloads.getCachedSongs(CacheDownloadRepository.SINGLE_DOWNLOADS_KEY).orEmpty()
+                    return cached.map { s ->
+                        Song(
+                            id = s.id.hashCode().toLong(),
+                            title = s.title,
+                            artist = s.artist,
+                            artistId = 0L,
+                            album = s.album,
+                            albumId = 0L,
+                            dateAdded = 0L,
+                            duration = s.durationSeconds * 1000L,
+                            path = s.streamUrl?.let { raw ->
+                                if (raw.startsWith("file:", ignoreCase = true)) android.net.Uri.parse(raw).path ?: raw else raw
+                            } ?: s.videoUrl.ifBlank { "https://music.youtube.com/watch?v=${s.id}" },
+                            thumbnailUrl = s.thumbnailUrl,
+                        )
+                    }
+                }
                 if (item.id.startsWith("local_album:")) {
                     val albumId = item.id.substringAfter(':').toLongOrNull()
                     return if (albumId != null) catalog.songsByAlbumId[albumId].orEmpty() else emptyList()
@@ -427,6 +483,40 @@ class MediaActionsViewModel @Inject constructor(
     fun hide(song: Song) {
         viewModelScope.launch { repository.hideSong(song.id) }
     }
+
+    fun resolveYouTubeVideoId(song: Song): String? {
+        val fromPath = youtubeShareUrl(song.path, cloud.findVideoIdByHash(song.id))?.substringAfter("v=")
+        if (!fromPath.isNullOrBlank() && YT_VIDEO_ID_REGEX.matches(fromPath)) return fromPath
+        return cloud.findVideoIdByHash(song.id)?.takeIf { YT_VIDEO_ID_REGEX.matches(it) }
+    }
+
+    fun downloadSong(song: Song) {
+        val videoId = resolveYouTubeVideoId(song) ?: return
+        val cached = cloud.getCachedSong(videoId)
+        val cloudSong = com.soundly.cloud.Song(
+            id = videoId,
+            title = song.title.ifBlank { cached?.title.orEmpty() },
+            artist = song.artist.ifBlank { cached?.artist.orEmpty() },
+            album = song.album.ifBlank { cached?.album.orEmpty() },
+            duration = cached?.duration.orEmpty(),
+            thumbnailUrl = song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: cached?.thumbnailUrl.orEmpty(),
+            streamUrl = null,
+            videoUrl = "https://music.youtube.com/watch?v=$videoId",
+            durationSeconds = (song.duration / 1000L).takeIf { it > 0L } ?: cached?.durationSeconds ?: 0L,
+        )
+        viewModelScope.launch {
+            runCatching { persist(song) }
+            cacheDownloads.downloadSingleSong(cloudSong)
+        }
+    }
+
+    fun cancelSongDownload(videoId: String) {
+        cacheDownloads.cancelSingleSongDownload(videoId)
+    }
+
+    fun removeDownloadedSong(videoId: String) {
+        cacheDownloads.removeSingleSong(videoId)
+    }
 }
 
 internal fun CloudHomeItem.toActionSong() = Song(
@@ -535,11 +625,19 @@ private fun MediaItemActionsHostContent(
         val localAlbumFavorites by viewModel.albumFavorites.collectAsStateWithLifecycle()
         val localArtistFavorites by viewModel.artistFavorites.collectAsStateWithLifecycle()
         val followed by viewModel.followedArtists.collectAsStateWithLifecycle()
+        var deleteRequested by remember(item) { mutableStateOf(false) }
         var showDeletePlaylistDialog by remember(item) { mutableStateOf(false) }
+        LaunchedEffect(deleteRequested, showDeletePlaylistDialog) {
+            if (deleteRequested && !showDeletePlaylistDialog) {
+                delay(DIALOG_EXIT_MS)
+                onDismiss()
+            }
+        }
         var isDeletingPlaylist by remember(item) { mutableStateOf(false) }
         val deletablePlaylist: Pair<String, String>? = remember(item, userPlaylists) {
             when (item) {
                 is Playlist -> {
+                    if (item.id == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) return@remember null
                     val cleanId = item.id.removePrefix("VL")
                     val isOwnedLocal = item.id.startsWith(MusicRepository.USER_PLAYLIST_ID_PREFIX) ||
                         item.id.startsWith(LocalCloudPlaylistStore.ID_PREFIX)
@@ -550,6 +648,7 @@ private fun MediaItemActionsHostContent(
                     } else null
                 }
                 is CloudHomeItem -> {
+                    if (item.id == CacheDownloadRepository.SINGLE_DOWNLOADS_PLAYLIST_ID) return@remember null
                     if (item.type == ResultType.PLAYLIST) {
                         val cleanId = item.id.removePrefix("VL")
                         val owned = cleanId.startsWith("PL") &&
@@ -591,7 +690,8 @@ private fun MediaItemActionsHostContent(
             item is Playlist || (item is CloudHomeItem && item.type == ResultType.PLAYLIST) -> Icons.AutoMirrored.Rounded.QueueMusic
             else -> Icons.Rounded.MusicNote
         }
-        MediaContextMenuDialog(
+        // El menú es una ventana aparte que taparía el diálogo: se retira en cuanto se pide borrar.
+        if (!deleteRequested) MediaContextMenuDialog(
             itemKey = item,
             onDismissRequest = onDismiss,
             origin = request.origin,
@@ -666,7 +766,10 @@ private fun MediaItemActionsHostContent(
                     text = stringResource(R.string.menu_delete_playlist),
                     icon = Icons.Rounded.Delete,
                     tintOverride = MaterialTheme.colorScheme.error,
-                    onClick = { showDeletePlaylistDialog = true }
+                    onClick = {
+                        showDeletePlaylistDialog = true
+                        deleteRequested = true
+                    }
                 )
             }
         }

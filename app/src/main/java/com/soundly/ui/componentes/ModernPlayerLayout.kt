@@ -6,6 +6,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.rounded.Person
 import com.soundly.R
+import com.soundly.player.LyricsRequestEffect
 import ui.feice.mochi.basic.mochiSheetBackdrop
 import androidx.activity.compose.BackHandler
 import androidx.core.content.FileProvider
@@ -15,7 +16,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionScope
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -23,7 +24,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.animateColorAsState
+
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -45,7 +46,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.foundation.layout.BoxWithConstraints
+
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -97,8 +98,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.soundly.ui.theme.rememberSoundlyBackdrop
@@ -107,8 +110,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -137,6 +140,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.ui.unit.Dp
@@ -175,9 +179,12 @@ import com.soundly.feature.library.components.MediaMenuPresentation
 import com.soundly.feature.library.components.SongOverflowMenu
 import com.soundly.data.repository.ProgressBarType
 import com.soundly.data.repository.AnimationSpeed
+import com.soundly.ui.componentes.ai.DirectorPresentation
+import com.soundly.ui.componentes.ai.LocalOpenSoundlyChat
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -231,6 +238,40 @@ private data class PortraitLayoutCache(
     val controlSpreadPx: Int = 0,
     val heroHeight: Dp = 0.dp,
 )
+
+/** El hueco de la carátula y los créditos, y la holgura de controles con la que se midió. */
+private data class PortraitSlot(
+    val widthPx: Int,
+    val heightPx: Int,
+    val spreadPx: Int,
+    val measured: Boolean,
+)
+
+/** Lo que medirá el hueco, para que el primer fotograma ya salga en su sitio. */
+private fun estimatedPortraitSlot(
+    density: Density,
+    windowWidth: Dp,
+    windowHeight: Dp,
+    systemBars: Dp,
+    hasLyricStrip: Boolean,
+    spreadPx: Int,
+): PortraitSlot = with(density) {
+    val deck = (if (hasLyricStrip) STRIP_LINE_HEIGHT else 0.dp) + PORTRAIT_DECK_HEIGHT
+    val width = dpMin((windowWidth - PLAYER_GUTTER * 2).coerceAtLeast(0.dp), PLAYER_MAX_WIDTH)
+    val height = windowHeight - systemBars - DISMISS_STRIP_HEIGHT - deck - ART_BOX_TOP_PAD - 18.dp
+    PortraitSlot(
+        widthPx = width.roundToPx(),
+        heightPx = (height.roundToPx() - spreadPx).coerceAtLeast(0),
+        spreadPx = spreadPx,
+        measured = false,
+    )
+}
+
+/** Alto de los controles de abajo sin la tira de letra ni la holgura. */
+private val PORTRAIT_DECK_HEIGHT = 298.dp
+
+/** Lo que esperan los paneles a prepararse desde que el reproductor terminó de abrirse. */
+internal const val PANEL_PREPARE_DELAY_MS = 500L
 
 private var realPortraitCache = PortraitLayoutCache()
 private var lastHeroSettled = false
@@ -341,18 +382,19 @@ internal class PlayerScrub {
 }
 
 @Composable
-internal fun rememberPlayerScrub(trackId: Long?, positionMs: Long, durationMs: Long): PlayerScrub {
+internal fun rememberPlayerScrub(trackId: Long?, position: () -> Long, durationMs: Long): PlayerScrub {
     val scrub = remember { PlayerScrub() }
+    val latestPosition by rememberUpdatedState(position)
 
     LaunchedEffect(trackId) { scrub.pendingSeek = null }
     // Released when the player's own position agrees with where the handle was
     // dropped — and a few seconds later whether it agrees or not.
-    LaunchedEffect(positionMs, scrub.pendingSeek) {
+    LaunchedEffect(scrub.pendingSeek, durationMs) {
         val target = scrub.pendingSeek ?: return@LaunchedEffect
         if (durationMs <= 0) return@LaunchedEffect
-        if (abs(positionMs - (target * durationMs).toLong()) < SEEK_SETTLE_TOLERANCE_MS) {
-            scrub.pendingSeek = null
-        }
+        snapshotFlow { latestPosition() }
+            .first { abs(it - (target * durationMs).toLong()) < SEEK_SETTLE_TOLERANCE_MS }
+        scrub.pendingSeek = null
     }
     LaunchedEffect(scrub.pendingSeek) {
         if (scrub.pendingSeek == null) return@LaunchedEffect
@@ -534,13 +576,7 @@ fun ModernPlayerLayout(
     showLyricsPreview: Boolean = true,
     fullBleedArtwork: Boolean = true,
     colorScheme: PlayerColorScheme,
-    animatedContainerColor: Color,
-    animatedOnColor: Color,
-    animatedSubColor: Color,
-    animatedTertiaryColor: Color,
-    animatedButtonSurface: Color,
-    sharedTransitionScope: SharedTransitionScope,
-    animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope,
+    containerColor: () -> Color,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: PlaybackViewModel = hiltViewModel()
@@ -619,11 +655,8 @@ fun ModernPlayerLayout(
             }
         }
     }
-    val playerTint by animateColorAsState(
-        targetValue = artworkTint,
-        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
-        label = "playerTint",
-    )
+    // Llega como valor a decenas de textos y glifos: cada paso los recompone.
+    val playerTint = rememberSteppedColor(artworkTint, durationMs = 360)
 
     // The device volume behind the volume capsule.
     val volume = rememberPlayerVolume()
@@ -654,7 +687,8 @@ fun ModernPlayerLayout(
 
     if (showSleepSheet) {
         SleepTimerSheet(
-            remainingMs = state.sleepRemainingMs,
+            endsAtMs = state.sleepTimerEndsAtMs,
+            durationMs = state.sleepTimerDurationMs,
             onSelect = onSleepTimerSelected,
             onCancelTimer = onSleepTimerCancel,
             onDismiss = { showSleepSheet = false }
@@ -696,6 +730,7 @@ fun ModernPlayerLayout(
             onDeleteSong = { onHideSong(currentSong.id) },
             onOpenSleepTimer = { showSleepSheet = true },
             onViewQueue = com.soundly.feature.library.components.LocalMediaNavigation.current?.openQueue,
+            onOpenSoundlyAi = LocalOpenSoundlyChat.current,
             onEditClick = { showEditSheet = true },
             showDeleteOption = false,
             origin = menuOrigin,
@@ -704,10 +739,10 @@ fun ModernPlayerLayout(
     }
 
     CompositionLocalProvider(LocalPlayerTint provides playerTint) {
-        BoxWithConstraints(
+        PlayerViewportBox(
             modifier = modifier
                 .fillMaxSize()
-                .background(animatedContainerColor)
+                .drawBehind { drawRect(containerColor()) }
         ) {
             val landscape = maxWidth > maxHeight && maxWidth >= LANDSCAPE_PLAYER_MIN_WIDTH
             if (landscape) {
@@ -839,11 +874,10 @@ private fun LyricsPanelSlot(
     modifier: Modifier = Modifier,
 ) {
     val visible = lyricsOpen && collapseDone
-    LaunchedEffect(visible) { }
+    val playhead = rememberPlayhead(state)
     Box(
         modifier = modifier
             .graphicsLayer { alpha = if (visible) panelFade() else 0f }
-            .then(if (visible) Modifier else Modifier.offset(x = 100_000.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -853,7 +887,7 @@ private fun LyricsPanelSlot(
         LyricsPanel(
             state = state,
             subLines = translationUi.subLines,
-            playheadMs = state.positionMs,
+            position = playhead,
             isPlaying = state.isPlaying,
             onSeekToLine = { ms -> onSeekToLine(ms) },
             trackKey = trackKey,
@@ -920,8 +954,7 @@ private fun InlineQueueSlot(
             .graphicsLayer {
                 alpha = if (queueSlide() <= 0.01f) 0f else panelFade()
                 translationY = if (visible) (1f - queueSlide()) * 26.dp.toPx() else 0f
-            }
-            .then(if (visible) Modifier else Modifier.offset(x = 100_000.dp)),
+            },
     ) {
         InlineQueue(
             queue = state.queue,
@@ -1156,7 +1189,9 @@ private fun PortraitPlayerBody(
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
 
-    val lyrics = remember(state.lyrics) { syncedLinesOf(state) }
+    val canStagePanels = rememberCanStageContent()
+    val playerSettled = LocalMusicVideoPresented.current
+    val playerAwake = LocalPlayerAwake.current
     val hasLyrics = state.lyrics.syncedLines.isNotEmpty() ||
         state.lyrics.structuredLines.isNotEmpty() ||
         !state.lyrics.plainText.isNullOrBlank()
@@ -1213,7 +1248,7 @@ private fun PortraitPlayerBody(
             cached
         } else {
             val contentW = dpMin((windowWidth - PLAYER_GUTTER * 2).coerceAtLeast(0.dp), PLAYER_MAX_WIDTH)
-            val deckBase = (if (hasLyricStrip) STRIP_LINE_HEIGHT else 0.dp) + 298.dp
+            val deckBase = (if (hasLyricStrip) STRIP_LINE_HEIGHT else 0.dp) + PORTRAIT_DECK_HEIGHT
             val heroBoxRoom = (windowHeight - statusBarTop - navBarBottom - DISMISS_STRIP_HEIGHT - deckBase - ART_BOX_TOP_PAD - 18.dp).coerceAtLeast(0.dp)
             val wantArt = dpMin(contentW / mediaAspect, heroBoxRoom - ART_TITLE_GAP - HEADER_HEIGHT).coerceAtLeast(0.dp)
             val rawSlack = (heroBoxRoom - wantArt - ART_TITLE_GAP - HEADER_HEIGHT).coerceAtLeast(0.dp)
@@ -1249,8 +1284,9 @@ private fun PortraitPlayerBody(
     val queueSlide = remember { mutableFloatStateOf(0f) }
     var queueDragging by remember { mutableStateOf(false) }
     var queueReleased by remember { mutableIntStateOf(0) }
-    val scrub = rememberPlayerScrub(trackKey, state.positionMs, state.durationMs)
-    val shown: () -> Float = { scrub.shown(state.positionMs, state.durationMs) }
+    val playhead = rememberPlayhead(state)
+    val scrub = rememberPlayerScrub(trackKey, playhead, state.durationMs)
+    val shown: () -> Float = { scrub.shown(playhead(), state.durationMs) }
 
     LaunchedEffect(queueOpen, queueDragging, queueReleased) {
         if (queueDragging) return@LaunchedEffect
@@ -1321,7 +1357,10 @@ private fun PortraitPlayerBody(
             (queueOpen || queueDragging || queueSlide.floatValue > 0.001f)
         if (queueOwnsCollapse) queueSlide.floatValue else animatedCollapse.value
     }
+    // Los umbrales van derivados: leer aquí el avance recompondría el reproductor en cada fotograma del recorrido.
     val collapseAtRest by remember { derivedStateOf { p() == 0f } }
+    val nearlyExpanded by remember { derivedStateOf { p() < 0.01f } }
+    val queueAtRest by remember { derivedStateOf { queueSlide.floatValue <= 0.001f } }
     val collapseDone by remember { derivedStateOf { p() >= 1f } }
     val queueVisible by remember {
         derivedStateOf {
@@ -1340,6 +1379,8 @@ private fun PortraitPlayerBody(
             )
         }
     }
+
+    val panelShown by remember { derivedStateOf { panelFade.value > 0.001f } }
 
     // Panel controls: a fresh visit always starts with the half player present.
     var lyricsControlsOpen by remember { mutableStateOf(false) }
@@ -1361,6 +1402,7 @@ private fun PortraitPlayerBody(
         queueSelection.clear()
     }
     val toggleLyrics: () -> Unit = if (lyricsOpen) closeLyrics else openLyrics
+    LyricsRequestEffect(openLyrics)
     val toggleQueue: () -> Unit = {
         val opening = !queueOpen
         if (opening && lyricsOpen) queueSlide.floatValue = 1f
@@ -1370,11 +1412,15 @@ private fun PortraitPlayerBody(
         if (opening) closeLyrics()
     }
 
-    BackHandler(enabled = lyricsOpen || queueOpen) {
-        if (queueOpen) {
-            if (queueSelection.active) queueSelection.clear() else closeQueue()
-        } else if (lyricsOpen) {
-            closeLyrics()
+    // Se registra al abrir el panel: el reproductor se monta antes de verse, y el último en registrarse es quien
+    // atiende el gesto de volver.
+    if (lyricsOpen || queueOpen) {
+        BackHandler {
+            if (queueOpen) {
+                if (queueSelection.active) queueSelection.clear() else closeQueue()
+            } else if (lyricsOpen) {
+                closeLyrics()
+            }
         }
     }
 
@@ -1449,13 +1495,14 @@ private fun PortraitPlayerBody(
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "heroCanvas",
     )
-    val bannerShade = artworkShade * heroT
-    val topShade = if (lyricsOpen || queueOpen) {
-        maxOf(0.32f, artworkShade)
-    } else if (preview) {
-        bannerShade * 0.5f
-    } else {
-        bannerShade
+    val topShade: () -> Float = {
+        if (lyricsOpen || queueOpen) {
+            maxOf(0.32f, artworkShade)
+        } else if (preview) {
+            artworkShade * heroT * 0.5f
+        } else {
+            artworkShade * heroT
+        }
     }
 
     val songBackdropKey = remember(state.currentSongId, state.artworkUri, state.title) {
@@ -1463,10 +1510,9 @@ private fun PortraitPlayerBody(
     }
     val liveBackdrop = remember(songBackdropKey) { LiveBackdropController() }
     liveBackdrop.updateMode(videoMode = videoMode, animatedArtwork = animatedArtwork)
-    val liveBackdropFrame = liveBackdrop.frame
 
     val playerBackdrop = rememberSoundlyBackdrop(background = Color(0xFF0D0D0F))
-    val blurBackdropActive = (lyricsOpen || queueOpen) && panelFade.value > 0.001f
+    val blurBackdropActive = (lyricsOpen || queueOpen) && panelShown
     val softenedChrome = !blurBackdropActive
 
     androidx.compose.runtime.CompositionLocalProvider(
@@ -1489,22 +1535,25 @@ private fun PortraitPlayerBody(
                 .fillMaxSize()
                 .mochiBackdropSource(playerBackdrop),
         ) {
-            FullArtworkBackdrop(
-                artworkUri = state.artworkUri,
-                modifier = Modifier.fillMaxSize(),
-                seam = heroHeight,
-                seamProvider = {
-                    val share = if (heroHeight > 0.dp && playerBounds.width > 0) heroT else 0f
-                    val collapse = (1f - p()).coerceIn(0f, 1f)
-                    heroHeight * (share * collapse * collapse)
-                },
-                artworkBitmap = resolvedArtworkBitmap,
-                liveFrame = liveBackdropFrame,
-                liveRevision = liveBackdrop.revision,
-                songKey = songBackdropKey,
-            )
+            // Aparte: cada fotograma de una carátula animada recompone solo el fondo.
+            IsolatedScope {
+                FullArtworkBackdrop(
+                    artworkUri = state.artworkUri,
+                    modifier = Modifier.fillMaxSize(),
+                    seam = heroHeight,
+                    seamProvider = {
+                        val share = if (heroHeight > 0.dp && playerBounds.width > 0) heroT else 0f
+                        val collapse = (1f - p()).coerceIn(0f, 1f)
+                        heroHeight * (share * collapse * collapse)
+                    },
+                    artworkBitmap = resolvedArtworkBitmap,
+                    liveFrame = liveBackdrop.frame,
+                    liveRevision = liveBackdrop.revision,
+                    songKey = songBackdropKey,
+                )
+            }
 
-            if (panelFade.value > 0.001f) {
+            if (panelShown) {
                 FullArtworkBlurBackdrop(
                     artworkUri = state.artworkUri,
                     artworkBitmap = resolvedArtworkBitmap,
@@ -1531,7 +1580,7 @@ private fun PortraitPlayerBody(
                     .height(topStrip)
                     .drawWithCache {
                         val above = statusBarTop.toPx()
-                        val shade = topScrimBrush(topShade, startY = -above, endY = size.height)
+                        val shade = topScrimBrush(topShade(), startY = -above, endY = size.height)
                         onDrawBehind {
                             drawRect(shade, Offset(0f, -above), Size(size.width, size.height + above))
                         }
@@ -1616,25 +1665,47 @@ private fun PortraitPlayerBody(
             ) {
                 // ---- Top and centre: artwork, then the credits ----
                 var controlSpreadPx by remember { mutableIntStateOf(initialPortraitMetrics.controlSpreadPx) }
-                BoxWithConstraints(
+                // El hueco se mide al colocar y se lee al componer, en vez de componer durante la medida. Mientras
+                // haya un panel de por medio vale el que había en reposo: es de donde sale la carátula y a donde
+                // vuelve, y así esconder o enseñar los controles no recompone nada aunque lo estiren.
+                val slot = remember(windowWidth, windowHeight) {
+                    mutableStateOf(
+                        estimatedPortraitSlot(density, windowWidth, windowHeight, statusBarTop + navBarBottom, hasLyricStrip, controlSpreadPx),
+                    )
+                }
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .widthIn(max = PLAYER_MAX_WIDTH)
                         .fillMaxWidth()
-                        .padding(top = ART_BOX_TOP_PAD, bottom = 18.dp),
-                ) {
-                    val maxWidthPx = constraints.maxWidth
-                    val maxHeightPx = constraints.maxHeight
+                        .padding(top = ART_BOX_TOP_PAD, bottom = 18.dp)
+                        .layout { measurable, constraints ->
+                            val atRest = collapseAtRest && !lyricsOpen && !queueOpen && !queueDragging
+                            if (atRest || !Snapshot.withoutReadObservation { slot.value.measured }) {
+                                slot.value = PortraitSlot(constraints.maxWidth, constraints.maxHeight, controlSpreadPx, measured = true)
+                            }
+                            val placeable = measurable.measure(constraints)
+                            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                        },
+                ) { IsolatedScope {
+                    val slotNow = slot.value
+                    val maxWidthPx = slotNow.widthPx
+                    val maxHeightPx = slotNow.heightPx
+                    val maxWidth = with(density) { maxWidthPx.toDp() }
+                    val maxHeight = with(density) { maxHeightPx.toDp() }
                     val artTitleGapPx = with(density) { ART_TITLE_GAP.roundToPx() }
                     val headerHeightPx = with(density) { HEADER_HEIGHT.roundToPx() }
                     val maxSpreadPx = with(density) { (CONTROL_GAP_SPREAD_MAX * 2).roundToPx() }
-                    val roomyPx = maxHeightPx + controlSpreadPx
+                    // La holgura con la que se midió este hueco, no la última pedida: van siempre emparejadas.
+                    val roomyPx = maxHeightPx + slotNow.spreadPx
                     val wantArtPx = min(
                         (maxWidthPx / mediaAspect).roundToInt(),
                         roomyPx - artTitleGapPx - headerHeightPx,
                     ).coerceAtLeast(0)
                     val wantArt = with(density) { wantArtPx.toDp() }
-                    if (!lyricsOpen && !queueOpen && !queueDragging && collapseAtRest) {
+                    if (slotNow.measured && slotNow.spreadPx == controlSpreadPx &&
+                        !lyricsOpen && !queueOpen && !queueDragging && collapseAtRest
+                    ) {
                         val rawSlackPx = (roomyPx - wantArtPx - artTitleGapPx - headerHeightPx).coerceAtLeast(0)
                         val targetSpreadPx = (rawSlackPx.coerceAtMost(maxSpreadPx) / 2) * 2
                         val diff = targetSpreadPx - controlSpreadPx
@@ -1684,9 +1755,8 @@ private fun PortraitPlayerBody(
                     // onto a panel still receives an anchor.
                     val bannerBottom = statusBarTop + topStrip + ART_BOX_TOP_PAD +
                         groupTop + fullArt + ART_TITLE_GAP / 2
-                    val bannerSettled =
-                        (!lyricsOpen && !queueOpen && !queueDragging && queueSlide.floatValue <= 0.001f) ||
-                            heroHeight == 0.dp
+                    val bannerSettled = slotNow.measured &&
+                        ((!lyricsOpen && !queueOpen && !queueDragging && queueAtRest) || heroHeight == 0.dp)
                     val effectiveHeroHeight = if (bannerSettled) bannerBottom else heroHeight
                     val heroHeightPx = with(density) { effectiveHeroHeight.roundToPx() }
                     if (bannerSettled && bannerBottom != heroHeight) {
@@ -1702,7 +1772,7 @@ private fun PortraitPlayerBody(
                                 )
                             }
                         }
-                    } else if (!preview && (realPortraitCache.widthDp != widthDpKey || realPortraitCache.controlSpreadPx != controlSpreadPx || realPortraitCache.heroHeight != heroHeight)) {
+                    } else if (slotNow.measured && !preview && (realPortraitCache.widthDp != widthDpKey || realPortraitCache.controlSpreadPx != controlSpreadPx || realPortraitCache.heroHeight != heroHeight)) {
                         SideEffect {
                             realPortraitCache = PortraitLayoutCache(
                                 widthDp = widthDpKey,
@@ -1808,18 +1878,20 @@ private fun PortraitPlayerBody(
                             // The banner dissolves into the backdrop where the card's
                             // bottom edge would have been, and firms back up into
                             // that edge as it collapses.
-                            .drawWithContent {
-                                drawContent()
+                            .drawWithCache {
                                 val shown = shownShare()
-                                if (shown > 0f) {
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(Color.Black, Color.Black.copy(alpha = 1f - shown)),
-                                            startY = size.height * (1f - HERO_FADE_FRACTION),
-                                            endY = size.height,
-                                        ),
-                                        blendMode = BlendMode.DstIn,
+                                val fade = if (shown > 0f) {
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Black, Color.Black.copy(alpha = 1f - shown)),
+                                        startY = size.height * (1f - HERO_FADE_FRACTION),
+                                        endY = size.height,
                                     )
+                                } else {
+                                    null
+                                }
+                                onDrawWithContent {
+                                    drawContent()
+                                    if (fade != null) drawRect(brush = fade, blendMode = BlendMode.DstIn)
                                 }
                             }
                             .then(
@@ -1847,6 +1919,12 @@ private fun PortraitPlayerBody(
                             preview = preview,
                             modifier = Modifier.fillMaxSize(),
                         )
+                        // Se va enseguida al encoger la carátula: en miniatura no se leería.
+                        if (!collapseDone) {
+                            DirectorPresentation(
+                                Modifier.fillMaxSize().graphicsLayer { alpha = (1f - 4f * p()).coerceIn(0f, 1f) },
+                            )
+                        }
                         // The swipe hint: which way a release would skip.
                         if (swipeHintShown && !collapseDone) {
                             val showNext = swipeHintNext
@@ -1868,42 +1946,73 @@ private fun PortraitPlayerBody(
                     }
 
                     if (viewModel != null) {
-                        if (lyricsOpen) {
-                            val modernLyricLines = remember(state.lyrics) { prepareModernLyricLines(state) }
-                            val translationUi = rememberLyricsTranslation(
-                                trackId = remember(trackKey, state.title) {
-                                    (trackKey?.toString() ?: state.title).ifBlank { "unknown" }
-                                },
-                                lines = modernLyricLines,
-                            )
-                            LyricsPanelSlot(
-                                lyricsOpen = lyricsOpen,
-                                collapseDone = collapseDone,
-                                panelFade = { panelFade.value },
-                                state = state,
-                                translationUi = translationUi,
-                                trackKey = trackKey,
-                                onSeekToLine = seekToLyric,
-                                onToggleControls = { lyricsControlsOpenInPeriod.value = !lyricsControlsOpenInPeriod.value },
-                                onVocalLevelChange = viewModel::setVocalLevel,
-                                positionNow = viewModel::positionNowMs,
-                                modifier = Modifier.fillMaxSize().padding(top = HEADER_HEIGHT),
-                            )
+                        // Los dos paneles se preparan con el reproductor ya abierto y quieto: tocar la letra o
+                        // arrastrar la cola solo los enseña, en vez de componerlos en pleno recorrido.
+                        val lyricsInput = remember(
+                            state.lyrics, state.isPlaying, state.currentSongId, state.title, state.artist,
+                            state.durationMs, state.vocalLevel, state.isVocalProcessing, state.vocalModelAvailable,
+                        ) { state }
+                        StagedContent(
+                            visible = { lyricsOpen && collapseDone },
+                            input = lyricsInput,
+                            prepare = { canStagePanels && playerSettled() },
+                            prepareDelayMs = PANEL_PREPARE_DELAY_MS,
+                            urgent = { lyricsOpen },
+                            modifier = Modifier.fillMaxSize(),
+                        ) { panelState ->
+                            val panelAwake = remember(playerAwake) { { lyricsOpen && playerAwake() } }
+                            CompositionLocalProvider(LocalPlayerAwake provides panelAwake) {
+                                val panelTrack = panelState.currentSongId
+                                val modernLyricLines = remember(panelState.lyrics) { prepareModernLyricLines(panelState) }
+                                val translationUi = rememberLyricsTranslation(
+                                    trackId = remember(panelTrack, panelState.title) {
+                                        (panelTrack?.toString() ?: panelState.title).ifBlank { "unknown" }
+                                    },
+                                    lines = modernLyricLines,
+                                )
+                                LyricsPanelSlot(
+                                    lyricsOpen = lyricsOpen,
+                                    collapseDone = collapseDone,
+                                    panelFade = { panelFade.value },
+                                    state = panelState,
+                                    translationUi = translationUi,
+                                    trackKey = panelTrack,
+                                    onSeekToLine = seekToLyric,
+                                    onToggleControls = { lyricsControlsOpenInPeriod.value = !lyricsControlsOpenInPeriod.value },
+                                    onVocalLevelChange = viewModel::setVocalLevel,
+                                    positionNow = viewModel::positionNowMs,
+                                    modifier = Modifier.fillMaxSize().padding(top = HEADER_HEIGHT),
+                                )
+                            }
                         }
 
-                        if (queueOpen || queueDragging || queueVisible) {
-                            InlineQueueSlot(
-                                visible = queueVisible,
-                                queueSlide = { queueSlide.floatValue },
-                                panelFade = { panelFade.value },
-                                state = state,
-                                viewModel = viewModel,
-                                selection = queueSelection,
-                                userPlaylists = userPlaylists,
-                                onAddSongsToPlaylist = onAddSongsToPlaylist,
-                                onCollapse = onCollapse,
-                                modifier = Modifier.fillMaxSize().padding(top = HEADER_HEIGHT),
-                            )
+                        val queueInput = remember(
+                            state.queue, state.currentSongIndex, state.queueTiers, state.queueSourceTitle,
+                            state.autoplayEnabled, state.canUndoQueueChange, state.currentSongId, state.isPlaying,
+                        ) { state }
+                        StagedContent(
+                            visible = { queueVisible },
+                            input = queueInput,
+                            prepare = { canStagePanels && playerSettled() },
+                            prepareDelayMs = PANEL_PREPARE_DELAY_MS * 2,
+                            urgent = { queueOpen || queueDragging },
+                            modifier = Modifier.fillMaxSize(),
+                        ) { panelState ->
+                            val panelAwake = remember(playerAwake) { { queueVisible && playerAwake() } }
+                            CompositionLocalProvider(LocalPlayerAwake provides panelAwake) {
+                                InlineQueueSlot(
+                                    visible = queueVisible,
+                                    queueSlide = { queueSlide.floatValue },
+                                    panelFade = { panelFade.value },
+                                    state = panelState,
+                                    viewModel = viewModel,
+                                    selection = queueSelection,
+                                    userPlaylists = userPlaylists,
+                                    onAddSongsToPlaylist = onAddSongsToPlaylist,
+                                    onCollapse = onCollapse,
+                                    modifier = Modifier.fillMaxSize().padding(top = HEADER_HEIGHT),
+                                )
+                            }
                         }
                     }
 
@@ -1949,7 +2058,7 @@ private fun PortraitPlayerBody(
                                 currentSong?.artistNames?.takeIf { it.isNotEmpty() }
                                     ?: com.soundly.data.model.splitArtistNames(state.artist)
                             }
-                            val scrolls = marqueeTextEnabled && !(lyricsOpen || queueOpen || queueDragging) && p() < 0.01f
+                            val scrolls = marqueeTextEnabled && !(lyricsOpen || queueOpen || queueDragging) && nearlyExpanded
                             val artistChrome = brightRowChrome()
                             val artistInk = brightRowInk()
                             SlidingSongInfo(
@@ -2058,7 +2167,7 @@ private fun PortraitPlayerBody(
                             },
                         )
                     }
-                }
+                } }
 
                 // ---- Bottom: lyric strip, scrubber, transport, volume, row ----
                 SlidingPlayerDeck(
@@ -2077,7 +2186,7 @@ private fun PortraitPlayerBody(
                             if (showLyricsPreview) {
                                 CurrentLyricStrip(
                                     state = state,
-                                    playheadMs = state.positionMs,
+                                    position = playhead,
                                     isPlaying = state.isPlaying && !preview,
                                     trackKey = trackKey,
                                     onClick = openLyrics,
@@ -2129,7 +2238,7 @@ private fun PortraitPlayerBody(
                         TransportRow(
                             isPlaying = state.isPlaying,
                             isLoading = state.isLoading || state.isBuffering,
-                            previousEnabled = state.canSkipPrevious || state.positionMs > 3_000L,
+                            previousEnabled = rememberCanGoBack(state, playhead),
                             nextEnabled = state.canSkipNext,
                             onPrevious = {
                                 lastSkipDir = -1
@@ -2255,7 +2364,7 @@ internal fun SleeveContent(
             ArtworkMotion(
                 song = currentSong,
                 lyrics = state.lyrics,
-                positionMs = state.positionMs,
+                position = rememberPlayhead(state),
                 isPlaying = state.isPlaying,
                 onCoverChanged = { canvasCover = it },
                 modifier = Modifier.fillMaxSize(),

@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.soundly.R
+import com.soundly.ui.componentes.rememberSoundlyDropdownColors
 import com.soundly.data.repository.NormalizationLevel
 import com.soundly.player.AudioOutputStatus
 import com.soundly.player.eq.EqualizerMode
@@ -698,7 +699,7 @@ private fun AudioNormalizationLevelSelector(
         )
     }
     val selectedIndex = levels.indexOf(selectedLevel).coerceAtLeast(0)
-    val dropdownColors = rememberAudioDropdownColors(cardContainerColor)
+    val dropdownColors = rememberSoundlyDropdownColors(cardContainerColor)
 
     Row(
         modifier = Modifier
@@ -747,39 +748,6 @@ private fun AudioNormalizationLevelSelector(
             )
         }
     }
-}
-
-@Composable
-private fun rememberAudioDropdownColors(surfaceColor: Color): MochiDropdownColors {
-    val cs = MochiTheme.colorScheme
-    val isMonoTonal = cs.secondaryContainer == cs.surface || cs.secondaryContainer == cs.background
-    val buttonColor = remember(cs, surfaceColor, isMonoTonal) {
-        if (isMonoTonal) {
-            cs.onSurface.copy(alpha = if (cs.isDark) 0.14f else 0.085f).compositeOver(surfaceColor)
-        } else {
-            cs.secondaryContainer.compositeOver(surfaceColor)
-        }
-    }
-    val buttonContentColor = if (isMonoTonal) cs.onSurface else cs.onSecondaryContainer
-    val panelColor = if (cs.isDark) cs.surfaceContainerHigh else Color.White
-    val isMonoSelected = cs.tertiaryContainer == cs.surface || cs.tertiaryContainer == cs.background
-    val selectedColor = remember(cs, panelColor, isMonoSelected) {
-        if (isMonoSelected) {
-            cs.onSurface.copy(alpha = if (cs.isDark) 0.12f else 0.08f).compositeOver(panelColor)
-        } else {
-            cs.tertiaryContainer
-        }
-    }
-    val selectedContentColor = if (isMonoSelected) cs.onSurface else cs.onTertiaryContainer
-
-    return MochiDropdownDefaults.dropdownColors(
-        buttonColor = buttonColor,
-        buttonContentColor = buttonContentColor,
-        panelColor = panelColor,
-        panelContentColor = cs.onSurface,
-        selectedColor = selectedColor,
-        selectedContentColor = selectedContentColor,
-    )
 }
 
 @Composable

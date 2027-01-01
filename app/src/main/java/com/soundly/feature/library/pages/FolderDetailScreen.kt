@@ -78,11 +78,13 @@ import com.soundly.ui.componentes.RegisterDetailHeader
 import com.soundly.ui.componentes.listas.Cancion
 import com.soundly.ui.componentes.listas.ItemCancionAlbum
 import com.soundly.ui.navigation.LocalActiveContainerCover
+import com.soundly.ui.navigation.detailViewModel
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
 
 @Composable
 fun FolderDetailScreen(
     folderPath: String,
-    viewModel: FolderDetailViewModel = hiltViewModel(),
+    viewModel: FolderDetailViewModel = detailViewModel(),
     onAlbumClick: (Long) -> Unit = {},
     onArtistClick: (Long) -> Unit = {},
     onBack: () -> Unit = {},
@@ -142,6 +144,7 @@ fun FolderDetailScreen(
     }
 
     val listState = rememberLazyListState()
+    SoundlyGlassScrollEffect(listState)
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val baseBackground = MaterialTheme.colorScheme.background
 

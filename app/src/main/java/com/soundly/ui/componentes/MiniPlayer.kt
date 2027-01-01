@@ -20,6 +20,9 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,16 +35,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,9 +80,13 @@ import com.soundly.ui.theme.rememberArtworkShape
 import kotlinx.coroutines.delay
 import com.soundly.R
 import com.soundly.ui.componentes.adaptDominantInstant
+import com.soundly.ui.componentes.ai.OrbMood
+import com.soundly.ui.componentes.ai.SoundlyOrb
 import com.soundly.ui.componentes.blendOnSurface
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 
 internal object NavDimens {
@@ -118,6 +124,10 @@ data class MiniPlayerMetadata(
     val artwork: Any? = R.drawable.carga,
     val pausedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
+    /** La canción la puso Soundly en el modo Dirigir. */
+    val isDirected: Boolean = false,
+    /** Soundly está presentando el tema que empieza. */
+    val isPresented: Boolean = false,
 )
 
 // Mantenemos MiniPlayerState por compatibilidad si es necesario, pero marcamos como obsoleto o lo usamos solo como DTO
@@ -491,13 +501,12 @@ private fun MiniPlayPauseButton(
         
         when (progressBarType) {
             MiniProgressBarType.WAVE -> {
-                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-                CircularWavyProgressIndicator(
+                AmbientWavyRing(
                     progress = progress,
+                    amplitude = { animAmpState.value },
+                    waving = isPlaying,
                     color = iconColor,
                     trackColor = iconColor.copy(alpha = 0.05f),
-                    gapSize = 8.dp,
-                    amplitude = { animAmpState.value },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -643,17 +652,21 @@ internal fun MiniPlayerBody(
     var isTitleMoving by remember { mutableStateOf(false) }
     var isArtistMoving by remember { mutableStateOf(false) }
 
-    LaunchedEffect(metadata.songName, marqueeTextEnabled, titleOverflows) {
+    // Se compone antes de verse; hasta entonces las marquesinas no piden fotogramas.
+    val awake = LocalPlayerAwake.current
+    val isAwake by remember(awake) { derivedStateOf { awake() } }
+
+    LaunchedEffect(metadata.songName, marqueeTextEnabled, titleOverflows, isAwake) {
         isTitleMoving = false
-        if (marqueeTextEnabled && titleOverflows) {
+        if (marqueeTextEnabled && titleOverflows && isAwake) {
             delay(1200)
             isTitleMoving = true
         }
     }
     
-    LaunchedEffect(metadata.artistName, marqueeTextEnabled, artistOverflows) {
+    LaunchedEffect(metadata.artistName, marqueeTextEnabled, artistOverflows, isAwake) {
         isArtistMoving = false
-        if (marqueeTextEnabled && artistOverflows) {
+        if (marqueeTextEnabled && artistOverflows && isAwake) {
             delay(1200)
             isArtistMoving = true
         }
@@ -755,7 +768,7 @@ internal fun MiniPlayerBody(
                 transitionSpec = { TextEnterTransition togetherWith TextExitTransition },
                 label = "miniSongName",
             ) { name ->
-                val marqueeModifier = if (marqueeTextEnabled) Modifier.basicMarquee() else Modifier
+                val marqueeModifier = if (marqueeTextEnabled && isAwake) Modifier.basicMarquee() else Modifier
                 Text(
                     text = name,
                     style = MaterialTheme.typography.labelLarge,
@@ -780,23 +793,34 @@ internal fun MiniPlayerBody(
                     else -> metadata.artistName
                 }
             }
-            AnimatedContent(
-                targetState = artistDisplay,
-                transitionSpec = { TextEnterTransition togetherWith TextExitTransition },
-                label = "miniArtistName",
-            ) { artist ->
-                val marqueeModifier = if (marqueeTextEnabled) Modifier.basicMarquee() else Modifier
-                Text(
-                    text = artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = subTextColor,
-                    maxLines = 1,
-                    overflow = if (marqueeTextEnabled) TextOverflow.Visible else TextOverflow.Ellipsis,
-                    onTextLayout = { artistOverflows = it.hasVisualOverflow },
-                    modifier = Modifier
-                        .then(if (marqueeTextEnabled && isArtistMoving) Modifier.fadingEdge(artistFadeBrush) else Modifier)
-                        .then(marqueeModifier)
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (metadata.isDirected) {
+                    val directing = stringResource(R.string.soundly_chat_dj_caption)
+                    SoundlyOrb(
+                        size = 13.dp,
+                        mood = if (metadata.isPresented) OrbMood.SPEAKING else OrbMood.REST,
+                        frameMs = AMBIENT_SMOOTH_FRAME_MS,
+                        modifier = Modifier.padding(end = 4.dp).semantics { contentDescription = directing },
+                    )
+                }
+                AnimatedContent(
+                    targetState = artistDisplay,
+                    transitionSpec = { TextEnterTransition togetherWith TextExitTransition },
+                    label = "miniArtistName",
+                ) { artist ->
+                    val marqueeModifier = if (marqueeTextEnabled && isAwake) Modifier.basicMarquee() else Modifier
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = subTextColor,
+                        maxLines = 1,
+                        overflow = if (marqueeTextEnabled) TextOverflow.Visible else TextOverflow.Ellipsis,
+                        onTextLayout = { artistOverflows = it.hasVisualOverflow },
+                        modifier = Modifier
+                            .then(if (marqueeTextEnabled && isArtistMoving) Modifier.fadingEdge(artistFadeBrush) else Modifier)
+                            .then(marqueeModifier)
+                    )
+                }
             }
         }
 

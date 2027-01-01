@@ -29,14 +29,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.soundly.R
 import com.soundly.data.model.Artist
 import com.soundly.ui.componentes.fadingEdge
+import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.navigation.LocalActiveContainerCover
 import com.soundly.ui.navigation.isContainerTransitionActive
 import com.soundly.ui.navigation.rememberStableCoverRequest
@@ -87,9 +86,8 @@ fun DetailBackgroundHeader(
         }
     }
 
-    // Solo mantiene capa de handoff cuando la transición morph está activa y difiere de artUri.
-    val showSeparateHandedLayer = isMorphActive &&
-        handedCover != null &&
+    // También tras la transición: sostiene la portada de la tarjeta mientras carga la de alta resolución.
+    val showSeparateHandedLayer = handedCover != null &&
         handedCover.toString() != effectiveArtUri?.toString()
 
     // Capa nítida (1000px) y capa de blur en vivo (256px: idéntico visualmente bajo 32.dp blur, 15x menos ancho de banda GPU)
@@ -199,7 +197,7 @@ private fun CoverImage(
 ) {
     if (!showSeparateHandedLayer) {
         if ((effectiveArtUri != null || handedCover == null) && artRequest != null) {
-            val fallbackPainter = if (handedCover != null) null else painterResource(R.drawable.carga)
+            val fallbackPainter = if (handedCover != null) null else rememberCargaPainter()
             AsyncImage(
                 model = artRequest,
                 placeholder = fallbackPainter,
@@ -247,7 +245,7 @@ fun CollaborativeArtistsStack(
     size: Dp = 16.dp
 ) {
     val context = LocalContext.current
-    val placeholderPainter = painterResource(R.drawable.carga)
+    val placeholderPainter = rememberCargaPainter()
     Box(modifier = modifier, contentAlignment = Alignment.CenterStart) {
         artists.take(3).forEachIndexed { index, artist ->
             val artUri = remember(artist.id) { getArtistArtUri(artist.id) }

@@ -18,11 +18,13 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +39,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -46,6 +49,7 @@ import androidx.compose.ui.util.lerp
 import coil.imageLoader
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
+import ui.feice.mochi.navigation.mochiNavSource
 
 /** Radio por defecto para tarjetas cuadradas/redondeadas al iniciar el container transform. */
 val DefaultCardCornerRadius: Dp = 25.dp
@@ -311,6 +315,7 @@ fun rememberStableCoverRequest(
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun isContainerTransitionActive(): Boolean {
+    if (LocalMochiContainerHost.current != null) return false
     val sharedScope = LocalContainerTransformScope.current
     if (sharedScope?.isTransitionActive == true) return true
     val vis = LocalContainerTransformVisibility.current ?: return false
@@ -384,6 +389,22 @@ private fun screenCornerRadiusPx(view: View): Float =
 private fun roundedCornerRadiusPx(view: View): Float =
     view.rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 0f
 
+/** Registra la tarjeta como origen de Mochi: `push(route, from)` la expande y al volver encoge hasta ella. */
+@Composable
+private fun Modifier.mochiContainerSource(host: MochiContainerHost, key: String, cornerRadius: Dp): Modifier {
+    val sourceKey = remember(host, key) { mochiSourceKey(host.page, key) }
+    DisposableEffect(host, sourceKey) {
+        host.sources.mount(sourceKey)
+        onDispose { host.sources.unmount(sourceKey) }
+    }
+    val color = MaterialTheme.colorScheme.background
+    if (cornerRadius < CircleCornerRadius) return mochiNavSource(sourceKey, cornerRadius, color)
+    // Mochi interpola el radio en píxeles: un círculo necesita su radio real, no el centinela.
+    var minSizePx by remember(sourceKey) { mutableIntStateOf(0) }
+    val radius = with(LocalDensity.current) { (minSizePx / 2f).toDp() }
+    return onSizeChanged { minSizePx = minOf(it.width, it.height) }.mochiNavSource(sourceKey, radius, color)
+}
+
 /**
  * Modificador para la portada/contenedor del ítem pulsado (origen del container transform).
  *
@@ -399,6 +420,7 @@ fun Modifier.containerTransformSource(
     coverModel: Any? = null,
 ): Modifier {
     if (key.isNullOrBlank()) return this
+    LocalMochiContainerHost.current?.let { return mochiContainerSource(it, key, cornerRadius) }
     val sharedScope = LocalContainerTransformScope.current ?: return this
     val visibilityScope = LocalContainerTransformVisibility.current ?: return this
     val isActiveSource by remember(key) {
@@ -460,6 +482,7 @@ fun Modifier.containerTransformTarget(
     sourceCornerRadius: Dp = DefaultCardCornerRadius,
 ): Modifier {
     if (key.isNullOrBlank()) return this
+    if (LocalMochiContainerHost.current != null) return this
     val sharedScope = LocalContainerTransformScope.current ?: return this
     val visibilityScope = LocalContainerTransformVisibility.current ?: return this
     DisposableEffect(key) {

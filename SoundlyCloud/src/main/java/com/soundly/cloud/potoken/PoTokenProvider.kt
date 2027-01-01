@@ -66,22 +66,42 @@ class PoTokenProvider(private val appContext: Context) : Closeable {
     private var page: PoTokenWebView? = null
     private var pageSessionId: String? = null
     private var sessionToken: String? = null
-    private val trackTokens = ConcurrentHashMap<String, String>()
+    private val trackTokens = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > MAX_CACHED_TRACK_TOKENS
+    }
 
     /** El WebView no sirve en esta plataforma: no se vuelve a intentar. */
     private val disabled = AtomicBoolean(false)
 
-    /** Alguna vez se creó una página con éxito. Si no, un fallo inicial desactiva el minteo. */
-    private var everSucceeded = false
+    /** Backoff exponencial ante fallos transitorios (p. ej. arranque sin red) sin desactivar para siempre. */
+    private val nextRetryAtMs = AtomicLong(0L)
+    @Volatile
+    private var consecutiveFailures = 0
 
-    val isAvailable: Boolean get() = !disabled.get()
+    private fun isTemporarilyBackedOff(): Boolean =
+        System.currentTimeMillis() < nextRetryAtMs.get()
+
+    private fun recordTransientFailure() {
+        val failures = (consecutiveFailures + 1).coerceAtMost(6)
+        consecutiveFailures = failures
+        val delayMs = (TRANSIENT_BACKOFF_BASE_MS shl (failures - 1)).coerceAtMost(TRANSIENT_BACKOFF_MAX_MS)
+        nextRetryAtMs.set(System.currentTimeMillis() + delayMs)
+    }
+
+    private fun clearTransientFailure() {
+        consecutiveFailures = 0
+        nextRetryAtMs.set(0L)
+    }
+
+    val isAvailable: Boolean get() = !disabled.get() && !isTemporarilyBackedOff()
 
     /**
      * Devuelve los PO tokens para [videoId] usando [visitorData] como sesión, o `null` si no se
      * pudieron mintear. Nunca lanza: un fallo sólo significa "seguir sin token".
      */
     suspend fun tokensFor(videoId: String, visitorData: String): PoTokenPair? {
-        if (disabled.get() || visitorData.isBlank() || videoId.isBlank()) return null
+        if (disabled.get() || isTemporarilyBackedOff() || visitorData.isBlank() || videoId.isBlank()) return null
         return try {
             withTimeout(TOTAL_TIMEOUT_MS) {
                 try {
@@ -120,7 +140,7 @@ class PoTokenProvider(private val appContext: Context) : Closeable {
      * costo dentro del camino de reproducción.
      */
     suspend fun warmUp(visitorData: String) {
-        if (disabled.get() || visitorData.isBlank()) return
+        if (disabled.get() || isTemporarilyBackedOff() || visitorData.isBlank()) return
         try {
             // Presupuesto amplio a propósito: el precalentado ocurre antes de que el usuario pulse
             // play, así que no compite con nada. Con el presupuesto corto del camino crítico, la
@@ -174,11 +194,11 @@ class PoTokenProvider(private val appContext: Context) : Closeable {
             sessionToken = pg.generatePoToken(visitorData)
         }
         // Token PLAYER: ligado al videoId, va en `serviceIntegrityDimensions.poToken`.
-        val player = trackTokens[videoId] ?: pg.generatePoToken(videoId).also { token ->
-            // Techo de memoria: los tokens de sesión vivos son pocos, pero la app reproduce
-            // cientos de canciones. Al pasar el límite se descarta todo (se vuelven a mintear).
-            if (trackTokens.size > MAX_CACHED_TRACK_TOKENS) trackTokens.clear()
-            trackTokens[videoId] = token
+        val cachedPlayer = synchronized(stateLock) { trackTokens[videoId] }
+        val player = cachedPlayer ?: pg.generatePoToken(videoId).also { token ->
+            synchronized(stateLock) {
+                trackTokens[videoId] = token
+            }
         }
         return PoTokenPair(
             playerRequestToken = player,
@@ -218,7 +238,7 @@ class PoTokenProvider(private val appContext: Context) : Closeable {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "No se pudo crear el WebView de PO token: ${e.message}")
-            if (!everSucceeded) disabled.set(true)
+            recordTransientFailure()
             return null
         }
 
@@ -227,7 +247,7 @@ class PoTokenProvider(private val appContext: Context) : Closeable {
             if (generation.get() != startGen || disabled.get()) {
                 shouldCloseCreated = true
             } else {
-                everSucceeded = true
+                clearTransientFailure()
                 page = created
                 pageSessionId = visitorData
             }
@@ -285,5 +305,7 @@ class PoTokenProvider(private val appContext: Context) : Closeable {
 
         const val MAX_CACHED_TRACK_TOKENS = 256
         const val IDLE_CLEANUP_DELAY_MS = 15 * 60_000L
+        const val TRANSIENT_BACKOFF_BASE_MS = 15_000L
+        const val TRANSIENT_BACKOFF_MAX_MS = 10 * 60_000L
     }
 }

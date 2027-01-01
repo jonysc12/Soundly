@@ -2,11 +2,8 @@ package com.soundly.feature.library.pages
 
 import android.content.res.Configuration
 import android.net.Uri
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -63,8 +60,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +74,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -90,7 +84,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -98,7 +91,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -139,18 +131,19 @@ import com.soundly.ui.componentes.fadingEdge
 import com.soundly.ui.componentes.listas.Cancion
 import com.soundly.ui.componentes.listas.ItemAlbum
 import com.soundly.ui.componentes.listas.ItemCancionAlbum
+import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.navigation.LocalActiveContainerCover
-import com.soundly.ui.navigation.LocalBackStackCoordinator
+import com.soundly.ui.navigation.LocalArtistCatalogPage
 import com.soundly.ui.navigation.WithContainerSection
 import com.soundly.ui.navigation.containerTransformSource
+import com.soundly.ui.navigation.detailViewModel
 import com.soundly.ui.navigation.hasCachedCover
 import com.soundly.ui.navigation.isContainerTransitionActive
 import com.soundly.ui.navigation.markContainerTransformTap
 import com.soundly.ui.navigation.recordContainerCacheKey
 import com.soundly.ui.navigation.rememberScopedContainerKey
 import com.soundly.ui.navigation.rememberStableCoverRequest
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
+import com.soundly.ui.theme.SoundlyGlassScrollEffect
 import kotlin.math.roundToInt
 
 private const val SONGS_PREVIEW_COUNT = 5
@@ -223,11 +216,12 @@ private fun formatTrackDuration(durationMs: Long): String {
 @Composable
 fun ArtistDetailScreen(
     artistId: Long,
+    artistNameHint: String? = null,
     cloudArtistId: String? = null,
     cloudName: String? = null,
     cloudThumbnailUrl: String? = null,
     cloudUrl: String? = null,
-    viewModel: ArtistDetailViewModel = hiltViewModel(),
+    viewModel: ArtistDetailViewModel = detailViewModel(),
     onAlbumClick: (Long) -> Unit = {},
     onArtistClick: (Long) -> Unit = {},
     onCloudAlbumClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
@@ -272,7 +266,7 @@ fun ArtistDetailScreen(
         }
     }
 
-    val initialPlayerFallback = remember(finalArtistId, cloudName, cloudThumbnailUrl, localMatch, isOfflineMode) {
+    val initialPlayerFallback = remember(finalArtistId, artistNameHint, cloudName, cloudThumbnailUrl, localMatch, isOfflineMode) {
         if (isOfflineMode) {
             // En Modo Offline jamás se infieren nombres o carátulas desde la nube ni de una pista ajena en curso.
             return@remember (null to "")
@@ -282,6 +276,8 @@ fun ArtistDetailScreen(
             ?: snap.queue.find { it.id == snap.currentSongId }
         val resolvedName = if (!cloudName.isNullOrBlank()) {
             cloudName
+        } else if (!artistNameHint.isNullOrBlank()) {
+            localMatch?.name ?: artistNameHint
         } else if (finalArtistId != 0L) {
             val fromSongList = playingSong?.artistNames?.find {
                 com.soundly.data.model.generateArtistId(it) == finalArtistId
@@ -336,9 +332,10 @@ fun ArtistDetailScreen(
     val rawIsCloudLoading by viewModel.isCloudLoading.collectAsStateWithLifecycle()
 
     val targetCloudArtistId = remember(isCloud, cloudArtistId, effectiveCloudName) {
-        if (!isCloud || effectiveCloudName.isNullOrBlank()) null
+        // Con el canal basta: su nombre llega con los datos.
+        if (!isCloud || (effectiveCloudName.isNullOrBlank() && cloudArtistId?.startsWith("UC") != true)) null
         else (cloudArtistId ?: "").ifBlank {
-            com.soundly.data.model.generateArtistId(effectiveCloudName).toString()
+            com.soundly.data.model.generateArtistId(effectiveCloudName.orEmpty()).toString()
         }
     }
 
@@ -362,13 +359,13 @@ fun ArtistDetailScreen(
     LaunchedEffect(isOfflineMode, isCloud, targetCloudArtistId, cloudUrl, effectiveCloudName) {
         if (isOfflineMode || !isCloud) {
             viewModel.clearRemoteArtistState(evictCaches = isOfflineMode)
-        } else if (targetCloudArtistId != null && !effectiveCloudName.isNullOrBlank()) {
+        } else if (targetCloudArtistId != null) {
             val dummyArtist = com.soundly.cloud.Artist(
                 id = targetCloudArtistId,
-                name = effectiveCloudName,
+                name = effectiveCloudName.orEmpty(),
                 thumbnailUrl = effectiveCloudThumbnailUrl ?: "",
                 url = (cloudUrl ?: "").ifBlank {
-                    "https://music.youtube.com/search?q=${java.net.URLEncoder.encode(effectiveCloudName, "UTF-8")}"
+                    "https://music.youtube.com/search?q=${java.net.URLEncoder.encode(effectiveCloudName.orEmpty(), "UTF-8")}"
                 }
             )
             viewModel.loadCloudArtistDetail(dummyArtist)
@@ -380,7 +377,7 @@ fun ArtistDetailScreen(
             if (isCloud && !isOfflineMode) {
                 Artist(
                     id = localMatch?.id ?: 0L,
-                    name = effectiveCloudName ?: "Artista",
+                    name = effectiveCloudName?.takeIf { it.isNotBlank() } ?: cloudDetail?.name.orEmpty(),
                     songCount = cloudDetail?.songs?.size ?: localMatch?.songCount ?: 0,
                     albumCount = cloudDetail?.albums?.size ?: localMatch?.albumCount ?: 0,
                 )
@@ -538,17 +535,14 @@ fun ArtistDetailScreen(
         }.orEmpty()
     }
 
-    val artistName = artist?.name ?: stringResource(R.string.library_label_artist)
+    val unknownArtist = stringResource(R.string.unknown_artist)
+    val artistName = artist?.name?.takeIf { it.isNotBlank() }
+        ?: artistNameHint?.takeIf { it.isNotBlank() }
+        ?: if (isCloudLoading) "" else unknownArtist
     val isFavorite = resolvedLocalArtistId != 0L && resolvedLocalArtistId in favoriteArtistIds
 
-    var catalogTitle by rememberSaveable(cloudArtistId, artistId) { mutableStateOf<String?>(null) }
-    var catalogCategoryKey by rememberSaveable(cloudArtistId, artistId) { mutableStateOf("") }
-    var renderedCatalogTitle by remember(cloudArtistId, artistId) { mutableStateOf(catalogTitle) }
-    var renderedCatalogCategoryKey by remember(cloudArtistId, artistId) { mutableStateOf(catalogCategoryKey) }
-    val catalogProgress = remember(cloudArtistId, artistId) { Animatable(if (catalogTitle != null) 1f else 0f) }
-    var isPredictiveBackActive by remember(cloudArtistId, artistId) { mutableStateOf(false) }
-    var predictiveBackEdge by remember(cloudArtistId, artistId) { mutableIntStateOf(0) }
-    val catalogScope = rememberCoroutineScope()
+    val catalogPage = LocalArtistCatalogPage.current
+    val catalogTitle = catalogPage?.title
     val catalogState by viewModel.catalog.collectAsStateWithLifecycle()
     val albumsLabel = stringResource(R.string.library_option_albums)
     val songsLabel = stringResource(R.string.library_option_songs)
@@ -617,21 +611,7 @@ fun ArtistDetailScreen(
         }
     }
     fun openCatalog(title: String) {
-        buildCatalogSection(title)?.let { section ->
-            val category = resolveCatalogCategoryKey(title)
-            viewModel.openCatalog(section)
-            isPredictiveBackActive = false
-            catalogCategoryKey = category
-            renderedCatalogCategoryKey = category
-            renderedCatalogTitle = title
-            catalogTitle = title
-        }
-    }
-    val requestCloseCatalog: () -> Unit = remember {
-        {
-            isPredictiveBackActive = false
-            catalogTitle = null
-        }
+        if (buildCatalogSection(title) != null) catalogPage?.open?.invoke(title)
     }
 
     val visibleSongs = remember(artistSongs, searchActive, searchQuery) {
@@ -736,8 +716,6 @@ fun ArtistDetailScreen(
             viewModel.refreshSubscriptions()
         }
     }
-
-    val unknownArtist = stringResource(R.string.unknown_artist)
 
     val animatedArtistArtEnabled by viewModel.animatedArtistArt.collectAsStateWithLifecycle()
     val artistLogoEnabled by viewModel.artistLogoEnabled.collectAsStateWithLifecycle()
@@ -872,57 +850,83 @@ fun ArtistDetailScreen(
         }
     }
 
-    LaunchedEffect(catalogTitle, cloudDetail) {
-        val selected = catalogTitle ?: return@LaunchedEffect
-        val category = resolveCatalogCategoryKey(selected)
-        catalogCategoryKey = category
-        renderedCatalogCategoryKey = category
-        renderedCatalogTitle = selected
-        buildCatalogSection(selected)?.let(viewModel::openCatalog)
-    }
-
-    LaunchedEffect(catalogTitle) {
-        if (catalogTitle != null) {
-            renderedCatalogTitle = catalogTitle
-            if (catalogProgress.value < 0.999f) {
-                catalogProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.88f,
-                        stiffness = 340f,
-                        visibilityThreshold = 0.001f,
-                    ),
-                )
-            }
-        } else if (renderedCatalogTitle != null) {
-            if (catalogProgress.value > 0.001f) {
-                catalogProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(
-                        durationMillis = 300,
-                        easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
-                    ),
-                )
-            }
-            isPredictiveBackActive = false
-            viewModel.closeCatalog()
-            renderedCatalogTitle = null
+    if (catalogTitle != null) {
+        // Esta página es el "Ver todo": comparte con la del artista los datos ya descargados.
+        val awaitingArtist = isCloud && cloudDetail == null &&
+            (isCloudLoading || activeCloudArtistId != targetCloudArtistId)
+        LaunchedEffect(catalogTitle, cloudDetail, artistSongs, artistAlbums, awaitingArtist) {
+            if (!awaitingArtist) buildCatalogSection(catalogTitle)?.let(viewModel::openCatalog)
         }
-    }
-
-    val isCatalogTargetOpen = catalogTitle != null
-    val isCatalogLayerVisible by remember {
-        derivedStateOf { catalogTitle != null || (renderedCatalogTitle != null && catalogProgress.value > 0.001f) }
-    }
-    val isCatalogCoveringArtist by remember {
-        derivedStateOf { catalogProgress.value >= 0.98f }
+        val categoryKey = resolveCatalogCategoryKey(catalogTitle)
+        ArtistCatalogScreen(
+            artistName = artistName,
+            title = catalogTitle,
+            categoryKey = categoryKey,
+            artwork = artistHeaderModel ?: artistArtUri,
+            avatarArtwork = artistArtUri ?: artistHeaderModel,
+            palette = artistPalette,
+            backgroundColorProvider = { immersiveBgState.value },
+            state = if (awaitingArtist) ArtistCatalogState(loading = true) else catalogState,
+            onBack = onBack,
+            onLoadNext = viewModel::loadCatalogPage,
+            onPlayAll = { activeQueue, shuffle ->
+                val isLocalQueue = activeQueue.any { it.id.startsWith("local_song:") }
+                if (isLocalQueue) {
+                    val songsById = artistSongs.associateBy { it.id }
+                    val songs = activeQueue.mapNotNull { item ->
+                        item.id.substringAfter("local_song:", "").toLongOrNull()?.let(songsById::get)
+                    }.ifEmpty { artistSongs }
+                    if (songs.isNotEmpty()) playNonVideoCollection(songs, shuffle)
+                } else {
+                    val playableItems = activeQueue.filter { it.type == ResultType.SONG || it.type == ResultType.VIDEO }
+                    val knownById = (artistSongs + artistVideos).associateBy { it.id }
+                    val songs = playableItems.map { item ->
+                        knownById[item.id.hashCode().toLong()] ?: item.toActionSong()
+                    }
+                    if (songs.isNotEmpty()) {
+                        if (categoryKey == "videos") playVideoCollection(songs, shuffle)
+                        else playNonVideoCollection(songs, shuffle)
+                    }
+                }
+            },
+            onItemClick = { item, activeQueue ->
+                when {
+                    item.id.startsWith("local_album:") -> item.id.substringAfter(':').toLongOrNull()?.let(onAlbumClick)
+                    item.id.startsWith("local_song:") -> {
+                        val songsById = artistSongs.associateBy { it.id }
+                        val queue = activeQueue.mapNotNull { entry ->
+                            entry.id.substringAfter("local_song:", "").toLongOrNull()?.let(songsById::get)
+                        }.ifEmpty { artistSongs }
+                        val target = item.id.substringAfter(':').toLongOrNull()?.let(songsById::get)
+                        if (target != null) playNonVideoSong(target, queue)
+                    }
+                    isOfflineMode -> Unit
+                    item.type == ResultType.ARTIST -> onCloudArtistClick(item.id, item.title, item.thumbnailUrl, item.videoUrl)
+                    item.type == ResultType.ALBUM -> onCloudAlbumClick(item.id, item.title, item.subtitle, item.thumbnailUrl)
+                    item.type == ResultType.PLAYLIST -> openPlaylist(item)
+                    else -> {
+                        val knownById = (artistSongs + artistVideos).associateBy { it.id }
+                        val song = knownById[item.id.hashCode().toLong()] ?: item.toActionSong()
+                        val queue = activeQueue
+                            .filter { it.type == ResultType.SONG || it.type == ResultType.VIDEO }
+                            .map { entry -> knownById[entry.id.hashCode().toLong()] ?: entry.toActionSong() }
+                        if (item.type == ResultType.VIDEO) playVideoSong(song, queue)
+                        else playNonVideoSong(song, queue)
+                    }
+                }
+            },
+        )
+        return
     }
 
     val listState = rememberLazyListState()
+    SoundlyGlassScrollEffect(listState)
     val isHostActive = LocalDetailHeaderHostActive.current
-    val isHeroVisible by remember(listState, isHostActive) {
+    // Como lambda: que la cabecera entre o salga de pantalla solo afecta a quien la reproduce.
+    val isHeroVisibleState = remember(listState, isHostActive) {
         derivedStateOf { isHostActive && listState.firstVisibleItemIndex == 0 }
     }
+    val isHeroVisible = remember(isHeroVisibleState) { { isHeroVisibleState.value } }
 
     var headerHeightPx by remember { mutableIntStateOf(0) }
     val fallbackHeaderHeightPx = remember(configuration, density) {
@@ -976,33 +980,6 @@ fun ArtistDetailScreen(
     }
 
     val isFollowing = if (isArtistOnline) isSubscribed else isFavorite
-    val backStackCoordinator = LocalBackStackCoordinator.current
-
-    PredictiveBackHandler(enabled = isCatalogTargetOpen && !backStackCoordinator.isOverlayActive) { progress ->
-        isPredictiveBackActive = true
-        try {
-            progress.collect { event ->
-                predictiveBackEdge = event.swipeEdge
-                val eased = 1f - (event.progress * 0.65f)
-                catalogProgress.snapTo(eased.coerceIn(0.25f, 1f))
-            }
-            catalogTitle = null
-        } catch (cancelled: CancellationException) {
-            isPredictiveBackActive = false
-            catalogScope.launch {
-                catalogProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.82f,
-                        stiffness = 400f,
-                        visibilityThreshold = 0.001f,
-                    ),
-                )
-            }
-            throw cancelled
-        }
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1011,23 +988,13 @@ fun ArtistDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    val p = catalogProgress.value.coerceIn(0f, 1f)
-                    if (p > 0.001f) {
-                        val s = 1f - 0.055f * p
-                        scaleX = s
-                        scaleY = s
-                        translationX = -size.width * 0.06f * p
-                        alpha = 1f - 0.55f * p
-                    }
-                }
                 .nestedScroll(elasticScroll)
                 .graphicsLayer { translationY = overscrollPx },
         ) {
             ArtistOpenHeroBackground(
                 heroModel = artistHeaderModel,
                 motionUrl = artistMotionUrl,
-                isHeroVisible = isHeroVisible && !isCatalogCoveringArtist,
+                isHeroVisible = isHeroVisible,
                 backgroundColorProvider = { immersiveBgState.value },
                 scrollProgress = scrollProgressLambda,
                 headerHeightPx = effectiveHeaderHeightPx,
@@ -1556,100 +1523,6 @@ fun ArtistDetailScreen(
         )
         }
 
-        if (isCatalogLayerVisible) {
-            val activeCatalogTitle = catalogTitle ?: renderedCatalogTitle
-            if (activeCatalogTitle != null) {
-                val activeCategoryKey = renderedCatalogCategoryKey.ifBlank { resolveCatalogCategoryKey(activeCatalogTitle) }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val p = catalogProgress.value.coerceIn(0f, 1f)
-                            val inv = 1f - p
-                            val slideDir = if (isPredictiveBackActive && predictiveBackEdge == 1) -1f else 1f
-                            val shiftFraction = if (isPredictiveBackActive) 0.14f else 0.18f
-                            translationX = slideDir * size.width * shiftFraction * inv
-                            val s = if (isPredictiveBackActive) 1f - 0.08f * inv else 0.96f + 0.04f * p
-                            scaleX = s
-                            scaleY = s
-                            transformOrigin = when {
-                                !isPredictiveBackActive -> TransformOrigin.Center
-                                predictiveBackEdge == 1 -> TransformOrigin(0.15f, 0.5f)
-                                else -> TransformOrigin(0.85f, 0.5f)
-                            }
-                            alpha = (p / 0.42f).coerceIn(0f, 1f)
-                            if (p < 0.995f) {
-                                shape = RoundedCornerShape(lerp(28.dp, 0.dp, p))
-                                clip = true
-                                shadowElevation = (16.dp.toPx() * p * inv * 4f).coerceAtLeast(0f)
-                            } else {
-                                clip = false
-                                shadowElevation = 0f
-                            }
-                        },
-                ) {
-                    ArtistCatalogScreen(
-                        artistName = artistName,
-                        title = activeCatalogTitle,
-                        categoryKey = activeCategoryKey,
-                        artwork = artistHeaderModel ?: artistArtUri,
-                        avatarArtwork = artistArtUri ?: artistHeaderModel,
-                        palette = artistPalette,
-                        backgroundColorProvider = { immersiveBgState.value },
-                        state = catalogState,
-                        registerHeader = isCatalogTargetOpen,
-                        onBack = requestCloseCatalog,
-                        onLoadNext = viewModel::loadCatalogPage,
-                        onPlayAll = { activeQueue, shuffle ->
-                            val isLocalQueue = activeQueue.any { it.id.startsWith("local_song:") }
-                            if (isLocalQueue) {
-                                val songsById = artistSongs.associateBy { it.id }
-                                val songs = activeQueue.mapNotNull { item ->
-                                    item.id.substringAfter("local_song:", "").toLongOrNull()?.let(songsById::get)
-                                }.ifEmpty { artistSongs }
-                                if (songs.isNotEmpty()) playNonVideoCollection(songs, shuffle)
-                            } else {
-                                val playableItems = activeQueue.filter { it.type == ResultType.SONG || it.type == ResultType.VIDEO }
-                                val knownById = (artistSongs + artistVideos).associateBy { it.id }
-                                val songs = playableItems.map { item ->
-                                    knownById[item.id.hashCode().toLong()] ?: item.toActionSong()
-                                }
-                                if (songs.isNotEmpty()) {
-                                    if (activeCategoryKey == "videos") playVideoCollection(songs, shuffle)
-                                    else playNonVideoCollection(songs, shuffle)
-                                }
-                            }
-                        },
-                        onItemClick = { item, activeQueue ->
-                            when {
-                                item.id.startsWith("local_album:") -> item.id.substringAfter(':').toLongOrNull()?.let(onAlbumClick)
-                                item.id.startsWith("local_song:") -> {
-                                    val songsById = artistSongs.associateBy { it.id }
-                                    val queue = activeQueue.mapNotNull { entry ->
-                                        entry.id.substringAfter("local_song:", "").toLongOrNull()?.let(songsById::get)
-                                    }.ifEmpty { artistSongs }
-                                    val target = item.id.substringAfter(':').toLongOrNull()?.let(songsById::get)
-                                    if (target != null) playNonVideoSong(target, queue)
-                                }
-                                isOfflineMode -> Unit
-                                item.type == ResultType.ARTIST -> onCloudArtistClick(item.id, item.title, item.thumbnailUrl, item.videoUrl)
-                                item.type == ResultType.ALBUM -> onCloudAlbumClick(item.id, item.title, item.subtitle, item.thumbnailUrl)
-                                item.type == ResultType.PLAYLIST -> openPlaylist(item)
-                                else -> {
-                                    val knownById = (artistSongs + artistVideos).associateBy { it.id }
-                                    val song = knownById[item.id.hashCode().toLong()] ?: item.toActionSong()
-                                    val queue = activeQueue
-                                        .filter { it.type == ResultType.SONG || it.type == ResultType.VIDEO }
-                                        .map { entry -> knownById[entry.id.hashCode().toLong()] ?: entry.toActionSong() }
-                                    if (item.type == ResultType.VIDEO) playVideoSong(song, queue)
-                                    else playNonVideoSong(song, queue)
-                                }
-                            }
-                        },
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -1657,7 +1530,7 @@ fun ArtistDetailScreen(
 private fun ArtistOpenHeroBackground(
     heroModel: Any?,
     motionUrl: String?,
-    isHeroVisible: Boolean,
+    isHeroVisible: () -> Boolean,
     backgroundColorProvider: () -> Color,
     scrollProgress: () -> Float,
     headerHeightPx: Int,
@@ -1672,8 +1545,8 @@ private fun ArtistOpenHeroBackground(
     val isMorphActive = isContainerTransitionActive()
     val displayHero = if (isMorphActive && handedCover != null) handedCover else (heroModel ?: handedCover)
 
-    val showSeparateHandedLayer = isMorphActive &&
-        handedCover != null &&
+    // También tras la transición: sostiene la imagen mientras carga la de alta resolución.
+    val showSeparateHandedLayer = handedCover != null &&
         handedCover.toString() != displayHero?.toString()
 
     val sharpHandedRequest = if (showSeparateHandedLayer) {
@@ -1724,7 +1597,7 @@ private fun ArtistOpenHeroBackground(
         if (!motionUrl.isNullOrBlank() && !isMorphActive) {
             CanvasArtworkPlayer(
                 artwork = remember(motionUrl) { CanvasArtwork(url = motionUrl) },
-                isPlaying = isHeroVisible,
+                isPlaying = isHeroVisible(),
                 modifier = Modifier
                     .fillMaxSize()
                     .fadingEdge(SharpHeroFadeMask),
@@ -1785,7 +1658,7 @@ private fun ArtistHeroCoverLayer(
 ) {
     if (!showSeparateHandedLayer) {
         if ((displayHero != null || handedCover == null) && heroRequest != null) {
-            val fallbackPainter = if (handedCover != null) null else painterResource(R.drawable.carga)
+            val fallbackPainter = if (handedCover != null) null else rememberCargaPainter()
             AsyncImage(
                 model = heroRequest,
                 placeholder = fallbackPainter,
@@ -1969,7 +1842,7 @@ private fun ArtistOpenLatestReleaseRow(
         targetSizePx = 300,
     )
     val hasCache = hasCachedCover(artModel, resolvedKey)
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Row(
         modifier = Modifier
@@ -2061,7 +1934,7 @@ private fun ArtistOpenRelatedCircle(
         containerKey = resolvedKey,
         targetSizePx = 300,
     )
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Column(
         modifier = Modifier
@@ -2131,7 +2004,7 @@ private fun ArtistOpenVideoItem(
             .build()
     }
     val durationLabel = remember(video.duration) { formatTrackDuration(video.duration) }
-    val fallbackPainter = painterResource(R.drawable.carga)
+    val fallbackPainter = rememberCargaPainter()
 
     Column(
         modifier = Modifier

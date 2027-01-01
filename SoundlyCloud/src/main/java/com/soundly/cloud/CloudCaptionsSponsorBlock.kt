@@ -29,6 +29,7 @@ internal class CloudCaptionsSponsorBlock(
     private val connectionMonitor: CloudConnectionMonitor,
 ) {
     private val mutedVideoCache = LinkedHashMap<Pair<String, CloudVideoQuality>, Pair<MutedVideo, Long>>(16, 0.75f, true)
+    private val castVideoCache = LinkedHashMap<String, Pair<CastVideoStream?, Long>>(16, 0.75f, true)
     private val officialVideoCache = LinkedHashMap<String, Pair<String?, Long>>(16, 0.75f, true)
     private val captionCache = LinkedHashMap<String, List<TimedCaption>>(16, 0.75f, true)
     private val videoLookupLock = Any()
@@ -105,6 +106,84 @@ internal class CloudCaptionsSponsorBlock(
             while (mutedVideoCache.size > 32) {
                 val eldest = mutedVideoCache.entries.firstOrNull() ?: break
                 mutedVideoCache.remove(eldest.key)
+            }
+        }
+        return resolved
+    }
+
+    /**
+     * Resuelve un stream multiplexado (vídeo + audio en un solo MP4) listo para Chromecast.
+     * Si el [videoId] actual es un track Topic (carátula fija) o no hay [videoId], busca el
+     * videoclip oficial por [title] y [artist].
+     */
+    suspend fun resolveCastVideo(
+        videoId: String?,
+        title: String,
+        artist: String,
+        forceRefresh: Boolean = false,
+    ): CastVideoStream? {
+        val quality = playbackSettings.value.videoQuality
+        val cleanId = videoId?.trim()?.takeIf { InnerTubeConfigClient.YOUTUBE_VIDEO_ID_REGEX.matches(it) }
+        val cacheKey = "${cleanId.orEmpty()}|${title.trim().lowercase()}|${artist.trim().lowercase()}|${quality.name}"
+        if (!forceRefresh) {
+            synchronized(videoLookupLock) {
+                castVideoCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.second < 20 * 60_000L }
+            }?.let { return it.first }
+        }
+        configClient.ensureInitialized()
+
+        suspend fun fetchMuxedForId(targetId: String, allowTopic: Boolean): Pair<CastVideoStream?, Boolean> =
+            withContext(Dispatchers.IO) {
+                var isTopic = false
+                for (attempt in streamResolver.innerTubeClientsFor(targetId)) {
+                    val poTokens = if (attempt.usePoToken) configClient.poTokensFor(targetId) else null
+                    val json = configClient.fetchPlayerApiData(
+                        videoId = targetId,
+                        clientName = attempt.clientName,
+                        clientVersion = attempt.clientVersion,
+                        clientNumber = attempt.clientNumber,
+                        userAgent = attempt.ua,
+                        useAuth = attempt.useAuth,
+                        forceHost = attempt.forceHost,
+                        poToken = poTokens?.playerRequestToken,
+                    ) ?: continue
+                    val videoDetails = json.optJSONObject("videoDetails")
+                    val author = videoDetails?.optString("author").orEmpty()
+                    val musicVideoType = videoDetails?.optString("musicVideoType").orEmpty()
+                    val topic = musicVideoType.contains("ATV") || author.endsWith(" - Topic", ignoreCase = true)
+                    if (topic && !allowTopic) {
+                        isTopic = true
+                        return@withContext null to true
+                    }
+                    val picked = streamResolver.extractBestMuxedVideoUrlFromPlayerJson(json, quality) ?: continue
+                    val candidate = streamResolver.appendStreamingPoToken(picked.url, poTokens?.streamingToken)
+                    StreamHeaders.register(candidate, attempt.ua, mimeType = picked.mimeType)
+                    if (!streamResolver.isStreamUrlPlayable(candidate)) {
+                        streamResolver.markClientRefused(targetId, attempt.clientName, attempt.clientVersion)
+                        continue
+                    }
+                    return@withContext picked.copy(videoId = targetId, url = candidate) to false
+                }
+                null to isTopic
+            }
+
+        var resolved: CastVideoStream? = null
+        if (cleanId != null) {
+            val (ownStream, _) = fetchMuxedForId(cleanId, allowTopic = false)
+            resolved = ownStream
+        }
+        if (resolved == null && title.isNotBlank()) {
+            val officialId = findOfficialMusicVideoId(title, artist)
+            if (officialId != null && officialId != cleanId) {
+                val (officialStream, _) = fetchMuxedForId(officialId, allowTopic = false)
+                resolved = officialStream
+            }
+        }
+        synchronized(videoLookupLock) {
+            castVideoCache[cacheKey] = resolved to System.currentTimeMillis()
+            while (castVideoCache.size > 32) {
+                val eldest = castVideoCache.entries.firstOrNull() ?: break
+                castVideoCache.remove(eldest.key)
             }
         }
         return resolved

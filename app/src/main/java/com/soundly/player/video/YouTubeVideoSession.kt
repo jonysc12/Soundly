@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.view.TextureView
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -159,6 +160,7 @@ object YouTubeVideoSession {
                 } else if (playbackState == Player.STATE_ENDED) {
                     // Si el vídeo terminó antes que la canción, volver suavemente a la carátula
                     // en lugar de dejar un fotograma negro congelado.
+                    isSeeking = false
                     _firstFrameRendered.value = false
                 }
             }
@@ -198,14 +200,21 @@ object YouTubeVideoSession {
 
         val sameVideo = !forceReload &&
             currentVideo?.videoId == video.videoId &&
-            currentVideo?.url == video.url
+            currentVideo?.url == video.url &&
+            p.playerError == null
         val previousTexture = attachedTextureView?.get()
         currentVideo = video
 
         if (previousTexture !== textureView) {
             if (previousTexture != null) {
+                cropLayoutListener?.let { previousTexture.removeOnLayoutChangeListener(it) }
                 p.clearVideoTextureView(previousTexture)
             }
+            val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                applyCropToCurrentView()
+            }
+            cropLayoutListener = layoutListener
+            textureView.addOnLayoutChangeListener(layoutListener)
             attachedTextureView = WeakReference(textureView)
             // Dejar que ExoPlayer gestione el SurfaceTextureListener de forma nativa:
             // envolverlo rompía el ciclo de vida del Surface (Surface::createEvilTwin /
@@ -252,6 +261,8 @@ object YouTubeVideoSession {
      */
     fun detach(textureView: TextureView) {
         if (attachedTextureView?.get() == textureView) {
+            cropLayoutListener?.let { textureView.removeOnLayoutChangeListener(it) }
+            cropLayoutListener = null
             attachedTextureView = null
             _firstFrameRendered.value = false
             player?.clearVideoTextureView(textureView)
@@ -279,9 +290,18 @@ object YouTubeVideoSession {
         releasePlayer()
     }
 
+    private var cropLayoutListener: View.OnLayoutChangeListener? = null
+
     private fun releasePlayer() {
         syncJob?.cancel()
         syncJob = null
+        attachedTextureView?.get()?.let { view ->
+            cropLayoutListener?.let { view.removeOnLayoutChangeListener(it) }
+        }
+        cropLayoutListener = null
+        attachedTextureView = null
+        positionProvider = null
+        isPlayingProvider = null
         player?.let { p ->
             p.stop()
             p.clearMediaItems()
@@ -310,6 +330,9 @@ object YouTubeVideoSession {
 
                 val state = p.playbackState
                 val isBuffering = state == Player.STATE_BUFFERING
+                if (isSeeking && SystemClock.uptimeMillis() - seekStartTime > 3_000L) {
+                    isSeeking = false
+                }
 
                 // No evaluar salto si está cargando o en pleno seek
                 if (!isBuffering && state == Player.STATE_READY && !isSeeking) {

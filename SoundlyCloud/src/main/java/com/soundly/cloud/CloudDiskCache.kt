@@ -48,6 +48,7 @@ internal class CloudDiskCache(
 
     private val homeDiskCacheFile by lazy { File(context.cacheDir, "soundly_home_catalog_cache.json") }
     private val homeDiskCacheLock = Any()
+    private var homeDiskCacheRoot: JSONObject? = null
     @Volatile
     private var homeDiskCacheLoaded = false
 
@@ -127,6 +128,7 @@ internal class CloudDiskCache(
         playlistSetVideoIdsCache.clear()
         synchronized(homeDiskCacheLock) {
             homeDiskCacheLoaded = false
+            homeDiskCacheRoot = null
         }
         repoScope.launch(Dispatchers.IO) {
             synchronized(homeDiskCacheLock) {
@@ -230,6 +232,7 @@ internal class CloudDiskCache(
             try {
                 if (!homeDiskCacheFile.exists()) return
                 val root = JSONObject(homeDiskCacheFile.readText())
+                homeDiskCacheRoot = root
                 val now = System.currentTimeMillis()
                 val keys = root.keys()
                 while (keys.hasNext()) {
@@ -287,9 +290,24 @@ internal class CloudDiskCache(
         repoScope.launch(Dispatchers.IO) {
             synchronized(homeDiskCacheLock) {
                 try {
-                    val root = if (homeDiskCacheFile.exists()) {
+                    val now = System.currentTimeMillis()
+                    val root = homeDiskCacheRoot ?: (if (homeDiskCacheFile.exists()) {
                         runCatching { JSONObject(homeDiskCacheFile.readText()) }.getOrElse { JSONObject() }
-                    } else JSONObject()
+                    } else {
+                        JSONObject()
+                    }).also { homeDiskCacheRoot = it }
+
+                    // Purgar entradas vencidas para evitar crecimiento indefinido del JSON en disco.
+                    val expiredKeys = mutableListOf<String>()
+                    val existingKeys = root.keys()
+                    while (existingKeys.hasNext()) {
+                        val key = existingKeys.next()
+                        val ts = root.optJSONObject(key)?.optLong("timestamp", 0L) ?: 0L
+                        if (now - ts > HOME_DISK_CACHE_TTL_MS) {
+                            expiredKeys.add(key)
+                        }
+                    }
+                    expiredKeys.forEach { root.remove(it) }
 
                     val sectionsArr = JSONArray()
                     sections.forEach { section ->
@@ -314,13 +332,13 @@ internal class CloudDiskCache(
                         })
                     }
                     root.put(cacheKey, JSONObject().apply {
-                        put("timestamp", System.currentTimeMillis())
+                        put("timestamp", now)
                         put("sections", sectionsArr)
                     })
                     val tmpFile = File(homeDiskCacheFile.parentFile, "${homeDiskCacheFile.name}.tmp")
-                    tmpFile.writeText(root.toString())
+                    tmpFile.bufferedWriter().use { it.write(root.toString()) }
                     if (!tmpFile.renameTo(homeDiskCacheFile)) {
-                        homeDiskCacheFile.writeText(root.toString())
+                        tmpFile.copyTo(homeDiskCacheFile, overwrite = true)
                         tmpFile.delete()
                     }
                 } catch (e: Exception) {

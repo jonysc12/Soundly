@@ -62,7 +62,7 @@ class VisualEffectsResolutionTest {
         assertFalse(resolved.isFallbackActive)
         assertEquals(MochiGlassStyle.Regular, resolved.mochiGlass?.style)
         assertEquals(MochiGraphicsLevel.High, resolved.mochiGraphicsLevel)
-        assertEquals(MochiTopBarStyle.Frosted, resolved.effectiveTopBarStyle)
+        assertEquals(MochiTopBarStyle.GradientBlur, resolved.effectiveTopBarStyle)
     }
 
     @Test

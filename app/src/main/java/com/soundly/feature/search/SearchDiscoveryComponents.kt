@@ -97,7 +97,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -145,6 +144,7 @@ import com.soundly.ui.componentes.listas.ItemArtistaList
 import com.soundly.ui.componentes.listas.ItemCancion
 import com.soundly.ui.componentes.listas.ItemCancionAlbum
 import com.soundly.ui.componentes.listas.ItemPlaylist
+import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.componentes.rememberSoundlyRevealTracker
 import com.soundly.ui.componentes.rememberSoundlyShowcasePalette
 import com.soundly.ui.navigation.LocalActiveContainerCover
@@ -912,8 +912,8 @@ private fun CloudVinylShowcaseStage(
                 AsyncImage(
                     model = coverRequest,
                     contentDescription = null,
-                    placeholder = painterResource(R.drawable.carga),
-                    error = painterResource(R.drawable.carga),
+                    placeholder = rememberCargaPainter(),
+                    error = rememberCargaPainter(),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                     onSuccess = { state ->

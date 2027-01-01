@@ -1,12 +1,11 @@
 package com.soundly.feature.home
 
+import com.soundly.ui.componentes.rememberAmbientClock
+import com.soundly.ui.componentes.ambientPulse
+import androidx.compose.ui.layout.onVisibilityChanged
+import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -83,6 +82,7 @@ import com.soundly.ui.componentes.MediaTypeBadge
 import com.soundly.ui.componentes.ShowcasePlayCircleButton
 import com.soundly.ui.componentes.createHalfFadeBorderBrush
 import com.soundly.ui.componentes.extractVibrantColorCached
+import com.soundly.ui.componentes.extractVibrantColorFromModelCached
 import com.soundly.ui.componentes.opensDetailScreen
 import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.componentes.rememberSoundlyShowcasePalette
@@ -94,6 +94,7 @@ import com.soundly.ui.navigation.markContainerTransformTap
 import com.soundly.ui.navigation.recordContainerCacheKey
 import com.soundly.ui.navigation.recordCoverModelCacheKey
 import com.soundly.ui.navigation.rememberStableCoverRequest
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 
@@ -426,6 +427,7 @@ private fun RecentsSpotlightCard(
     onLongClick: (Rect?) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val isCurrent by remember(item, nowPlayingState) {
         derivedStateOf { item.matchesSong(nowPlayingState.value.currentSongId) }
     }
@@ -553,9 +555,12 @@ private fun RecentsSpotlightCard(
                         val bmp = (state.result.drawable as? BitmapDrawable)?.bitmap
                         if (bmp != null) {
                             scope.launch {
-                                extractVibrantColorCached(urlKey, bmp)?.let { color ->
-                                    accentColor = color
+                                val color = if (bmp.config == Bitmap.Config.HARDWARE && coverModel != null) {
+                                    extractVibrantColorFromModelCached(context, coverModel, urlKey)
+                                } else {
+                                    extractVibrantColorCached(urlKey, bmp)
                                 }
+                                if (color != null) accentColor = color
                             }
                         }
                     }
@@ -574,7 +579,7 @@ private fun RecentsSpotlightCard(
                 palette = palette,
                 onClick = handleTap,
                 size = 34.dp,
-                haloProgress = if (isCurrent) 1f else 0.7f
+                haloProgress = { if (isCurrent) 1f else 0.7f }
             )
         }
 
@@ -618,6 +623,7 @@ private fun RecentsBentoMiniCard(
     onLongClick: (Rect?) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val isCurrent by remember(item, nowPlayingState) {
         derivedStateOf { item.matchesSong(nowPlayingState.value.currentSongId) }
     }
@@ -716,9 +722,12 @@ private fun RecentsBentoMiniCard(
                     val bmp = (state.result.drawable as? BitmapDrawable)?.bitmap
                     if (bmp != null) {
                         scope.launch {
-                            extractVibrantColorCached(urlKey, bmp)?.let { color ->
-                                accentColor = color
+                            val color = if (bmp.config == Bitmap.Config.HARDWARE && coverModel != null) {
+                                extractVibrantColorFromModelCached(context, coverModel, urlKey)
+                            } else {
+                                extractVibrantColorCached(urlKey, bmp)
                             }
+                            if (color != null) accentColor = color
                         }
                     }
                 }
@@ -1148,6 +1157,7 @@ fun recentsHeroCardWidth(available: Dp): Dp =
  */
 @Composable
 private fun RecentsPlayingBars(modifier: Modifier = Modifier) {
+    var onScreen by remember { mutableStateOf(false) }
     val hostVisible = LocalDetailHeaderHostActive.current && !LocalBackStackCoordinator.current.isOverlayActive
     if (!hostVisible) {
         // Pausar completamente la animación cuando Home no está visible (beyondViewportPageCount=1 o player abierto)
@@ -1161,53 +1171,15 @@ private fun RecentsPlayingBars(modifier: Modifier = Modifier) {
         )
         return
     }
-    val transition = rememberInfiniteTransition(label = "recents_playing_bars")
-    val bar0 = transition.animateFloat(
-        initialValue = 0.38f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 520
-                0.38f at 0
-                1f at 260
-                0.38f at 520
-            },
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "recents_bar_0"
-    )
-    val bar1 = transition.animateFloat(
-        initialValue = 0.78f,
-        targetValue = 0.88f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 650
-                0.78f at 0
-                1f at 310
-                0.78f at 650
-            },
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "recents_bar_1"
-    )
-    val bar2 = transition.animateFloat(
-        initialValue = 0.52f,
-        targetValue = 0.76f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 780
-                0.52f at 0
-                1f at 360
-                0.52f at 780
-            },
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "recents_bar_2"
-    )
+    // Estas barritas están dentro de la página que captura el vidrio: a cada refresco obligaban a
+    // capturarla y desenfocarla entera mientras sonara música, incluso fuera de la pantalla.
+    val clock = rememberAmbientClock(running = onScreen)
     Spacer(
         modifier = modifier
+            .onVisibilityChanged(minFractionVisible = 0.01f) { onScreen = it }
             .size(24.dp)
             .drawBehind {
+                val elapsed = clock.longValue
                 val plateR = 6.dp.toPx()
                 drawRoundRect(PlayingBarsPlateColor, cornerRadius = CornerRadius(plateR, plateR))
                 val barW = 3.dp.toPx()
@@ -1219,11 +1191,11 @@ private fun RecentsPlayingBars(modifier: Modifier = Modifier) {
                 val bottomY = (size.height + maxH) / 2f
                 val corner = CornerRadius(barR, barR)
 
-                val h0 = maxH * bar0.value
+                val h0 = maxH * (0.38f + 0.62f * ambientPulse(elapsed, 520))
                 drawRoundRect(Color.White, Offset(startX, bottomY - h0), Size(barW, h0), corner)
-                val h1 = maxH * bar1.value
+                val h1 = maxH * (0.78f + 0.22f * ambientPulse(elapsed, 650))
                 drawRoundRect(Color.White, Offset(startX + barW + gap, bottomY - h1), Size(barW, h1), corner)
-                val h2 = maxH * bar2.value
+                val h2 = maxH * (0.52f + 0.48f * ambientPulse(elapsed, 780))
                 drawRoundRect(Color.White, Offset(startX + (barW + gap) * 2f, bottomY - h2), Size(barW, h2), corner)
             }
     )

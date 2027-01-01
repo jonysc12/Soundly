@@ -7,7 +7,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
+import com.soundly.ui.componentes.LocalPlayerAwake
+import com.soundly.ui.componentes.awaitPlayerAwake
 import kotlin.math.abs
 
 /**
@@ -396,19 +400,37 @@ internal fun rememberLyricClock(
     positionMs: Long,
     isPlaying: Boolean,
 ): MutableLongState {
-    val clock = remember(key) { mutableLongStateOf(positionMs) }
-    val engine = remember(key) { LyricClock(positionMs) }
     val latest by rememberUpdatedState(positionMs)
+    val position = remember { { latest } }
+    return rememberLyricClock(key, position, isPlaying)
+}
+
+/** El mismo reloj, leyendo la posición por su cuenta: quien lo monta no se recompone cuando avanza. */
+@Composable
+internal fun rememberLyricClock(
+    key: Any?,
+    position: () -> Long,
+    isPlaying: Boolean,
+): MutableLongState {
+    // Sin observar: leída aquí, la posición recompondría a quien monta el reloj.
+    val startMs = remember(key) { Snapshot.withoutReadObservation { position() } }
+    val clock = remember(key) { mutableLongStateOf(startMs) }
+    val engine = remember(key) { LyricClock(startMs) }
+    val latestPosition by rememberUpdatedState(position)
+    val awake = LocalPlayerAwake.current
 
     // Parado: cada lectura es la verdad, incluido un salto hecho en pausa.
-    LaunchedEffect(engine, isPlaying, positionMs) {
+    LaunchedEffect(engine, isPlaying) {
         if (isPlaying) return@LaunchedEffect
-        engine.hold(positionMs, nanosToMs(System.nanoTime()))
-        clock.longValue = positionMs
+        snapshotFlow { latestPosition() }.collect { positionMs ->
+            engine.hold(positionMs, nanosToMs(System.nanoTime()))
+            clock.longValue = positionMs
+        }
     }
 
-    LaunchedEffect(engine, isPlaying) {
+    LaunchedEffect(engine, isPlaying, awake) {
         if (!isPlaying) return@LaunchedEffect
+        awaitPlayerAwake(awake)
         engine.restart()
         // Un salto se anuncia aquí: la lectura se va muy lejos de donde están las
         // letras. Es lo que separa un seek de una deriva, y lo único que puede
@@ -416,10 +438,14 @@ internal fun rememberLyricClock(
         var discontinuity = 0L
         var lastReported = Long.MIN_VALUE
         while (true) {
+            if (!awake()) {
+                awaitPlayerAwake(awake)
+                engine.restart()
+            }
             withFrameNanos { frameNanos ->
                 val system = System.nanoTime()
                 val now = if (abs(system - frameNanos) < SAME_CLOCK_NANOS) frameNanos else system
-                val reported = latest
+                val reported = latestPosition()
                 if (reported != lastReported) {
                     lastReported = reported
                     if (abs(reported - clock.longValue) > JUMP_MS) discontinuity++

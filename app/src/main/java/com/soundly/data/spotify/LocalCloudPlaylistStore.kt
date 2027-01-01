@@ -219,56 +219,7 @@ class LocalCloudPlaylistStore @Inject constructor(
         synchronized(diskWriteLock) {
             if (hasLoadedFromDisk) return
             val parsed = if (storeFile.exists()) {
-                runCatching {
-                    val array = JSONArray(storeFile.readText())
-                    buildList {
-                        for (i in 0 until array.length()) {
-                            val obj = array.optJSONObject(i) ?: continue
-                            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                            val title = obj.optString("title").takeIf { it.isNotBlank() } ?: continue
-                            val thumb = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" }
-                            val createdAt = obj.optLong("createdAt", 0L)
-                            val updatedAt = obj.optLong("updatedAt", createdAt)
-                            val profileId = obj.optString("profileId").takeIf { it.isNotBlank() } ?: PROFILE_SCOPE_OFFLINE
-                            val songsArr = obj.optJSONArray("songs") ?: JSONArray()
-                            val songs = buildList {
-                                for (j in 0 until songsArr.length()) {
-                                    val sObj = songsArr.optJSONObject(j) ?: continue
-                                    val songId = sObj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                                    val videoUrl = sObj.optString("videoUrl")
-                                        .takeIf { it.isNotBlank() }
-                                        ?: "https://www.youtube.com/watch?v=$songId"
-                                    add(
-                                        CloudSong(
-                                            id = songId,
-                                            title = sObj.optString("title"),
-                                            artist = sObj.optString("artist"),
-                                            album = sObj.optString("album"),
-                                            duration = sObj.optString("duration"),
-                                            thumbnailUrl = sObj.optString("thumbnailUrl"),
-                                            streamUrl = null,
-                                            videoUrl = videoUrl,
-                                            durationSeconds = sObj.optLong("durationSeconds", 0L),
-                                            isM4A = sObj.optBoolean("isM4A", true),
-                                            resultType = ResultType.SONG
-                                        )
-                                    )
-                                }
-                            }
-                            add(
-                                LocalCloudPlaylist(
-                                    id = id,
-                                    title = title,
-                                    thumbnailUrl = thumb,
-                                    songs = songs,
-                                    createdAt = createdAt,
-                                    updatedAt = updatedAt,
-                                    profileId = profileId,
-                                )
-                            )
-                        }
-                    }
-                }.onFailure { e ->
+                runCatching { parsePlaylists(JSONArray(storeFile.readText())) }.onFailure { e ->
                     android.util.Log.e("LocalCloudPlaylists", "Error reading local cloud playlists: ${e.message}", e)
                 }.getOrNull()
             } else {
@@ -285,43 +236,112 @@ class LocalCloudPlaylistStore @Inject constructor(
         }
     }
 
+    private fun parsePlaylists(array: JSONArray): List<LocalCloudPlaylist> = buildList {
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val title = obj.optString("title").takeIf { it.isNotBlank() } ?: continue
+            val thumb = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" }
+            val createdAt = obj.optLong("createdAt", 0L)
+            val updatedAt = obj.optLong("updatedAt", createdAt)
+            val profileId = obj.optString("profileId").takeIf { it.isNotBlank() } ?: PROFILE_SCOPE_OFFLINE
+            val songsArr = obj.optJSONArray("songs") ?: JSONArray()
+            val songs = buildList {
+                for (j in 0 until songsArr.length()) {
+                    val sObj = songsArr.optJSONObject(j) ?: continue
+                    val songId = sObj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val videoUrl = sObj.optString("videoUrl")
+                        .takeIf { it.isNotBlank() }
+                        ?: "https://www.youtube.com/watch?v=$songId"
+                    add(
+                        CloudSong(
+                            id = songId,
+                            title = sObj.optString("title"),
+                            artist = sObj.optString("artist"),
+                            album = sObj.optString("album"),
+                            duration = sObj.optString("duration"),
+                            thumbnailUrl = sObj.optString("thumbnailUrl"),
+                            streamUrl = null,
+                            videoUrl = videoUrl,
+                            durationSeconds = sObj.optLong("durationSeconds", 0L),
+                            isM4A = sObj.optBoolean("isM4A", true),
+                            resultType = ResultType.SONG
+                        )
+                    )
+                }
+            }
+            add(
+                LocalCloudPlaylist(
+                    id = id,
+                    title = title,
+                    thumbnailUrl = thumb,
+                    songs = songs,
+                    createdAt = createdAt,
+                    updatedAt = updatedAt,
+                    profileId = profileId,
+                )
+            )
+        }
+    }
+
+    private fun encodePlaylists(list: List<LocalCloudPlaylist>): JSONArray {
+        val array = JSONArray()
+        for (playlist in list) {
+            val pObj = JSONObject().apply {
+                put("id", playlist.id)
+                put("title", playlist.title)
+                put("thumbnailUrl", playlist.thumbnailUrl ?: JSONObject.NULL)
+                put("createdAt", playlist.createdAt)
+                put("updatedAt", playlist.updatedAt)
+                put("profileId", playlist.profileId)
+                put(
+                    "songs",
+                    JSONArray().apply {
+                        for (song in playlist.songs) {
+                            put(
+                                JSONObject().apply {
+                                    put("id", song.id)
+                                    put("title", song.title)
+                                    put("artist", song.artist)
+                                    put("album", song.album)
+                                    put("duration", song.duration)
+                                    put("thumbnailUrl", song.thumbnailUrl)
+                                    put("videoUrl", song.videoUrl)
+                                    put("durationSeconds", song.durationSeconds)
+                                    put("isM4A", song.isM4A)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+            array.put(pObj)
+        }
+        return array
+    }
+
+    /** Copia de todas las playlists, en el mismo formato que el archivo en disco. */
+    fun exportJson(): JSONArray {
+        ensureLoaded()
+        return encodePlaylists(_playlists.value)
+    }
+
+    /** Añade las playlists que falten; las que ya existen se conservan tal cual. */
+    fun importJson(array: JSONArray) {
+        val imported = parsePlaylists(array)
+        ensureLoaded()
+        synchronized(lock) {
+            val known = _playlists.value.mapTo(HashSet()) { it.id }
+            _playlists.value = _playlists.value + imported.filter { known.add(it.id) }
+        }
+        persistLatestToDisk()
+    }
+
     private fun persistLatestToDisk() {
         synchronized(diskWriteLock) {
             val list = synchronized(lock) { _playlists.value }
             runCatching {
-                val array = JSONArray()
-                for (playlist in list) {
-                    val pObj = JSONObject().apply {
-                        put("id", playlist.id)
-                        put("title", playlist.title)
-                        put("thumbnailUrl", playlist.thumbnailUrl ?: JSONObject.NULL)
-                        put("createdAt", playlist.createdAt)
-                        put("updatedAt", playlist.updatedAt)
-                        put("profileId", playlist.profileId)
-                        put(
-                            "songs",
-                            JSONArray().apply {
-                                for (song in playlist.songs) {
-                                    put(
-                                        JSONObject().apply {
-                                            put("id", song.id)
-                                            put("title", song.title)
-                                            put("artist", song.artist)
-                                            put("album", song.album)
-                                            put("duration", song.duration)
-                                            put("thumbnailUrl", song.thumbnailUrl)
-                                            put("videoUrl", song.videoUrl)
-                                            put("durationSeconds", song.durationSeconds)
-                                            put("isM4A", song.isM4A)
-                                        }
-                                    )
-                                }
-                            }
-                        )
-                    }
-                    array.put(pObj)
-                }
-                val payload = array.toString()
+                val payload = encodePlaylists(list).toString()
                 val parent = storeFile.parentFile
                 if (parent != null && !parent.exists()) {
                     parent.mkdirs()

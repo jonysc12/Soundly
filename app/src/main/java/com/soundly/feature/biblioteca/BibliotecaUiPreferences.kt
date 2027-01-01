@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 
-private val Context.bibliotecaUiDataStore by preferencesDataStore(name = "biblioteca_ui_prefs")
+internal val Context.bibliotecaUiDataStore by preferencesDataStore(name = "biblioteca_ui_prefs")
 
 object BibliotecaUiPreferences {
     private val selectedFilterKey = stringPreferencesKey("selected_filter")
@@ -55,6 +55,21 @@ object BibliotecaUiPreferences {
         "artists" -> LibraryFilter.ARTISTS
         "folders" -> LibraryFilter.FOLDERS
         else -> null
+    }
+
+    private val layoutKey = stringPreferencesKey("collection_layout")
+
+    fun layoutFlow(context: Context): Flow<LibraryLayout> = context.bibliotecaUiDataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences()) else throw exception
+        }
+        .map { preferences -> if (preferences[layoutKey] == "list") LibraryLayout.LIST else LibraryLayout.GRID }
+        .distinctUntilChanged()
+
+    suspend fun setLayout(context: Context, layout: LibraryLayout) {
+        context.bibliotecaUiDataStore.edit { preferences ->
+            preferences[layoutKey] = if (layout == LibraryLayout.LIST) "list" else "grid"
+        }
     }
 
     private val pinnedPlaylistsKey = stringSetPreferencesKey("pinned_playlists")

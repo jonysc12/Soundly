@@ -38,6 +38,19 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+import javax.inject.Singleton
+
+/** Lo ya descargado de cada artista, común a todas las páginas: cada una tiene su propio ViewModel. */
+@Singleton
+class ArtistDetailCache @Inject constructor() {
+    internal val artists = LruCache<String, ArtistDetailUiState>(8)
+    internal val catalogs = LruCache<String, ArtistCatalogState>(10)
+
+    internal fun clear() {
+        artists.evictAll()
+        catalogs.evictAll()
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -46,7 +59,8 @@ class ArtistDetailViewModel @Inject constructor(
     private val artistRepository: ArtistRepository,
     private val cloudRepository: CloudRepository,
     private val userSettingsRepository: UserSettingsRepository,
-    private val subscriptionRepository: SubscriptionRepository
+    private val subscriptionRepository: SubscriptionRepository,
+    private val cache: ArtistDetailCache,
 ) : ViewModel() {
 
     val appMode: StateFlow<AppMode> = userSettingsRepository.appModeFlow
@@ -132,8 +146,6 @@ class ArtistDetailViewModel @Inject constructor(
     private var artistLoadJob: Job? = null
     private var infoLoadJob: Job? = null
     private var catalogJob: Job? = null
-    private val artistCache = LruCache<String, ArtistDetailUiState>(8)
-    private val catalogCache = LruCache<String, ArtistCatalogState>(10)
     private var loadedCloudArtistId: String? = null
     private var fetchedArtistName: String? = null
     private var catalogSection: CloudHomeSection? = null
@@ -170,8 +182,7 @@ class ArtistDetailViewModel @Inject constructor(
         _currentArtistInfo.value = null
         _catalog.value = ArtistCatalogState()
         if (evictCaches) {
-            artistCache.evictAll()
-            catalogCache.evictAll()
+            cache.clear()
         }
     }
 
@@ -184,7 +195,7 @@ class ArtistDetailViewModel @Inject constructor(
         artistLoadJob?.cancel()
         loadedCloudArtistId = artist.id
         _activeCloudArtistId.value = artist.id
-        val cached = artistCache.get(artist.id)
+        val cached = cache.artists.get(artist.id)
         _cloudArtistDetail.value = cached
         if (cached != null) {
             _isCloudLoading.value = false
@@ -196,7 +207,7 @@ class ArtistDetailViewModel @Inject constructor(
                 val detail = withContext(Dispatchers.IO) { cloudRepository.getArtistDetail(artist) }
                 if (!isOfflineMode() && loadedCloudArtistId == artist.id) {
                     _cloudArtistDetail.value = detail
-                    if (detail != null) artistCache.put(artist.id, detail)
+                    if (detail != null) cache.artists.put(artist.id, detail)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -270,7 +281,7 @@ class ArtistDetailViewModel @Inject constructor(
         catalogJob?.cancel()
         catalogSection = section
         val key = section.browseId.orEmpty() + ":" + section.browseParams.orEmpty() + ":" + section.title
-        val cached = catalogCache.get(key)
+        val cached = cache.catalogs.get(key)
         _catalog.value = cached ?: ArtistCatalogState(items = section.items.distinctBy { it.type to it.id })
         if (cached == null && !section.browseId.isNullOrBlank()) loadCatalogPage()
     }
@@ -299,7 +310,7 @@ class ArtistDetailViewModel @Inject constructor(
                     complete = next == null,
                 )
                 _catalog.value = state
-                catalogCache.put(section.browseId.orEmpty() + ":" + section.browseParams.orEmpty() + ":" + section.title, state)
+                cache.catalogs.put(section.browseId.orEmpty() + ":" + section.browseParams.orEmpty() + ":" + section.title, state)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -308,13 +319,6 @@ class ArtistDetailViewModel @Inject constructor(
                 }
             }
         }
-    }
-
-    fun closeCatalog() {
-        catalogJob?.cancel()
-        catalogJob = null
-        catalogSection = null
-        _catalog.value = _catalog.value.copy(loading = false)
     }
 
     fun toggleArtistFavorite(artistId: Long) {
