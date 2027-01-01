@@ -98,19 +98,6 @@ Y luego:
 | `SoundlyCloud` | Búsqueda, catálogo y descargas en línea |
 | `baselineProfile` | Perfiles para que la app abra y se mueva más rápido |
 
-### Publicar una actualización
-
-1. Sube `versionCode` en `app/build.gradle.kts` y pon en `versionName` la versión que verán los usuarios. Genera el APK de Release en Android Studio, firmado con la misma clave de siempre. En `app/release/` quedan tres archivos: `arm64-v8a`, `armeabi-v7a` y el universal. La compilación de Release no ejecuta lint; pásalo antes con `.\gradlew.bat :app:lintRelease`.
-2. Borra de `app/release/` los APK de versiones anteriores y ejecuta el script, con Java disponible en `JAVA_HOME` o en `PATH`. Comprueba el paquete (`com.soundly`), la versión y la firma de cada APK, los guarda con los nombres que espera la app e imprime la etiqueta.
-
-   ```powershell
-   .\scripts\prepare-github-release.ps1 -Apk .\app\release
-   ```
-
-3. Crea una [release en GitHub](https://github.com/jonysc12/Soundly/releases/new) con esa etiqueta, por ejemplo `v2.1`, y escribe las novedades en la descripción: se muestran dentro de la app, que ya pone el título «Novedades». Adjunta los tres archivos de `build/github-release/` y publícala como la versión estable más reciente.
-
-El actualizador descarga el APK que corresponde a cada teléfono. `Soundly-<versionCode>.apk` es el universal y no puede faltar: es el único que reconocen las versiones 2.0 y anteriores. Para que los usuarios reciban el aviso, el repositorio tiene que ser público.
-
 ---
 
 ## Créditos
