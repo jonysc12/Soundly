@@ -96,9 +96,8 @@ fun GeneralPage(
                 else viewModel.setMaxPerformance(false)
             },
             onCheckForUpdates = {
-                if (updateCheck !is UpdateCheck.Available) {
-                    updateViewModel.checkForUpdate(force = true)
-                }
+                // Siempre se pregunta a GitHub: la que se encontró hace horas puede no ser ya la última.
+                updateViewModel.checkForUpdate(force = true)
                 updateSheetState.show()
             },
         )

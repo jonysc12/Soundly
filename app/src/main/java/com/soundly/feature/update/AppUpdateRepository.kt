@@ -131,6 +131,7 @@ class AppUpdateRepository @Inject constructor(
         lastCheck = now to result
         when (result) {
             is UpdateCheck.Available, UpdateCheck.Current -> {
+                if (result == UpdateCheck.Current) deleteDownloadedApks()
                 writeCachedCheck(result, nowWall)
                 _status.value = result
                 result
@@ -144,6 +145,16 @@ class AppUpdateRepository @Inject constructor(
                     result
                 }
             }
+        }
+    }
+
+    /** Ya instalada, la actualización descargada solo ocupa sitio. */
+    private suspend fun deleteDownloadedApks() {
+        if (!downloadLock.tryLock()) return
+        try {
+            withContext(Dispatchers.IO) { File(context.cacheDir, "app_updates").deleteRecursively() }
+        } finally {
+            downloadLock.unlock()
         }
     }
 

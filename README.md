@@ -107,7 +107,7 @@ Y luego:
    .\scripts\prepare-github-release.ps1 -Apk .\app\release
    ```
 
-3. Crea una [release en GitHub](https://github.com/jonysc12/Soundly/releases/new) con esa etiqueta, por ejemplo `v2.1`, y escribe las novedades en la descripción: se muestran dentro de la app. Adjunta los tres archivos de `build/github-release/` y publícala como la versión estable más reciente.
+3. Crea una [release en GitHub](https://github.com/jonysc12/Soundly/releases/new) con esa etiqueta, por ejemplo `v2.1`, y escribe las novedades en la descripción: se muestran dentro de la app, que ya pone el título «Novedades». Adjunta los tres archivos de `build/github-release/` y publícala como la versión estable más reciente.
 
 El actualizador descarga el APK que corresponde a cada teléfono. `Soundly-<versionCode>.apk` es el universal y no puede faltar: es el único que reconocen las versiones 2.0 y anteriores. Para que los usuarios reciban el aviso, el repositorio tiene que ser público.
 
