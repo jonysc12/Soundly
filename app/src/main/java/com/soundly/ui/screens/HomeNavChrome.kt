@@ -10,7 +10,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.soundly.R
 import com.soundly.data.repository.NavBarStyle
 import com.soundly.debug.DebugRecompose
 import com.soundly.feature.search.SearchViewModel
@@ -53,10 +55,11 @@ internal fun PlayerDock(
     // Recolectar chromeState aquí aísla HomeScreen por completo de cambios de pista/play/pause.
     val playbackChrome by playbackViewModel.chromeState.collectAsStateWithLifecycle()
     val hasTrack = playbackChrome.hasTrack
-    val miniPlayerMetadata = remember(playbackChrome) {
+    val unknownArtist = stringResource(R.string.unknown_artist)
+    val miniPlayerMetadata = remember(playbackChrome, unknownArtist) {
         MiniPlayerMetadata(
             songName = if (playbackChrome.title.isNotBlank()) playbackChrome.title else "Song name",
-            artistName = if (playbackChrome.artist.isNotBlank()) playbackChrome.artist else "Artist",
+            artistName = playbackChrome.artist.ifBlank { unknownArtist },
             isPlaying = playbackChrome.isPlaying,
             isLoading = playbackChrome.isLoading,
             isBuffering = playbackChrome.isBuffering,

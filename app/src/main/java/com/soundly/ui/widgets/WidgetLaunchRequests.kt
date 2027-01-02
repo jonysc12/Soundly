@@ -21,6 +21,10 @@ sealed interface WidgetDestination {
     data class Album(val id: Long) : WidgetDestination
     data class CloudAlbum(val id: String, val title: String, val artist: String, val thumbnailUrl: String) : WidgetDestination
     data class Artist(val id: Long) : WidgetDestination
+
+    /** El chat de Elise; con [listens], ya escuchando. */
+    data class Elise(val listens: Boolean = false) : WidgetDestination
+    data object EliseSettings : WidgetDestination
 }
 
 object WidgetLaunchRequests {
@@ -40,6 +44,9 @@ object WidgetLaunchRequests {
     private const val DEST_ALBUM = "album"
     private const val DEST_CLOUD_ALBUM = "cloud_album"
     private const val DEST_ARTIST = "artist"
+    private const val DEST_ELISE = "elise"
+    private const val DEST_ELISE_VOICE = "elise_voice"
+    private const val DEST_ELISE_SETTINGS = "elise_settings"
 
     val pending = MutableStateFlow<WidgetDestination?>(null)
 
@@ -64,6 +71,9 @@ object WidgetLaunchRequests {
             DEST_CLOUD_ALBUM -> rawId?.takeIf { it.isNotBlank() }?.let {
                 WidgetDestination.CloudAlbum(it, title, subtitle, thumb)
             }
+            DEST_ELISE -> WidgetDestination.Elise()
+            DEST_ELISE_VOICE -> WidgetDestination.Elise(listens = true)
+            DEST_ELISE_SETTINGS -> WidgetDestination.EliseSettings
             DEST_ARTIST -> rawId?.toLongOrNull()?.let { WidgetDestination.Artist(it) }
             else -> null
         }
@@ -109,6 +119,8 @@ object WidgetLaunchRequests {
                 Triple(DEST_CLOUD_ALBUM, destination.id, "cloud_album/${Uri.encode(destination.id)}")
             }
             is WidgetDestination.Artist -> Triple(DEST_ARTIST, destination.id.toString(), "artist/${destination.id}")
+            is WidgetDestination.Elise -> if (destination.listens) Triple(DEST_ELISE_VOICE, null, "elise/voice") else Triple(DEST_ELISE, null, "elise")
+            WidgetDestination.EliseSettings -> Triple(DEST_ELISE_SETTINGS, null, "elise/settings")
             WidgetDestination.AccountCenter -> Triple(DEST_HOME, null, "home")
         }
         return Intent(context, MainActivity::class.java).apply {

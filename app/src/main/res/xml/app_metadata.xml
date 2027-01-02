@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Presenta la app a los asistentes: cuándo usarla y cómo combinar sus funciones. -->
+<AppFunctionAppMetadata xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:displayDescription="@string/assistant_app_desc"
+    app:instructions="Soundly is a music player for the songs on the phone and for YouTube Music. Use playMusic for any request to hear something, passing the user's words unchanged. Use resumeMusic only to continue what was playing. Use startDj when the user wants the app to choose. Every function answers with a sentence ready to be read to the user." />

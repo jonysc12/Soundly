@@ -12,6 +12,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import androidx.mediarouter.media.MediaRouter
 import androidx.mediarouter.media.MediaRouterParams
+import com.soundly.assistant.OutsideRequests
 import com.soundly.data.repository.AudioSettingsRepository
 import com.soundly.data.repository.MusicRepository
 import com.soundly.data.repository.UserSettingsRepository
@@ -41,6 +42,10 @@ class MainActivity : AppCompatActivity() {
     @Inject
     lateinit var dynamicIslandController: DynamicIslandController
 
+    /** Solo se crea si la app se abre con un encargo de fuera. */
+    @Inject
+    lateinit var outsideRequests: dagger.Lazy<OutsideRequests>
+
     private var vocalRemovalOn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,6 +55,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         com.soundly.ui.screens.accounts.AccountCenterLaunchRequests.accept(intent)
         com.soundly.ui.widgets.WidgetLaunchRequests.accept(intent)
+        if (savedInstanceState == null && OutsideRequests.isRequest(intent)) outsideRequests.get().accept(intent)
 
         // El Splash Screen se queda hasta que el repositorio cargue la caché inicial
         splashScreen.setKeepOnScreenCondition {
@@ -90,6 +96,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         com.soundly.ui.screens.accounts.AccountCenterLaunchRequests.accept(intent)
         com.soundly.ui.widgets.WidgetLaunchRequests.accept(intent)
+        if (OutsideRequests.isRequest(intent)) outsideRequests.get().accept(intent)
     }
 
     override fun onStart() {

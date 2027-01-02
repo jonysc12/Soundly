@@ -908,6 +908,9 @@
     <string name="music_video_switch_to_cover">कवर</string>
     <string name="music_video_close">वीडियो बंद करें</string>
     <string name="video_mode_rotate">घुमाएं</string>
+    <string name="video_mode_fill_screen">स्क्रीन भरें</string>
+    <string name="video_mode_show_whole">पूरा वीडियो दिखाएं</string>
+    <string name="video_mode_open_lyrics">बोल खोलें</string>
     <string name="video_mode_exit_full_screen">पूर्ण स्क्रीन से बाहर निकलें</string>
     <string name="video_mode_seek_seconds">%1$d से</string>
     <string name="video_mode_volume">वॉल्यूम</string>

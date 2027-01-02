@@ -2,8 +2,10 @@ package com.soundly.ui.widgets
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
@@ -11,13 +13,10 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
-import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
-import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
-import androidx.glance.background
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -26,26 +25,23 @@ import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
-import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import androidx.media3.common.util.UnstableApi
 import com.soundly.R
+import com.soundly.data.repository.LyricsStyle
 import com.soundly.player.PlayerUiState
 import dagger.hilt.android.EntryPointAccessors
+import kotlin.math.roundToInt
 
-/**
- * Synced Lyrics spotlight modeled after ModernPlayerBackdrop + MiniPlayPauseButton ring:
- * airy vertical spacing, ArtworkShape cover, elapsed / -remaining scrubber well inset from corners.
- */
+private val SideButton = 44.dp
+
+/** La letra de lo que suena, con el estilo elegido en la app, sobre el fondo del reproductor. */
 @UnstableApi
 class LyricsWidget : GlanceAppWidget() {
 
@@ -65,160 +61,175 @@ class LyricsWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun LyricsWidgetContent(
+    internal fun LyricsWidgetContent(
         context: Context,
         uiState: PlayerUiState,
         session: WidgetSessionState,
     ) {
         val size = LocalSize.current
-        val tokens = WidgetArtRenderer.tokensFor(
-            uiState.currentBackgroundColor,
-            WidgetBackdropStyle.PLAYER_MESH,
-            uiState.artworkBitmap,
-            session,
-        )
-        val isTall = size.height >= 175.dp
-        val lyrics = resolveCurrentLyricsWindow(uiState)
-        val openPlayer = WidgetLaunchRequests.action(context, WidgetDestination.Player)
-        val artBmp = WidgetArtRenderer.renderShapedArtwork(uiState.artworkBitmap, 128, session.artworkShape, context)
-
-        WidgetCardFrame(
-            cacheTag = "lyrics3",
-            cornerRadiusDp = 28.dp,
+        val fonts = session.fonts
+        // Muy bajo: todo el sitio es para la letra.
+        val isLow = size.height < 150.dp
+        val isNarrow = size.width < PLAYER_NARROW_WIDTH
+        val isTall = size.height >= 270.dp
+        val margin = if (isNarrow || isLow) 14.dp else 18.dp
+        val width = size.width - margin * 2
+        val headerHeight = if (isLow) 0.dp else if (isTall) 44.dp else 38.dp
+        val headerGap = if (isLow) 0.dp else if (isTall) 14.dp else 8.dp
+        val footerHeight = if (isTall) {
+            12.dp + 7.dp + 4.dp + context.homeTextHeight(fonts, WidgetFontWeight.Bold, 11f)
+        } else {
+            0.dp
+        }
+        val hasSideButton = isLow && !isNarrow
+        val lyricsTop = margin + headerHeight + headerGap
+        val lyricsWidth = if (hasSideButton) width - SideButton - 4.dp else width
+        val lyricsHeight = size.height - margin - footerHeight - lyricsTop
+        val moment = resolveWidgetLyrics(uiState)
+        val backdrop = WidgetArtRenderer.renderPlayerMesh(
+            context = context,
+            size = size,
             baseColor = uiState.currentBackgroundColor,
             artwork = uiState.artworkBitmap,
-            style = WidgetBackdropStyle.PLAYER_MESH,
-            isDark = true,
-            paddingDp = 18.dp,
-        ) {
-            Column(modifier = GlanceModifier.fillMaxSize()) {
-                // Header: user ArtworkShape cover + title/artist + Soundly progress-ring Play/Pause
-                Row(
-                    modifier = GlanceModifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+            // La constelación es un cielo de noche: necesita el fondo más oscuro.
+            dim = if (session.lyricsStyle == LyricsStyle.CONSTELLATION) 0.46f else 0.10f,
+        )
+
+        PlayerWidgetFrame(context, backdrop) {
+            if (moment != null) {
+                val area = DpRect(margin, lyricsTop, margin + lyricsWidth, lyricsTop + lyricsHeight)
+                Image(
+                    provider = ImageProvider(WidgetLyricsArt.render(context, uiState, session, moment, size, area)),
+                    contentDescription = moment.current?.shownText ?: context.getString(R.string.lyrics_title),
+                    modifier = GlanceModifier.fillMaxSize(),
+                    contentScale = ContentScale.FillBounds,
+                )
+            }
+            if (hasSideButton) {
+                Box(
+                    modifier = GlanceModifier.fillMaxSize().padding(end = margin),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Image(
-                        provider = ImageProvider(artBmp),
-                        contentDescription = context.getString(R.string.cd_artwork),
-                        modifier = GlanceModifier.size(42.dp).clickable(openPlayer),
-                        contentScale = ContentScale.Fit,
-                    )
-                    Spacer(GlanceModifier.width(10.dp))
-                    Column(modifier = GlanceModifier.defaultWeight().clickable(openPlayer)) {
-                        Text(
-                            text = uiState.title.ifBlank { context.getString(R.string.app_name) },
-                            style = TextStyle(color = ColorProvider(tokens.primaryText), fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = uiState.artist.ifBlank { context.getString(R.string.lyrics_title) },
-                            style = TextStyle(color = ColorProvider(tokens.secondaryText), fontSize = 12.sp),
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(GlanceModifier.width(8.dp))
-                    WidgetRingPlayButton(
-                        context = context,
-                        isPlaying = uiState.isPlaying,
-                        positionMs = uiState.positionMs,
-                        durationMs = uiState.durationMs,
-                        tokens = tokens,
-                        onClick = actionRunCallback<PlayPauseAction>(),
-                        sizeDp = 38.dp,
-                    )
+                    PlayButton(context, uiState, height = 56.dp)
                 }
-
-                Spacer(GlanceModifier.height(10.dp))
-                Spacer(GlanceModifier.defaultWeight())
-
-                // Editorial lyrics stack with generous breathing room
-                if (lyrics != null) {
-                    Column(
-                        modifier = GlanceModifier.fillMaxWidth().clickable(openPlayer),
-                        horizontalAlignment = Alignment.Start,
-                    ) {
-                        if (isTall && !lyrics.previous.isNullOrBlank()) {
-                            Text(
-                                text = lyrics.previous,
-                                style = TextStyle(
-                                    color = ColorProvider(tokens.mutedText),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                maxLines = 1,
-                            )
-                            Spacer(GlanceModifier.height(6.dp))
-                        }
-                        Text(
-                            text = lyrics.current,
-                            style = TextStyle(
-                                color = ColorProvider(tokens.primaryText),
-                                fontSize = if (isTall) 20.sp else 17.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            maxLines = 2,
-                        )
-                        if (!lyrics.next.isNullOrBlank()) {
-                            Spacer(GlanceModifier.height(5.dp))
-                            Text(
-                                text = lyrics.next,
-                                style = TextStyle(
-                                    color = ColorProvider(tokens.secondaryText),
-                                    fontSize = if (isTall) 14.sp else 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                    }
+            }
+            Column(modifier = GlanceModifier.fillMaxSize().padding(margin)) {
+                if (!isLow) {
+                    LyricsHeader(context, uiState, session, width, headerHeight, showsCover = !isNarrow)
+                    Spacer(GlanceModifier.height(headerGap))
+                }
+                if (moment != null) {
+                    Spacer(GlanceModifier.height(lyricsHeight))
                 } else {
-                    Box(
-                        modifier = GlanceModifier.fillMaxWidth().clickable(openPlayer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            modifier = GlanceModifier
-                                .cornerRadius(16.dp)
-                                .background(ColorProvider(tokens.pillFill))
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Image(
-                                provider = ImageProvider(R.drawable.ic_widget_lyrics),
-                                contentDescription = null,
-                                modifier = GlanceModifier.size(16.dp),
-                                colorFilter = ColorFilter.tint(ColorProvider(tokens.secondaryText)),
-                            )
-                            Spacer(GlanceModifier.width(6.dp))
-                            Text(
-                                text = context.getString(R.string.widget_lyrics_empty),
-                                style = TextStyle(
-                                    color = ColorProvider(tokens.secondaryText),
-                                    fontSize = 12.sp,
-                                    textAlign = TextAlign.Center,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                    NoLyrics(context, session, lyricsWidth, lyricsHeight)
                 }
-
-                Spacer(GlanceModifier.defaultWeight())
-                Spacer(GlanceModifier.height(6.dp))
-
-                // Inset scrubber bar with elapsed / -remaining timestamps well clear of bottom corner
-                Box(modifier = GlanceModifier.fillMaxWidth().padding(bottom = 2.dp)) {
-                    WidgetThinScrubber(
+                if (isTall) {
+                    Spacer(GlanceModifier.height(12.dp))
+                    val barTop = (size.height - margin - footerHeight + 12.dp) / size.height
+                    WidgetPlayerScrubber(
                         positionMs = uiState.positionMs,
                         durationMs = uiState.durationMs,
-                        tokens = tokens,
-                        showTimestamps = isTall,
-                        barWidthPx = 320,
-                        barHeightPx = 10,
-                        barHeightDp = 4.dp,
+                        activeInk = WidgetInk.fromBackdrop(
+                            backdrop = backdrop,
+                            bandTop = barTop,
+                            bandBottom = (barTop + 0.04f).coerceAtMost(1f),
+                            left = margin / size.width,
+                            right = 1f - margin / size.width,
+                            ink = WidgetInk.ScrubberActiveInk,
+                        ),
+                        fonts = fonts,
+                        barWidthDp = width,
+                        barHeightDp = 7.dp,
                     )
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun PlayButton(context: Context, uiState: PlayerUiState, height: Dp) {
+        PlayerIconButton(
+            icon = if (uiState.isPlaying) R.drawable.ic_player_pause else R.drawable.ic_player_play,
+            description = context.getString(if (uiState.isPlaying) R.string.cd_pause else R.string.cd_play),
+            tint = Color.White.copy(alpha = 0.94f),
+            onClick = actionRunCallback<PlayPauseAction>(),
+            width = SideButton,
+            height = height,
+            iconSize = 28.dp,
+        )
+    }
+
+    @Composable
+    private fun LyricsHeader(
+        context: Context,
+        uiState: PlayerUiState,
+        session: WidgetSessionState,
+        width: Dp,
+        height: Dp,
+        showsCover: Boolean,
+    ) {
+        val density = resolveWidgetDensity(context)
+        val cover = WidgetArtRenderer.renderRoundedArtwork(
+            artwork = uiState.artworkBitmap,
+            sizePx = (height.value * density).roundToInt(),
+            radiusPx = 10f * density,
+            context = context,
+        )
+        val title = uiState.widgetTitle(context)
+        val textWidth = width - SideButton - 4.dp - if (showsCover) height + 12.dp else 0.dp
+        val titleSize = context.playerTitleSize(title, session.fonts, WidgetFontWeight.Bold, 14.5f, textWidth)
+        Row(
+            modifier = GlanceModifier.width(width).height(height),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showsCover) {
+                Image(
+                    provider = ImageProvider(cover),
+                    contentDescription = context.getString(R.string.cd_artwork),
+                    modifier = GlanceModifier.size(height),
+                )
+                Spacer(GlanceModifier.width(12.dp))
+            }
+            Column(modifier = GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
+                HomeText(context, title, session.fonts, Color.White, titleSize, textWidth, WidgetFontWeight.Bold)
+                HomeText(
+                    context, uiState.widgetArtist(context), session.fonts, Color.White.copy(alpha = 0.66f), 12.5f, textWidth,
+                )
+            }
+            Spacer(GlanceModifier.width(4.dp))
+            PlayButton(context, uiState, height)
+        }
+    }
+
+    @Composable
+    private fun NoLyrics(context: Context, session: WidgetSessionState, width: Dp, height: Dp) {
+        val color = Color.White.copy(alpha = 0.62f)
+        val showsIcon = height >= 64.dp
+        Column(
+            modifier = GlanceModifier.width(width).height(height),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showsIcon) {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_widget_lyrics),
+                    contentDescription = null,
+                    modifier = GlanceModifier.size(26.dp),
+                    colorFilter = ColorFilter.tint(ColorProvider(color)),
+                )
+                Spacer(GlanceModifier.height(8.dp))
+            }
+            HomeText(
+                context = context,
+                text = context.getString(R.string.widget_lyrics_empty),
+                fonts = session.fonts,
+                color = color,
+                size = 14f,
+                maxWidth = width,
+                weight = WidgetFontWeight.SemiBold,
+                maxLines = 2,
+                align = TextAlign.Center,
+            )
         }
     }
 }

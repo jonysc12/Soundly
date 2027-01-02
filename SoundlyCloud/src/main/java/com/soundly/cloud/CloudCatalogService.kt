@@ -53,6 +53,9 @@ internal class CloudCatalogService(
     private val audioVersionCache = ConcurrentHashMap<String, Song>()
     private val songRadioCache = ConcurrentHashMap<String, Pair<List<Song>, Long>>()
 
+    /** La canción de la que nació cada radio: es lo que se sabe de un enlace suelto. */
+    private val songRadioSeeds = ConcurrentHashMap<String, Song>()
+
     private fun localizedContext(): Context {
         val ctx = configClient.appContext
         return runCatching { ContextCompat.getContextForLanguage(ctx) }.getOrDefault(ctx)
@@ -165,7 +168,10 @@ internal class CloudCatalogService(
                 android.util.Log.w("CloudCatalogService", "Radio de canción sin respuesta: ${response.responseCode()}")
                 return@withContext emptyList()
             }
-            val songs = SongRadioParser.parse(JSONObject(response.responseBody() ?: "{}"), videoId)
+            val queue = JSONObject(response.responseBody() ?: "{}")
+            if (songRadioSeeds.size >= SONG_RADIO_MAX_ENTRIES) songRadioSeeds.clear()
+            SongRadioParser.seed(queue, videoId)?.let { songRadioSeeds[videoId] = it }
+            val songs = SongRadioParser.parse(queue, videoId)
             if (songs.isNotEmpty()) {
                 if (songRadioCache.size >= SONG_RADIO_MAX_ENTRIES) {
                     songRadioCache.entries.minByOrNull { it.value.second }?.let { songRadioCache.remove(it.key) }
@@ -179,6 +185,39 @@ internal class CloudCatalogService(
             android.util.Log.w("CloudCatalogService", "Radio de canción no disponible: ${e.message}")
             emptyList()
         }
+    }
+
+    /**
+     * Título, artista y carátula de un vídeo del que solo se tiene el identificador (un enlace). Nulo si no
+     * existe o es privado.
+     */
+    suspend fun getSongDetails(videoId: String): Song? {
+        songRadioSeeds[videoId]?.let { return it }
+        getSongRadio(videoId)
+        return songRadioSeeds[videoId] ?: withContext(Dispatchers.IO) { publicDetails(videoId) }
+    }
+
+    /** Un vídeo que no es de música no tiene radio: su ficha pública dice cómo se llama y de quién es. */
+    private fun publicDetails(videoId: String): Song? = try {
+        val page = "https://www.youtube.com/watch?v=$videoId"
+        val response = configClient.downloader.get("https://www.youtube.com/oembed?format=json&url=" + java.net.URLEncoder.encode(page, "UTF-8"))
+        val json = if (response.responseCode() == 200) JSONObject(response.responseBody() ?: "{}") else JSONObject()
+        json.optString("title").takeIf { it.isNotBlank() }?.let { title ->
+            Song(
+                id = videoId,
+                title = title.trim(),
+                artist = json.optString("author_name").cleanYouTubeArtist(),
+                album = "",
+                duration = "0:00",
+                thumbnailUrl = "https://i.ytimg.com/vi/$videoId/mqdefault.jpg",
+                streamUrl = null,
+                videoUrl = page,
+                resultType = ResultType.VIDEO,
+            )
+        }
+    } catch (e: Exception) {
+        android.util.Log.w("CloudCatalogService", "Ficha de vídeo no disponible: ${e.message}")
+        null
     }
 
     fun tasteShelves(seeds: List<CloudHomeItem>): Flow<CloudHomeSection> = channelFlow {

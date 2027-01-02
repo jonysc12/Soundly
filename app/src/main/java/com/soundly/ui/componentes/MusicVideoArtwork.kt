@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,11 +86,12 @@ import com.soundly.cloud.StreamHeaders
 import com.soundly.data.model.Song
 import com.soundly.player.ClientRoutingDataSource
 import com.soundly.player.LyricsUiState
+import com.soundly.player.PlaybackManager
 import com.soundly.player.PlayerUiState
 import com.soundly.player.StructuredLyricLine
 import com.soundly.player.video.PlayingVideo
+import com.soundly.player.video.VideoSyncMap
 import com.soundly.player.video.YouTubeVideoSession
-import com.soundly.player.video.videoOffsetMs
 import com.soundly.ui.componentes.Lyrics_fullscreen.GLOW_ALPHA
 import com.soundly.ui.componentes.Lyrics_fullscreen.GLOW_RADIUS_DP
 import com.soundly.ui.componentes.canvas.CanvasArtworkOverlay
@@ -120,6 +122,7 @@ private const val SETTLE_MS = 700L
 @InstallIn(SingletonComponent::class)
 private interface MusicVideoEntryPoint {
     fun cloudRepository(): CloudRepository
+    fun playbackManager(): PlaybackManager
 }
 
 /**
@@ -275,11 +278,15 @@ internal fun MusicVideoLayer(
     landscapeTurn: Boolean = false,
     captureBlur: Boolean = false,
     onBlurFrame: (android.graphics.Bitmap) -> Unit = {},
+    /** 0: el vídeo entero. 1: llena el hueco y recorta lo que sobra. */
+    pictureFill: () -> Float = { 1f },
 ) {
     val context = LocalContext.current
-    val cloud = remember {
-        EntryPointAccessors.fromApplication(context, MusicVideoEntryPoint::class.java).cloudRepository()
+    val entry = remember {
+        EntryPointAccessors.fromApplication(context, MusicVideoEntryPoint::class.java)
     }
+    val cloud = remember { entry.cloudRepository() }
+    val playback = remember { entry.playbackManager() }
     val lines = remember(lyrics) {
         val parsed = prepareModernLyricLines(PlayerUiState(lyrics = lyrics))
         val timed = parsed.count { it.endMs > it.startMs && it.startMs > 0L }
@@ -291,7 +298,7 @@ internal fun MusicVideoLayer(
     val videoQuality by cloud.effectiveVideoQuality.collectAsStateWithLifecycle()
 
     val reportAvailability by rememberUpdatedState(onAvailability)
-    LaunchedEffect(song.id, lines, attempt, videoQuality) {
+    LaunchedEffect(song.id, attempt, videoQuality) {
         if (videoQuality == null) {
             video = null
             YouTubeVideoSession.releaseImmediately()
@@ -299,7 +306,7 @@ internal fun MusicVideoLayer(
             return@LaunchedEffect
         }
         if (settleMs > 0L) delay(settleMs)
-        video = lookupVideo(cloud, song, lines, forceRefresh = attempt > 0)
+        video = lookupVideo(cloud, playback, song, forceRefresh = attempt > 0)
         reportAvailability(video != null)
     }
     DisposableEffect(song.id) {
@@ -312,6 +319,8 @@ internal fun MusicVideoLayer(
             video = current,
             reloadKey = attempt,
             clock = clock,
+            audioPosition = playback::positionNowMs,
+            pictureFill = pictureFill,
             isPlaying = isPlaying,
             lines = lines,
             showLyrics = showLyrics,
@@ -338,6 +347,8 @@ private fun ActiveVideo(
     video: PlayingVideo,
     reloadKey: Int,
     clock: MutableLongState,
+    audioPosition: () -> Long,
+    pictureFill: () -> Float,
     isPlaying: Boolean,
     lines: List<StructuredLyricLine>,
     showLyrics: Boolean,
@@ -350,14 +361,12 @@ private fun ActiveVideo(
     modifier: Modifier = Modifier,
 ) {
     var shown by remember(video.videoId) { mutableFloatStateOf(0f) }
-    LaunchedEffect(video) {
-        YouTubeVideoSession.updateVideoOffset(video)
-    }
     Box(modifier) {
         SyncedVideo(
             video = video,
             reloadKey = reloadKey,
-            positionMs = { clock.longValue },
+            positionMs = audioPosition,
+            pictureFill = pictureFill,
             isPlaying = isPlaying,
             onFailed = onFailed,
             onCoverChanged = {
@@ -393,43 +402,32 @@ private fun ActiveVideo(
     }
 }
 
+/**
+ * El videoclip oficial de [song], o nada.
+ *
+ * Si lo que suena ya es ese vídeo, van juntos. Si suena la versión de estudio,
+ * se casan comparando los dos audios; cuando no son la misma grabación no hay
+ * vídeo: mejor la carátula que un vídeo corrido.
+ */
 private suspend fun lookupVideo(
     cloud: CloudRepository,
+    playback: PlaybackManager,
     song: Song,
-    lines: List<StructuredLyricLine>,
     forceRefresh: Boolean,
 ): PlayingVideo? {
     val audioId = cloud.findVideoIdByHash(song.id) ?: youtubeIdFromPath(song.path)
-    val own = audioId?.let { cloud.resolveMutedVideo(it, forceRefresh) }
-    if (own?.url != null && !own.topicAudio) {
-        return own.toPlaying(0L)
+    if (audioId != null && cloud.isOfficialMusicVideo(audioId)) {
+        cloud.resolveMutedVideo(audioId, forceRefresh)?.toPlaying(VideoSyncMap.Identity)?.let { return it }
     }
-    val officialId = cloud.findOfficialMusicVideoId(song.title, song.artist) ?: return null
-    if (officialId == audioId) return null
-    val official = if (officialId == own?.videoId) own else cloud.resolveMutedVideo(officialId, forceRefresh)
-    if (official?.url == null || official.topicAudio) return null
-
-    // Si es un videoclip encontrado por título/artista:
-    // 1) Se intenta alinear con subtítulos + letras sincronizadas.
-    // 2) Si no hay subtítulos o letras, se consulta SponsorBlock (`music_offtopic`) para
-    //    saltar la introducción del vídeo hasta donde inicia realmente la canción (como YT Music).
-    var offset = 0L
-    if (lines.count { it.startMs > 0L } >= 2) {
-        val cues = cloud.captionCues(officialId)
-        val computed = videoOffsetMs(lines, cues)
-        if (computed != null) {
-            offset = computed
-        }
-    }
-    if (offset == 0L) {
-        offset = cloud.fetchMusicVideoIntroOffsetMs(officialId) ?: 0L
-    }
-    return official.toPlaying(offset)
+    val officialId = cloud.findOfficialMusicVideoId(song.title, song.artist)?.takeIf { it != audioId } ?: return null
+    val official = cloud.resolveMutedVideo(officialId, forceRefresh)?.takeIf { it.url != null } ?: return null
+    val sync = playback.videoSyncMap(song.id, officialId) ?: return null
+    return official.toPlaying(sync)
 }
 
-private fun MutedVideo.toPlaying(offsetMs: Long): PlayingVideo? {
+private fun MutedVideo.toPlaying(sync: VideoSyncMap): PlayingVideo? {
     val stream = url ?: return null
-    return PlayingVideo(videoId, stream, mimeType, offsetMs)
+    return PlayingVideo(videoId, stream, mimeType, sync)
 }
 
 private fun youtubeIdFromPath(path: String): String? {
@@ -442,11 +440,16 @@ private fun youtubeIdFromPath(path: String): String? {
     return id?.takeIf { it.length == 11 }
 }
 
+/** Muestra del fotograma entero, sin el recorte de la vista: da color al ambiente y delata las franjas negras. */
+private const val FRAME_SAMPLE_WIDTH = 64
+private const val FRAME_SAMPLE_HEIGHT = 36
+
 @Composable
 private fun SyncedVideo(
     video: PlayingVideo,
     reloadKey: Int,
     positionMs: () -> Long,
+    pictureFill: () -> Float,
     isPlaying: Boolean,
     onFailed: () -> Unit,
     onCoverChanged: (Float) -> Unit,
@@ -459,6 +462,7 @@ private fun SyncedVideo(
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val playing by rememberUpdatedState(isPlaying && lifecycle.isAtLeast(Lifecycle.State.STARTED))
     val readPosition by rememberUpdatedState(positionMs)
+    val readFill by rememberUpdatedState(pictureFill)
     val grabBlur by rememberUpdatedState(captureBlur)
     val publishBlur by rememberUpdatedState(onBlurFrame)
     val liveBackdropSink by rememberUpdatedState(LocalLiveBackdropBitmapSink.current)
@@ -485,8 +489,14 @@ private fun SyncedVideo(
                 posProvider = readPosition,
                 playingProvider = { playing },
                 forceReload = true,
+                fill = { readFill() },
             )
         }
+    }
+
+    LaunchedEffect(texture) {
+        if (texture == null) return@LaunchedEffect
+        snapshotFlow { readFill() }.collect { YouTubeVideoSession.applyCropToCurrentView() }
     }
 
     val ownerKey = remember(video.videoId, reloadKey) { "video:${video.videoId}:$reloadKey" }
@@ -500,8 +510,8 @@ private fun SyncedVideo(
             val currentBucket = readPosition() / 500L
             val pausedNeedsRefresh = !playing && (pausedReads < 4 || currentBucket != lastPausedBucket)
             if ((grabBlur || needBackdrop) && view.isAvailable && view.width >= 8 && view.height >= 8 && (playing || pausedNeedsRefresh)) {
-                val targetSize = if (grabBlur) (view.width / 8).coerceIn(16, 48) else 24
-                val targetHeight = if (grabBlur) (view.height / 8).coerceIn(16, 48) else 24
+                val targetSize = if (grabBlur) FRAME_SAMPLE_WIDTH else 24
+                val targetHeight = if (grabBlur) FRAME_SAMPLE_HEIGHT else 24
                 val frame = view.getBitmap(targetSize, targetHeight)
                 if (frame != null) {
                     if (grabBlur) publishBlur(frame)
@@ -556,6 +566,7 @@ private fun SyncedVideo(
                     video = video,
                     posProvider = readPosition,
                     playingProvider = { playing },
+                    fill = { readFill() },
                 )
             }.also { texture = it }
         },

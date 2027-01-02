@@ -1,8 +1,8 @@
 package com.soundly.player.video
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.TextureView
 import android.view.View
@@ -38,16 +38,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Representa el vídeo a reproducir y su desfase respecto a la canción.
+ * Representa el vídeo a reproducir y cómo casa con la canción.
  */
 data class PlayingVideo(
     val videoId: String,
     val url: String,
     val mimeType: String?,
-    /** Vídeo = posición canción + offsetMs. 0 cuando son el mismo vídeo. */
-    val offsetMs: Long,
+    /** Dónde va el vídeo en cada momento de la canción. */
+    val sync: VideoSyncMap,
 )
 
 /**
@@ -55,13 +56,12 @@ data class PlayingVideo(
  *
  * Características:
  * - Un solo ExoPlayer esclavo mudo (volumen 0, sin pista de audio) en su propio bucle.
- * - Sincronización cada 250 ms:
- *     * < 40 ms de diferencia: velocidad 1.0f.
- *     * Hasta 1,2 s: ajusta velocidad ±12% (0.88f a 1.12f) SIN hacer seek.
- *     * > 1,2 s: salta con compensación de latencia del seek anterior.
+ * - Sincronización cada 100 ms contra la posición real del audio (ver [VideoSyncControl]):
+ *     * Hasta 0,7 s: lo alcanza cambiando la velocidad, SIN hacer seek.
+ *     * Más: salta, adelantándose lo que tardó de más o de menos el salto anterior.
  *     * Si está cargando/buffering, NO vuelve a saltar.
  * - Retención de 1,5 s al desmontar vistas (para que el paso de carátula a pantalla completa no corte la imagen).
- * - Recorte suave de barras negras.
+ * - La imagen nunca se deforma: entera o llenando la vista (ver [pictureTransform]).
  */
 @OptIn(UnstableApi::class)
 object YouTubeVideoSession {
@@ -74,6 +74,7 @@ object YouTubeVideoSession {
 
     private var positionProvider: (() -> Long)? = null
     private var isPlayingProvider: (() -> Boolean)? = null
+    private var fillProvider: () -> Float = { 1f }
 
     private var syncJob: Job? = null
     private var releaseCountdownJob: Job? = null
@@ -84,13 +85,19 @@ object YouTubeVideoSession {
     private val _videoAspect = MutableStateFlow(0f)
     val videoAspect: StateFlow<Float> = _videoAspect.asStateFlow()
 
+    private val _videoBars = MutableStateFlow(VideoBars.None)
+    val videoBars: StateFlow<VideoBars> = _videoBars.asStateFlow()
+
     private val _playbackErrors = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val playbackErrors: SharedFlow<String> = _playbackErrors.asSharedFlow()
 
     private var isSeeking = false
     private var lastSeekTime = 0L
     private var seekStartTime = 0L
-    private var lastSeekLatencyMs = 60L
+
+    /** Lo que se adelanta un salto para caer donde la canción estará, no donde estaba. */
+    private var seekLeadMs = 150L
+    private var checkLanding = false
 
     val currentVideoId: String? get() = currentVideo?.videoId
 
@@ -154,8 +161,6 @@ object YouTubeVideoSession {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && isSeeking) {
-                    val now = SystemClock.uptimeMillis()
-                    lastSeekLatencyMs = (now - seekStartTime).coerceIn(20L, 600L)
                     isSeeking = false
                 } else if (playbackState == Player.STATE_ENDED) {
                     // Si el vídeo terminó antes que la canción, volver suavemente a la carátula
@@ -189,6 +194,7 @@ object YouTubeVideoSession {
         posProvider: () -> Long,
         playingProvider: () -> Boolean,
         forceReload: Boolean = false,
+        fill: () -> Float = { 1f },
     ) {
         // Cancelar cuenta regresiva de liberación si veníamos de otra vista
         releaseCountdownJob?.cancel()
@@ -197,7 +203,9 @@ object YouTubeVideoSession {
         val p = getOrCreatePlayer(context)
         positionProvider = posProvider
         isPlayingProvider = playingProvider
+        fillProvider = fill
 
+        if (currentVideo?.videoId != video.videoId) _videoBars.value = VideoBars.None
         val sameVideo = !forceReload &&
             currentVideo?.videoId == video.videoId &&
             currentVideo?.url == video.url &&
@@ -224,7 +232,9 @@ object YouTubeVideoSession {
 
         if (!sameVideo) {
             _firstFrameRendered.value = false
-            val startPos = (posProvider() + video.offsetMs).coerceAtLeast(0L)
+            val songPos = posProvider()
+            val startPos = (songPos + video.sync.offsetAt(songPos)).coerceAtLeast(0L)
+            checkLanding = false
             val item = MediaItem.Builder().setUri(video.url).setMediaId(video.videoId)
             video.mimeType?.let { mime ->
                 when {
@@ -245,15 +255,11 @@ object YouTubeVideoSession {
         startSyncLoop()
     }
 
-    /**
-     * Actualiza el desfase (intro del videoclip) cuando se resuelve de forma asíncrona
-     * después de que el vídeo ya empezó a reproducirse, sin recargar el stream.
-     */
-    fun updateVideoOffset(video: PlayingVideo) {
-        val current = currentVideo ?: return
-        if (current.videoId == video.videoId && current.offsetMs != video.offsetMs) {
-            currentVideo = current.copy(offsetMs = video.offsetMs)
-        }
+    /** Franjas negras medidas en la imagen; sólo valen para el vídeo que se está viendo. */
+    fun reportBars(videoId: String, bars: VideoBars) {
+        if (currentVideo?.videoId != videoId || _videoBars.value == bars) return
+        _videoBars.value = bars
+        applyCropToCurrentView()
     }
 
     /**
@@ -311,7 +317,10 @@ object YouTubeVideoSession {
         currentVideo = null
         _firstFrameRendered.value = false
         _videoAspect.value = 0f
+        _videoBars.value = VideoBars.None
+        fillProvider = { 1f }
         isSeeking = false
+        checkLanding = false
     }
 
     private fun startSyncLoop() {
@@ -320,123 +329,98 @@ object YouTubeVideoSession {
             while (isActive) {
                 val p = player ?: break
                 val vid = currentVideo ?: break
-                val pos = positionProvider?.invoke() ?: break
+                val songPos = positionProvider?.invoke() ?: break
                 val playing = isPlayingProvider?.invoke() ?: false
 
-                val target = (pos + vid.offsetMs).coerceAtLeast(0L)
+                // El tramo se mira un poco por delante: así el salto de un corte del videoclip
+                // se pide antes de llegar y la imagen cae a tiempo.
+                val offset = vid.sync.offsetAt(if (playing) songPos + seekLeadMs else songPos)
+                val target = songPos + offset
                 val duration = p.duration
+                val inRange = target >= 0L && (duration <= 0L || target < duration - 250L)
+                p.playWhenReady = playing && inRange
 
-                p.playWhenReady = playing && (duration <= 0L || target < duration - 250L)
-
-                val state = p.playbackState
-                val isBuffering = state == Player.STATE_BUFFERING
                 if (isSeeking && SystemClock.uptimeMillis() - seekStartTime > 3_000L) {
                     isSeeking = false
                 }
-
-                // No evaluar salto si está cargando o en pleno seek
-                if (!isBuffering && state == Player.STATE_READY && !isSeeking) {
-                    val drift = p.currentPosition - target
-                    val absDrift = abs(drift)
-
-                    when {
-                        absDrift < 40L -> {
-                            // Menos de 40 ms: velocidad normal 1.0f
-                            if (abs(p.playbackParameters.speed - 1.0f) > 0.005f) {
-                                p.setPlaybackSpeed(1.0f)
-                            }
-                        }
-                        absDrift <= 1200L -> {
-                            // Hasta 1,2 s: acelera o frena como máximo 12% SIN hacer seek
-                            // drift > 0 => vídeo va adelantado => frenar (speed < 1f)
-                            // drift < 0 => vídeo va atrasado => acelerar (speed > 1f)
-                            val adjust = (-drift.toFloat() / 1200f) * 0.12f
-                            val targetSpeed = (1.0f + adjust).coerceIn(0.88f, 1.12f)
-                            if (abs(p.playbackParameters.speed - targetSpeed) > 0.01f) {
-                                p.setPlaybackSpeed(targetSpeed)
-                            }
-                        }
-                        else -> {
-                            // Más de 1,2 s: salto compensado
-                            val now = SystemClock.uptimeMillis()
-                            if (now - lastSeekTime > 1500L) {
-                                val seekLead = lastSeekLatencyMs.coerceIn(0L, 500L)
-                                val seekTarget = (target + seekLead).let {
-                                    if (duration > 0L) it.coerceAtMost(duration - 1L) else it
-                                }
-                                seekStartTime = now
-                                lastSeekTime = now
-                                isSeeking = true
-                                p.seekTo(seekTarget)
-                                p.setPlaybackSpeed(1.0f)
-                            }
-                        }
-                    }
+                if (p.playbackState == Player.STATE_READY && !isSeeking && inRange) {
+                    steer(p, target, playing, duration)
                 }
 
-                delay(250L)
+                delay(SYNC_TICK_MS)
             }
         }
     }
 
-    private fun setupSurfaceTextureListener(textureView: TextureView) {
-        val originalListener = textureView.surfaceTextureListener
-        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
-                originalListener?.onSurfaceTextureAvailable(surface, width, height)
-                applyCropToCurrentView()
+    private fun steer(p: ExoPlayer, target: Long, playing: Boolean, duration: Long) {
+        val drift = p.currentPosition - target
+        val sinceSeek = SystemClock.uptimeMillis() - lastSeekTime
+        if (!playing) {
+            if (abs(drift) > VideoSyncControl.PAUSED_JUMP_MS && sinceSeek > PAUSED_SEEK_GAP_MS) {
+                jumpTo(p, target, duration)
             }
-
-            override fun onSurfaceTextureSizeChanged(surface: android.graphics.SurfaceTexture, width: Int, height: Int) {
-                originalListener?.onSurfaceTextureSizeChanged(surface, width, height)
-                applyCropToCurrentView()
-            }
-
-            override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
-                _firstFrameRendered.value = false
-                return originalListener?.onSurfaceTextureDestroyed(surface) ?: true
-            }
-
-            override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {
-                originalListener?.onSurfaceTextureUpdated(surface)
-                if (!_firstFrameRendered.value) {
-                    _firstFrameRendered.value = true
-                }
+            return
+        }
+        if (checkLanding) {
+            checkLanding = false
+            seekLeadMs = VideoSyncControl.learnLead(seekLeadMs, drift)
+        }
+        when (val correction = VideoSyncControl.correct(drift)) {
+            is VideoCorrection.Speed -> setSpeed(p, correction.value)
+            VideoCorrection.Jump -> if (sinceSeek > SEEK_GAP_MS) {
+                jumpTo(p, target + seekLeadMs, duration)
+                checkLanding = true
             }
         }
+    }
+
+    private fun setSpeed(p: ExoPlayer, speed: Float) {
+        val current = p.playbackParameters.speed
+        if (speed == current) return
+        if (speed == 1f || abs(current - speed) > 0.01f) p.setPlaybackSpeed(speed)
+    }
+
+    private fun jumpTo(p: ExoPlayer, positionMs: Long, duration: Long) {
+        val now = SystemClock.uptimeMillis()
+        seekStartTime = now
+        lastSeekTime = now
+        isSeeking = true
+        setSpeed(p, 1f)
+        val last = if (duration > 0L) duration - 1L else Long.MAX_VALUE
+        p.seekTo(positionMs.coerceIn(0L, last))
     }
 
     fun applyCropToCurrentView() {
         val view = attachedTextureView?.get() ?: return
-        val aspect = _videoAspect.value
-        cropViewToFill(view, aspect)
-    }
-
-    private fun cropViewToFill(view: TextureView, videoAspect: Float) {
+        val bars = _videoBars.value
+        val picture = pictureTransform(
+            viewWidth = view.width.toFloat(),
+            viewHeight = view.height.toFloat(),
+            videoAspect = _videoAspect.value,
+            fill = fillProvider(),
+            bars = bars,
+        )
         view.pivotX = 0f
         view.pivotY = 0f
         view.setTransform(Matrix())
-        if (view.width <= 0 || view.height <= 0 || videoAspect <= 0f) {
-            view.scaleX = 1f
-            view.scaleY = 1f
-            view.translationX = 0f
-            view.translationY = 0f
-            return
-        }
-        val viewWidth = view.width.toFloat()
-        val viewHeight = view.height.toFloat()
-        val pictureWidth: Float
-        val pictureHeight: Float
-        if (videoAspect > viewWidth / viewHeight) {
-            pictureHeight = viewHeight
-            pictureWidth = viewHeight * videoAspect
+        view.scaleX = picture.scaleX
+        view.scaleY = picture.scaleY
+        view.translationX = picture.translationX
+        view.translationY = picture.translationY
+        // Las franjas no se dibujan: detrás va el ambiente, no negro.
+        view.clipBounds = if (bars == VideoBars.None) {
+            null
         } else {
-            pictureWidth = viewWidth
-            pictureHeight = viewWidth / videoAspect
+            Rect(
+                (view.width * bars.left).roundToInt(),
+                (view.height * bars.top).roundToInt(),
+                (view.width * (1f - bars.right)).roundToInt(),
+                (view.height * (1f - bars.bottom)).roundToInt(),
+            )
         }
-        view.scaleX = pictureWidth / viewWidth
-        view.scaleY = pictureHeight / viewHeight
-        view.translationX = (viewWidth - pictureWidth) / 2f
-        view.translationY = (viewHeight - pictureHeight) / 2f
     }
+
+    private const val SYNC_TICK_MS = 100L
+    private const val SEEK_GAP_MS = 1_000L
+    private const val PAUSED_SEEK_GAP_MS = 400L
 }

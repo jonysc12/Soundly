@@ -533,5 +533,6 @@ private const val MAX_SILENCE_MS = 2_500L
 private val SoundlyDepth = Color(0xFF040818)
 private val CaptionShape = CircleShape
 private val BannerShape = RoundedCornerShape(26.dp)
-private val BannerSea = Brush.linearGradient(listOf(Color(0xFF10277E), Color(0xFF0A1443)))
+internal val SeaColors = listOf(Color(0xFF10277E), Color(0xFF0A1443))
+private val BannerSea = Brush.linearGradient(SeaColors)
 private val BannerRim = createHalfFadeBorderBrush(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.06f), midStop = 0.30f, fadeStop = 0.60f)

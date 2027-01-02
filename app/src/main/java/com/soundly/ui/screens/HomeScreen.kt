@@ -3,6 +3,7 @@ package com.soundly.home.ui
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.draw.drawWithContent
+import com.soundly.R
 import com.soundly.ui.theme.glassStripSource
 import android.app.Activity
 import android.content.Intent
@@ -70,6 +71,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -80,6 +82,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.soundly.ai.chat.ChatOrigin
+import com.soundly.assistant.OutsideNotice
+import com.soundly.assistant.OutsideRequests
 import com.soundly.cloud.CloudHomeItem
 import com.soundly.cloud.LocalCloudItemActions
 import com.soundly.data.model.Playlist
@@ -115,6 +120,10 @@ import com.soundly.ui.componentes.LocalPlaybackProgress
 import com.soundly.ui.componentes.MiniPlayerMetadata
 import com.soundly.ui.componentes.PlayerQueueSheet
 import com.soundly.ui.componentes.ProgressiveEasing
+import com.soundly.ui.componentes.SoundlyToast
+import com.soundly.ui.componentes.SoundlyToastState
+import com.soundly.ui.componentes.ai.EliseChatRequests
+import com.soundly.ui.componentes.ai.SoundlyChatSheet
 import com.soundly.ui.componentes.ai.directed
 import com.soundly.ui.componentes.forPlayer
 import com.soundly.ui.componentes.rememberCanStageContent
@@ -386,6 +395,7 @@ fun HomeScreen(repository: MusicRepository) {
     }
 
     var showQueueSheetGlobal by remember { mutableStateOf(false) }
+    var showEliseChat by remember { mutableStateOf(false) }
     val navBarStyle by animationsViewModel.navBarStyle.collectAsStateWithLifecycle()
     // Dos fondos a propósito: el vidrio de la barra solo muestrea la franja inferior ([dockCaptureHeight]).
     // Con uno solo a pantalla completa, cada fotograma de scroll desenfocaba toda la pantalla.
@@ -497,6 +507,14 @@ fun HomeScreen(repository: MusicRepository) {
                 }
                 WidgetDestination.Queue -> {
                     showQueueSheetGlobal = true
+                }
+                is WidgetDestination.Elise -> {
+                    collapsePlayer()
+                    EliseChatRequests.listen.value = destination.listens
+                    if (EliseChatRequests.openSheets == 0) showEliseChat = true
+                }
+                WidgetDestination.EliseSettings -> {
+                    context.startActivity(Intent(context, Settings::class.java).putExtra("initial_section", "soundly_core_ai"))
                 }
                 WidgetDestination.AccountCenter -> {
                     collapsePlayer()
@@ -928,15 +946,39 @@ fun HomeScreen(repository: MusicRepository) {
                 onPlayPause = onPlayPause,
             )
         }
+        if (showEliseChat) EliseChatHost(onDismiss = { showEliseChat = false })
+        OutsideNoticeHost()
         HomeUpdatePromptHost(
             sheetState = updateSheetState,
             enabled = showHomePage,
             pagerState = pagerState,
             homeDetailStack = homeDetailStack,
             playerProgressState = playerProgressState,
-            blockedByOverlay = showQueueSheetGlobal || accountRoute != null || mediaActionRequest != null || songShareRequest != null,
+            blockedByOverlay = showQueueSheetGlobal || showEliseChat || accountRoute != null || mediaActionRequest != null || songShareRequest != null,
         )
     }
+}
+
+/** El chat abierto desde el widget: Inicio, que tiene el suyo, puede estar oculto. */
+@Composable
+private fun EliseChatHost(onDismiss: () -> Unit) {
+    SoundlyChatSheet(origin = ChatOrigin.HOME, viewModel = hiltViewModel(), onDismiss = onDismiss)
+}
+
+/** Lo que se está abriendo desde otra app, o por qué no se pudo. */
+@Composable
+private fun OutsideNoticeHost() {
+    val notice by OutsideRequests.notice.collectAsStateWithLifecycle()
+    // Al irse todavía se lee lo que decía.
+    var shown by remember { mutableStateOf<OutsideNotice?>(null) }
+    LaunchedEffect(notice) { notice?.let { shown = it } }
+    val latest = notice ?: shown ?: return
+    SoundlyToast(
+        message = stringResource(latest.text),
+        isVisible = notice != null,
+        state = if (latest.isError) SoundlyToastState.ERROR else SoundlyToastState.LOADING,
+        onDismiss = { OutsideRequests.notice.value = null },
+    )
 }
 
 /** Franja bajo la barra de estado que cubre el avatar flotante con margen para su desenfoque. */
@@ -1094,10 +1136,11 @@ private fun FullPlayerOverlayHost(
         onDispose { latestOnCoversPage(false) }
     }
 
-    val miniPlayerMetadata = remember(playbackChrome) {
+    val unknownArtist = stringResource(R.string.unknown_artist)
+    val miniPlayerMetadata = remember(playbackChrome, unknownArtist) {
         MiniPlayerMetadata(
             songName = if (playbackChrome.title.isNotBlank()) playbackChrome.title else "Song name",
-            artistName = if (playbackChrome.artist.isNotBlank()) playbackChrome.artist else "Artist",
+            artistName = playbackChrome.artist.ifBlank { unknownArtist },
             isPlaying = playbackChrome.isPlaying,
             isLoading = playbackChrome.isLoading,
             isBuffering = playbackChrome.isBuffering,

@@ -231,7 +231,7 @@ class CloudRepository @Inject constructor(
     suspend fun resolveSingleUrl(url: String): Song? =
         streamResolver.resolveSingleUrl(url)
 
-    // ── Videoclips, SponsorBlock y subtítulos ────────────────────────────────
+    // ── Videoclips ────────────────────────────────
 
     suspend fun resolveMutedVideo(videoId: String, forceRefresh: Boolean = false): MutedVideo? =
         captionsSponsorBlock.resolveMutedVideo(videoId, forceRefresh)
@@ -243,14 +243,12 @@ class CloudRepository @Inject constructor(
         forceRefresh: Boolean = false,
     ): CastVideoStream? = captionsSponsorBlock.resolveCastVideo(videoId, title, artist, forceRefresh)
 
-    suspend fun fetchMusicVideoIntroOffsetMs(videoId: String): Long? =
-        captionsSponsorBlock.fetchMusicVideoIntroOffsetMs(videoId)
-
     suspend fun findOfficialMusicVideoId(title: String, artist: String): String? =
         captionsSponsorBlock.findOfficialMusicVideoId(title, artist)
 
-    suspend fun captionCues(videoId: String): List<TimedCaption> =
-        captionsSponsorBlock.captionCues(videoId)
+    /** Si [videoId] es un videoclip oficial según YouTube Music. */
+    suspend fun isOfficialMusicVideo(videoId: String): Boolean =
+        captionsSponsorBlock.isOfficialMusicVideo(videoId)
 
     // ── Tracking de historial y feedback ─────────────────────────────────────
 
@@ -297,6 +295,9 @@ class CloudRepository @Inject constructor(
 
     /** Pistas afines a una canción concreta (la radio de YouTube Music). */
     suspend fun getSongRadio(videoId: String): List<Song> = catalogService.getSongRadio(videoId)
+
+    /** Título, artista y carátula de un vídeo del que solo se tiene el identificador. */
+    suspend fun getSongDetails(videoId: String): Song? = catalogService.getSongDetails(videoId)
 
     fun tasteShelves(seeds: List<CloudHomeItem>): Flow<CloudHomeSection> =
         catalogService.tasteShelves(seeds)

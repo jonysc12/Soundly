@@ -9,7 +9,20 @@ import org.json.JSONObject
  */
 internal object SongRadioParser {
 
-    fun parse(json: JSONObject, seedVideoId: String): List<Song> {
+    fun parse(json: JSONObject, seedVideoId: String): List<Song> =
+        items(json)
+            .mapNotNull { item -> preferredRenderer(item)?.let(::toSong) }
+            .filter { it.id != seedVideoId }
+            .distinctBy { it.id }
+
+    /** La propia semilla tal como la describe la cola; nulo si no viene en ella. */
+    fun seed(json: JSONObject, seedVideoId: String): Song? =
+        items(json).asSequence()
+            .flatMap(::renderers)
+            .firstOrNull { it.optString("videoId") == seedVideoId }
+            ?.let(::toSong)
+
+    private fun items(json: JSONObject): List<JSONObject> {
         val contents = json.optJSONObject("contents")
             ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
             ?.optJSONObject("tabbedRenderer")
@@ -24,22 +37,22 @@ internal object SongRadioParser {
             ?.optJSONArray("contents")
             ?: return emptyList()
 
-        return (0 until contents.length())
-            .mapNotNull { index -> contents.optJSONObject(index)?.let(::preferredRenderer)?.let(::toSong) }
-            .filter { it.id != seedVideoId }
-            .distinctBy { it.id }
+        return (0 until contents.length()).mapNotNull(contents::optJSONObject)
     }
 
     /** Si la pista llega con vídeo y con audio de estudio, se queda con el audio. */
-    private fun preferredRenderer(item: JSONObject): JSONObject? {
-        item.optJSONObject("playlistPanelVideoRenderer")?.let { return it }
-        val wrapper = item.optJSONObject("playlistPanelVideoWrapperRenderer") ?: return null
+    private fun preferredRenderer(item: JSONObject): JSONObject? = renderers(item).let { found -> found.firstOrNull { !it.isVideo() } ?: found.firstOrNull() }
+
+    /** La pista y, si la hay, su otra versión (vídeo o audio). */
+    private fun renderers(item: JSONObject): List<JSONObject> {
+        item.optJSONObject("playlistPanelVideoRenderer")?.let { return listOf(it) }
+        val wrapper = item.optJSONObject("playlistPanelVideoWrapperRenderer") ?: return emptyList()
         val primary = wrapper.optJSONObject("primaryRenderer")?.optJSONObject("playlistPanelVideoRenderer")
         val counterpart = wrapper.optJSONArray("counterpart")
             ?.optJSONObject(0)
             ?.optJSONObject("counterpartRenderer")
             ?.optJSONObject("playlistPanelVideoRenderer")
-        return listOfNotNull(primary, counterpart).firstOrNull { !it.isVideo() } ?: primary ?: counterpart
+        return listOfNotNull(primary, counterpart)
     }
 
     private fun toSong(renderer: JSONObject): Song? {

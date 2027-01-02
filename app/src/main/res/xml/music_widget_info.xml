@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:initialLayout="@layout/widget_loading"
-    android:previewLayout="@layout/widget_preview_now_playing"
+    android:previewImage="@drawable/widget_preview_now_playing"
     android:description="@string/widget_desc_now_playing"
     android:minWidth="180dp"
     android:minHeight="110dp"

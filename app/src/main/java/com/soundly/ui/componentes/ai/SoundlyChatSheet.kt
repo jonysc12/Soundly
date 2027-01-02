@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +83,7 @@ import com.soundly.ui.componentes.SoundlyMochiSheet
 import com.soundly.ui.componentes.rememberCargaPainter
 import com.soundly.ui.widgets.WidgetDestination
 import com.soundly.ui.widgets.WidgetLaunchRequests
+import kotlinx.coroutines.flow.MutableStateFlow
 import ui.feice.mochi.basic.MochiActivityIndicator
 import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiButton
@@ -124,6 +126,14 @@ private val PlaylistCoverSize = 60.dp
 private val CardBottomShape = RoundedCornerShape(bottomStart = CardCorner, bottomEnd = CardCorner)
 private val QuietButtonPadding = PaddingValues(horizontal = 12.dp)
 
+/** Lo que se le pide al chat desde fuera de la app: que esté abierto y, si se tocó el micrófono, que escuche. */
+internal object EliseChatRequests {
+    val listen = MutableStateFlow(false)
+
+    /** Cuántas hojas del chat hay abiertas, para no poner otra encima. */
+    var openSheets = 0
+}
+
 /**
  * El chat de **Elise**, el mismo desde Inicio, Buscar y los reproductores: se pide con texto o voz y la
  * música llega en una tarjeta que se escucha o se guarda sin salir de la conversación.
@@ -152,6 +162,19 @@ fun SoundlyChatSheet(
             isStarted = true
             val message = initialMessage?.trim().orEmpty()
             if (message.isNotEmpty()) if (sendInitialMessage) chat.send(message) else chat.draft = message
+        }
+    }
+
+    DisposableEffect(Unit) {
+        EliseChatRequests.openSheets++
+        onDispose { EliseChatRequests.openSheets-- }
+    }
+    val latestVoice by rememberUpdatedState(voice)
+    LaunchedEffect(Unit) {
+        EliseChatRequests.listen.collect { wantsVoice ->
+            if (!wantsVoice) return@collect
+            EliseChatRequests.listen.value = false
+            if (settings.voiceInputEnabled && !latestVoice.isListening) latestVoice.toggle()
         }
     }
 

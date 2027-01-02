@@ -960,6 +960,9 @@
     <string name="music_video_switch_to_cover">Capa</string>
     <string name="music_video_close">Fechar vídeo</string>
     <string name="video_mode_rotate">Girar</string>
+    <string name="video_mode_fill_screen">Preencher a tela</string>
+    <string name="video_mode_show_whole">Ver o vídeo inteiro</string>
+    <string name="video_mode_open_lyrics">Abrir letra</string>
     <string name="video_mode_exit_full_screen">Sair da tela cheia</string>
     <string name="video_mode_seek_seconds">%1$d s</string>
     <string name="video_mode_volume">Volume</string>

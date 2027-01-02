@@ -11,6 +11,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import kotlinx.coroutines.ensureActive
+import java.io.File
 import java.nio.ByteOrder
 import java.nio.ByteBuffer
 import kotlin.coroutines.coroutineContext
@@ -33,17 +34,57 @@ internal object StreamPcmDecoder {
         onPcm: (pcm: ByteBuffer, channels: Int, sampleRate: Int, presentationUs: Long) -> Unit,
     ): Outcome {
         val source = Media3MediaDataSource(factory, uri, key)
+        return try {
+            decode({ it.setDataSource(source) }, limitUs, onPcm)
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+
+    /** The same from a file, starting at the last seek point before [fromUs]. */
+    suspend fun decode(
+        file: File,
+        fromUs: Long,
+        limitUs: Long,
+        onPcm: (pcm: ByteBuffer, channels: Int, sampleRate: Int, presentationUs: Long) -> Unit,
+    ): Outcome = decode({ it.setDataSource(file.path) }, limitUs, onPcm, fromUs)
+
+    /** How long [file] is, or 0 if it can't be decoded in pieces: after a seek, MP3 only estimates the time. */
+    fun splittableDurationUs(file: File): Long {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.path)
+            val format = extractor.audioTrack()?.let(extractor::getTrackFormat)
+            when {
+                format == null || format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_AUDIO_MPEG -> 0L
+                format.containsKey(MediaFormat.KEY_DURATION) -> format.getLong(MediaFormat.KEY_DURATION)
+                else -> 0L
+            }
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun MediaExtractor.audioTrack(): Int? = (0 until trackCount).firstOrNull {
+        getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+    }
+
+    private suspend fun decode(
+        open: (MediaExtractor) -> Unit,
+        limitUs: Long,
+        onPcm: (pcm: ByteBuffer, channels: Int, sampleRate: Int, presentationUs: Long) -> Unit,
+        fromUs: Long = 0L,
+    ): Outcome {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(source)
-            val track = (0 until extractor.trackCount).firstOrNull {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: error("no audio track in the stream")
+            open(extractor)
+            val track = extractor.audioTrack() ?: error("no audio track in the stream")
             val format = extractor.getTrackFormat(track)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: error("no audio format")
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
             extractor.selectTrack(track)
+            if (fromUs > 0L) extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             codec = MediaCodec.createDecoderByType(mime).apply {
                 configure(format, null, null, 0)
                 start()
@@ -56,22 +97,25 @@ internal object StreamPcmDecoder {
             var lastPresentationUs = 0L
             while (true) {
                 coroutineContext.ensureActive()
-                if (!inputDone) {
-                    val inputIndex = codec.dequeueInputBuffer(TimeoutUs)
-                    if (inputIndex >= 0) {
-                        val input = codec.getInputBuffer(inputIndex)
-                        val size = if (input != null) extractor.readSampleData(input, 0) else -1
-                        if (size < 0 || extractor.sampleTime > limitUs) {
-                            codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                            if (size < 0) reachedEnd = true
-                        } else {
-                            codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
+                // Fills every free input buffer before looking at the output: going one by one
+                // waits for the codec on each frame and takes several times longer.
+                var fed = false
+                while (!inputDone) {
+                    val inputIndex = codec.dequeueInputBuffer(0L)
+                    if (inputIndex < 0) break
+                    fed = true
+                    val input = codec.getInputBuffer(inputIndex)
+                    val size = if (input != null) extractor.readSampleData(input, 0) else -1
+                    if (size < 0 || extractor.sampleTime > limitUs) {
+                        codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                        if (size < 0) reachedEnd = true
+                    } else {
+                        codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                        extractor.advance()
                     }
                 }
-                val outputIndex = codec.dequeueOutputBuffer(info, TimeoutUs)
+                val outputIndex = codec.dequeueOutputBuffer(info, if (fed) 0L else TimeoutUs)
                 when {
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val out = codec.outputFormat
@@ -98,7 +142,6 @@ internal object StreamPcmDecoder {
             codec?.runCatching { stop() }
             codec?.runCatching { release() }
             runCatching { extractor.release() }
-            runCatching { source.close() }
         }
     }
 

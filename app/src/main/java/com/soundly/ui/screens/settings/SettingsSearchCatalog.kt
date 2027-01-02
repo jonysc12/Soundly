@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Usb
@@ -251,6 +252,15 @@ internal fun rememberSettingsFeatureCatalog(
             description = stringResource(R.string.interface_language_desc),
             keywords = listOf("idioma", "language", "espanol", "english", "ingles", "traducir", "locale"),
             onClick = { onNavigate(SettingsSection.Language) },
+        ),
+        SettingsFeatureEntry(
+            id = "open_links",
+            category = SettingsCategory.GENERAL,
+            icon = Icons.Rounded.Link,
+            title = stringResource(R.string.open_links_title),
+            description = stringResource(R.string.open_links_desc),
+            keywords = listOf("enlaces", "enlace", "links", "link", "youtube", "abrir", "open", "compartir", "share"),
+            onClick = { onNavigate(SettingsSection.General) },
         ),
         SettingsFeatureEntry(
             id = "updates",

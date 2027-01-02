@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
@@ -50,6 +51,9 @@ class PlaybackService : MediaSessionService() {
         private const val NOTIFICATION_ID = 33
         private const val CHANNEL_ID = "soundly_playback"
         private const val TAG = "PlaybackService"
+
+        /** Crear la sesión en frío tarda una fracción de esto; es el tope, para no dejar parado el hilo principal. */
+        private const val SESSION_WAIT_MS = 1_500L
     }
 
     private data class NotificationKey(
@@ -402,6 +406,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        return playbackManager.mediaSession ?: awaitSession()
+    }
+
+    /**
+     * El asistente abre la app para pedir música antes de que la sesión exista: se crea en el hilo del reproductor.
+     * Si aquí se le dijera que no hay, Android recordaría esa respuesta y no podría volver a conectarse.
+     */
+    private fun awaitSession(): MediaSession? {
+        playbackManager.ensureSession(this)
+        val until = SystemClock.elapsedRealtime() + SESSION_WAIT_MS
+        while (playbackManager.mediaSession == null && SystemClock.elapsedRealtime() < until) SystemClock.sleep(8)
         return playbackManager.mediaSession
     }
 

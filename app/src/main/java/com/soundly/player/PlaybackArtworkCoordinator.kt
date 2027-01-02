@@ -19,6 +19,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.soundly.data.model.Song
 import com.soundly.data.repository.MusicRepository
+import com.soundly.ui.componentes.Lyrics_fullscreen.resolveActiveLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +55,7 @@ internal class PlaybackArtworkCoordinator(
     private var widgetUpdateJob: Job? = null
 
     private var lastWidgetUpdateMs: Long = 0L
+    private var lastWidgetLyricRow = -1
     private var lastWidgetTitle: String? = null
     private var lastWidgetIsPlaying: Boolean = false
     private var lastWidgetArtwork: Uri? = null
@@ -230,12 +232,16 @@ internal class PlaybackArtworkCoordinator(
         val shuffleChanged = lastWidgetShuffle != stateSnapshot.isShuffleEnabled
         val repeatChanged = lastWidgetRepeat != stateSnapshot.repeatMode
 
+        // La letra cambia de línea a su ritmo: sin esto el widget la enseñaría hasta dos segundos tarde.
+        val lyricRow = resolveActiveLine(stateSnapshot.lyrics.structuredLines, posMs)
+        val lyricChanged = stateSnapshot.isPlaying && lyricRow != lastWidgetLyricRow && now - lastWidgetUpdateMs >= 500L
         val shouldUpdateProgress = stateSnapshot.isPlaying && now - lastWidgetUpdateMs >= 2_000L
 
         if (titleChanged || playStateChanged || artworkChanged || artworkBitmapChanged ||
-            favChanged || shuffleChanged || repeatChanged || shouldUpdateProgress
+            favChanged || shuffleChanged || repeatChanged || lyricChanged || shouldUpdateProgress
         ) {
             lastWidgetUpdateMs = now
+            lastWidgetLyricRow = lyricRow
             lastWidgetTitle = stateSnapshot.title
             lastWidgetIsPlaying = stateSnapshot.isPlaying
             lastWidgetArtwork = stateSnapshot.artworkUri

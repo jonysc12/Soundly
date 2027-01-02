@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import com.soundly.ai.SoundlyCoreAiEngine
 import com.soundly.data.model.Song
 import com.soundly.player.PlaybackManager
+import com.soundly.ui.widgets.EliseWidget
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,7 +20,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -106,6 +109,10 @@ class SoundlyDirector @Inject internal constructor(
                 .collect(::onPlayer)
         }
         scope.launch { engine.settingsFlow.map { it.enabled }.distinctUntilChanged().collect { if (!it) stop() } }
+        // El widget de Elise dice de qué va lo que suena.
+        scope.launch {
+            _state.map { Triple(it.isActive, it.isLooking, it.current?.id) }.distinctUntilChanged().drop(1).conflate().collect { EliseWidget.refresh(context) }
+        }
     }
 
     // ── Órdenes ──────────────────────────────────────────────────────────────

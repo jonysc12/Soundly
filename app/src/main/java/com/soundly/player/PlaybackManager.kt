@@ -47,6 +47,9 @@ import android.os.Bundle
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.Futures
 import com.google.common.collect.ImmutableList
+import androidx.media3.common.HeartRating
+import androidx.media3.common.Rating
+import androidx.media3.common.ThumbRating
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.CommandButton
@@ -89,6 +92,8 @@ import com.soundly.player.vocal.VocalDeviceAdvice
 import com.soundly.player.vocal.VocalModelId
 import com.soundly.player.vocal.VocalModels
 import com.soundly.player.vocal.VocalQualityMode
+import com.soundly.player.video.VideoSyncMap
+import com.soundly.player.video.VideoSyncRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -143,6 +148,7 @@ class PlaybackManager @Inject constructor(
     private val userSettingsRepository: com.soundly.data.repository.UserSettingsRepository,
     private val cacheDownloadRepository: dagger.Lazy<com.soundly.data.repository.CacheDownloadRepository>,
     private val uiBridge: PlaybackUiBridge,
+    private val outsideRequests: dagger.Lazy<com.soundly.assistant.OutsideRequests>,
 ) {
 
     /**
@@ -243,6 +249,26 @@ class PlaybackManager @Inject constructor(
         if (!anchor.isPlaying) return anchor.positionMs
         val elapsed = (android.os.SystemClock.elapsedRealtime() - anchor.sampledAtElapsedMs).coerceAtLeast(0L)
         return (anchor.positionMs + (elapsed * anchor.speed).toLong()).coerceAtLeast(0L)
+    }
+
+    /**
+     * Cómo casa el videoclip [videoId] con la canción [songId] que está sonando. Null si no son la
+     * misma grabación, si no se pudo comparar o si ya suena otra.
+     */
+    suspend fun videoSyncMap(songId: Long, videoId: String): VideoSyncMap? {
+        // Recién cambiada la canción, la nube puede no haber dado todavía su dirección.
+        repeat(VIDEO_SYNC_ITEM_TRIES) {
+            val item = withContext(activePlayerDispatcher) {
+                activePlayer.currentMediaItem?.takeIf { activePlayer.playbackState == Player.STATE_READY }
+            }
+            if (item?.mediaId == songId.toString() && item.localConfiguration != null) {
+                return videoSync.mapFor(item, videoId) {
+                    cloudRepository.resolveSingleUrlFast("https://www.youtube.com/watch?v=$videoId")?.streamUrl
+                }
+            }
+            delay(500L)
+        }
+        return null
     }
 
     /** Instantánea de PlayerUiState combinada con la posición más reciente (para abrir el reproductor). */
@@ -527,6 +553,7 @@ class PlaybackManager @Inject constructor(
 
     private val crossmixPrefs by lazy { context.getSharedPreferences("soundly_crossmix", Context.MODE_PRIVATE) }
     private val crossmixAnalyses by lazy { CrossmixAnalysisRepository(context) { analysisDataSourceFactory } }
+    private val videoSync by lazy { VideoSyncRepository(context) { analysisDataSourceFactory } }
     private var lastCrossmixMediaId: String? = null
     private var skipCueJob: Job? = null
     private var skipCueMediaId: String? = null
@@ -1663,14 +1690,42 @@ class PlaybackManager @Inject constructor(
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
 
+            /** "Reproduce" sin nada cargado. De recuperar la cola se encarga la app, que además resuelve las de la nube. */
             override fun onPlaybackResumption(session: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                return Futures.immediateFuture(
-                    MediaSession.MediaItemsWithStartPosition(
-                        ImmutableList.of(),
-                        C.INDEX_UNSET,
-                        C.TIME_UNSET
-                    )
-                )
+                outsideRequests.get().resumeLast()
+                return Futures.immediateFailedFuture(IllegalStateException("La cola se está recuperando"))
+            }
+
+            /**
+             * "Pon … en Soundly": el asistente manda lo que se dijo, no una canción. La busca y la pone la app, y
+             * el fallo solo evita que la sesión sustituya la cola por lo que no es una canción.
+             */
+            override fun onSetMediaItems(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val request = mediaItems.singleOrNull()?.requestMetadata
+                val uri = request?.mediaUri
+                val query = request?.searchQuery
+                when {
+                    query != null -> outsideRequests.get().playSearch(query, request.extras)
+                    uri != null -> outsideRequests.get().playUri(uri)
+                    else -> return super.onSetMediaItems(session, controller, mediaItems, startIndex, startPositionMs)
+                }
+                return Futures.immediateFailedFuture(UnsupportedOperationException("Lo pone la app"))
+            }
+
+            override fun onSetRating(session: MediaSession, controller: MediaSession.ControllerInfo, rating: Rating): ListenableFuture<SessionResult> {
+                val isLiked = when (rating) {
+                    is HeartRating -> rating.isHeart
+                    is ThumbRating -> rating.isThumbsUp
+                    else -> return super.onSetRating(session, controller, rating)
+                }
+                if (uiState.value.isCurrentSongFavorite != isLiked) toggleCurrentSongFavorite()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
         }
 
@@ -5328,6 +5383,7 @@ class PlaybackManager @Inject constructor(
         private const val NOTIFICATION_ID = 33
         private const val KEY_CAST_VIDEO_ENABLED = "cast_video_enabled"
         private const val MAX_CONSECUTIVE_PLAYER_ERRORS = 3
+        private const val VIDEO_SYNC_ITEM_TRIES = 30
         private const val DUCK_STEPS = 14
         private const val DUCK_STEP_MS = 30L
         private val PLACEHOLDER_ALBUMS = setOf(

@@ -1,13 +1,17 @@
 package com.soundly.ui.screens.settings.pages
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
@@ -243,6 +247,24 @@ fun GeneralPageContent(
                         chevron = true,
                         onClick = onLanguageClick,
                     )
+                    // Desde Android 12 solo quien usa el teléfono puede dar los enlaces de YouTube a otra app.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val context = LocalContext.current
+                        MochiListRow(
+                            title = stringResource(R.string.open_links_title),
+                            subtitle = stringResource(R.string.open_links_desc),
+                            leading = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Link,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            leadingStyle = MochiListLeadingStyle.Symbol,
+                            chevron = true,
+                            onClick = { context.openLinkSettings() },
+                        )
+                    }
                 }
 
                 SettingsGroup(title = stringResource(R.string.settings_about_title)) {
@@ -301,6 +323,13 @@ fun GeneralPageContent(
     }
 
     AboutMochiSheet(state = aboutSheetState)
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun Context.openLinkSettings() {
+    val app = Uri.fromParts("package", packageName, null)
+    runCatching { startActivity(Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, app)) }
+        .recoverCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)) }
 }
 
 @Composable

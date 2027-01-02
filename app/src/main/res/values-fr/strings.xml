@@ -908,6 +908,9 @@
     <string name="music_video_switch_to_cover">Pochette</string>
     <string name="music_video_close">Fermer la vidéo</string>
     <string name="video_mode_rotate">Pivoter</string>
+    <string name="video_mode_fill_screen">Remplir l’écran</string>
+    <string name="video_mode_show_whole">Voir la vidéo entière</string>
+    <string name="video_mode_open_lyrics">Ouvrir les paroles</string>
     <string name="video_mode_exit_full_screen">Quitter le plein écran</string>
     <string name="video_mode_seek_seconds">%1$d s</string>
     <string name="video_mode_volume">Volume</string>

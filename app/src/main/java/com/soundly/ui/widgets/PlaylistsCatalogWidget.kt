@@ -2,8 +2,8 @@ package com.soundly.ui.widgets
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
@@ -26,27 +26,19 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
-import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
-import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import androidx.media3.common.util.UnstableApi
 import com.soundly.R
+import com.soundly.data.repository.MusicRepository
 
-/**
- * Your Playlists Bento 2x2 catalog widget modeled directly after Home.png:
- * - Honors Light/Dark monochrome Soundly theme (SOUNDLY_CARD)
- * - Circular active-profile avatar + "name · mode" header (Local / Guest / YT Music)
- * - Rounded tileColor tiles with iconic blue-violet Liked Songs squircle
- * - Supports both local & cloud playlists cleanly
- */
+private val TileGap = 8.dp
+private val FooterHeight = 40.dp
+
+/** Las playlists de la parte alta de Inicio, en la misma cuadrícula de mosaicos. */
 @UnstableApi
 class PlaylistsCatalogWidget : GlanceAppWidget() {
 
@@ -62,116 +54,69 @@ class PlaylistsCatalogWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun PlaylistsCatalogContent(context: Context, snapshot: WidgetCatalogSnapshot) {
+    internal fun PlaylistsCatalogContent(context: Context, snapshot: WidgetCatalogSnapshot) {
         val size = LocalSize.current
-        val isCompact = size.width < 235.dp
-        val isTall = size.height >= 245.dp
+        val layout = HomeWidgetLayout(size)
         val session = snapshot.session
-        val tokens = WidgetArtRenderer.tokensFor(snapshot.dominantColor, WidgetBackdropStyle.SOUNDLY_CARD, null, session)
+        val playlists = snapshot.playlists
+        val openLibrary = WidgetLaunchRequests.action(context, WidgetDestination.Library)
 
-        WidgetCardFrame(
-            cacheTag = "pl3_${session.profileScope}",
-            cornerRadiusDp = 28.dp,
-            baseColor = snapshot.dominantColor,
-            artwork = null,
-            style = WidgetBackdropStyle.SOUNDLY_CARD,
-            isDark = session.isDark,
-            paddingDp = if (isCompact) 13.dp else 16.dp,
-        ) {
-            if (snapshot.playlists.isEmpty()) {
-                Column(modifier = GlanceModifier.fillMaxSize()) {
-                    WidgetSessionHeader(
-                        context = context,
-                        title = context.getString(R.string.widget_playlists_title),
-                        session = session,
-                        tokens = tokens,
-                        trailingActionIconRes = R.drawable.ic_widget_refresh,
-                        trailingActionCd = context.getString(R.string.widget_refresh_cd),
-                        trailingAction = actionRunCallback<RefreshCatalogAction>(),
-                        onTitleClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
-                    WidgetEmptyCatalog(
-                        context = context,
-                        message = context.getString(R.string.widget_playlists_empty),
-                        tokens = tokens,
-                        actionLabel = context.getString(R.string.widget_open_app),
-                        onAction = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
-                }
-            } else if (isCompact) {
-                Column(modifier = GlanceModifier.fillMaxSize()) {
-                    WidgetSessionHeader(
-                        context = context,
-                        title = context.getString(R.string.widget_playlists_title),
-                        session = session,
-                        tokens = tokens,
-                        onTitleClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
+        if (playlists.isNotEmpty() && layout.isNarrow && layout.isShort) {
+            HomeWidgetFrame(session, padding = 0.dp) {
+                PlaylistTile(context, playlists.first(), size.width, size.height, session, HomeWidgetCorner)
+            }
+            return
+        }
+
+        HomeSectionFrame(context, context.getString(R.string.widget_playlists_title), session, layout, openLibrary) {
+            if (playlists.isEmpty()) {
+                HomeEmptyState(
+                    context = context,
+                    message = context.getString(R.string.widget_playlists_empty),
+                    session = session,
+                    layout = layout,
+                    onAction = openLibrary,
+                )
+                return@HomeSectionFrame
+            }
+            val hasFooter = !layout.isNarrow && layout.bodyHeight >= 200.dp
+            val gridHeight = if (hasFooter) layout.bodyHeight - FooterHeight - 10.dp else layout.bodyHeight
+            Column {
+                TileGrid(context, playlists, layout, gridHeight, session)
+                if (hasFooter) {
                     Spacer(GlanceModifier.height(10.dp))
-                    snapshot.playlists.take(2).forEachIndexed { idx, item ->
-                        if (idx > 0) Spacer(GlanceModifier.height(8.dp))
-                        PlaylistTile(context, item, tokens, compact = true, modifier = GlanceModifier.fillMaxWidth().defaultWeight())
-                    }
+                    FooterPills(context, layout.width, session)
                 }
-            } else {
-                val items = snapshot.playlists.take(4)
-                val row1 = items.take(2)
-                val row2 = items.drop(2).take(2)
-                Column(modifier = GlanceModifier.fillMaxSize()) {
-                    WidgetSessionHeader(
-                        context = context,
-                        title = context.getString(R.string.widget_playlists_title),
-                        session = session,
-                        tokens = tokens,
-                        trailingActionIconRes = R.drawable.ic_widget_refresh,
-                        trailingActionCd = context.getString(R.string.widget_refresh_cd),
-                        trailingAction = actionRunCallback<RefreshCatalogAction>(),
-                        onTitleClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
-                    Spacer(GlanceModifier.height(10.dp))
-                    Row(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                        row1.getOrNull(0)?.let {
-                            PlaylistTile(context, it, tokens, compact = false, modifier = GlanceModifier.defaultWeight().fillMaxSize())
-                        }
-                        Spacer(GlanceModifier.width(8.dp))
-                        if (row1.size > 1) {
-                            PlaylistTile(context, row1[1], tokens, compact = false, modifier = GlanceModifier.defaultWeight().fillMaxSize())
+            }
+        }
+    }
+
+    @Composable
+    private fun TileGrid(
+        context: Context,
+        playlists: List<WidgetPlaylistItem>,
+        layout: HomeWidgetLayout,
+        height: Dp,
+        session: WidgetSessionState,
+    ) {
+        val columns = ((layout.width + TileGap) / (150.dp + TileGap)).toInt().coerceIn(1, 3)
+        val fittingRows = ((height + TileGap) / (48.dp + TileGap)).toInt().coerceAtLeast(1)
+        // El hueco que deja un número impar lleva a la biblioteca, como "Crea o importa" en Inicio.
+        val neededRows = (playlists.size + columns - 1) / columns
+        val rows = minOf(fittingRows, neededRows)
+        val tileHeight = (height - TileGap * (rows - 1)) / rows
+        val tileWidth = (layout.width - TileGap * (columns - 1)) / columns
+        Column {
+            repeat(rows) { row ->
+                if (row > 0) Spacer(GlanceModifier.height(TileGap))
+                Row {
+                    repeat(columns) { column ->
+                        if (column > 0) Spacer(GlanceModifier.width(TileGap))
+                        val item = playlists.getOrNull(row * columns + column)
+                        if (item != null) {
+                            PlaylistTile(context, item, tileWidth, tileHeight, session)
                         } else {
-                            AddOrExploreTile(context, tokens, modifier = GlanceModifier.defaultWeight().fillMaxSize())
-                        }
-                    }
-                    Spacer(GlanceModifier.height(8.dp))
-                    Row(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                        if (row2.isNotEmpty()) {
-                            PlaylistTile(context, row2[0], tokens, compact = false, modifier = GlanceModifier.defaultWeight().fillMaxSize())
-                        } else {
-                            AddOrExploreTile(context, tokens, modifier = GlanceModifier.defaultWeight().fillMaxSize())
-                        }
-                        Spacer(GlanceModifier.width(8.dp))
-                        if (row2.size > 1) {
-                            PlaylistTile(context, row2[1], tokens, compact = false, modifier = GlanceModifier.defaultWeight().fillMaxSize())
-                        } else {
-                            AddOrExploreTile(context, tokens, modifier = GlanceModifier.defaultWeight().fillMaxSize())
-                        }
-                    }
-                    if (isTall) {
-                        Spacer(GlanceModifier.height(10.dp))
-                        Row(modifier = GlanceModifier.fillMaxWidth()) {
-                            FooterActionPill(
-                                label = context.getString(R.string.widget_search),
-                                iconRes = R.drawable.ic_widget_search,
-                                tokens = tokens,
-                                onClick = WidgetLaunchRequests.action(context, WidgetDestination.Search),
-                                modifier = GlanceModifier.defaultWeight(),
-                            )
-                            Spacer(GlanceModifier.width(8.dp))
-                            FooterActionPill(
-                                label = context.getString(R.string.widget_library),
-                                iconRes = R.drawable.ic_widget_library,
-                                tokens = tokens,
-                                onClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                                modifier = GlanceModifier.defaultWeight(),
-                            )
+                            LibraryTile(context, tileWidth, tileHeight, session)
                         }
                     }
                 }
@@ -183,24 +128,16 @@ class PlaylistsCatalogWidget : GlanceAppWidget() {
     private fun PlaylistTile(
         context: Context,
         item: WidgetPlaylistItem,
-        tokens: WidgetThemeTokens,
-        compact: Boolean,
-        modifier: GlanceModifier,
+        width: Dp,
+        height: Dp,
+        session: WidgetSessionState,
+        cornerRadius: Dp? = null,
     ) {
-        val coverBmp = if (item.isLikes && item.artwork == null) {
-            WidgetArtRenderer.renderLikedTileArt(context, 128, 28f)
-        } else if (item.artwork != null) {
-            WidgetArtRenderer.renderRoundedArtwork(item.artwork, 128, 28f, context)
+        val name = if (item.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID) {
+            context.getString(R.string.liked_songs_title)
         } else {
-            WidgetArtRenderer.renderPlaylistCover(
-                context = context,
-                artworks = item.mosaicArtworks,
-                sizePx = 128,
-                radiusPx = 28f,
-                tintColor = if (tokens.isDark) 0xFF2B2F3C.toInt() else 0xFFD9DCE6.toInt(),
-            )
+            item.name
         }
-        val subtitle = context.getString(R.string.widget_song_count, item.songCount)
         val openAction = if (item.isCloud && !item.isLikes) {
             WidgetLaunchRequests.action(context, WidgetDestination.CloudPlaylist(item.id, item.name, item.thumbnailUrl))
         } else {
@@ -215,101 +152,89 @@ class PlaylistsCatalogWidget : GlanceAppWidget() {
                 PlayPlaylistAction.KEY_THUMB to item.thumbnailUrl,
             )
         )
-        Row(
-            modifier = modifier
-                .cornerRadius(18.dp)
-                .background(ColorProvider(tokens.tileColor))
-                .clickable(openAction)
-                .padding(horizontal = 9.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(
-                provider = ImageProvider(coverBmp),
-                contentDescription = item.name,
-                modifier = GlanceModifier.size(if (compact) 38.dp else 44.dp).clickable(playAction),
-                contentScale = ContentScale.Crop,
-            )
-            Spacer(GlanceModifier.width(9.dp))
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                Text(
-                    text = if (item.isLikes) context.getString(R.string.widget_favorites_title) else item.name,
-                    style = TextStyle(color = ColorProvider(tokens.primaryText), fontSize = if (compact) 12.sp else 13.sp, fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                )
-                Text(
-                    text = subtitle,
-                    style = TextStyle(color = ColorProvider(tokens.secondaryText), fontSize = 11.sp),
-                    maxLines = 1,
+        HomeTile(
+            context = context,
+            title = name,
+            subtitle = if (item.songCount > 0) {
+                context.getString(R.string.widget_song_count, item.songCount)
+            } else {
+                context.getString(R.string.widget_badge_playlist)
+            },
+            width = width,
+            height = height,
+            session = session,
+            onClick = openAction,
+            cornerRadius = cornerRadius,
+        ) { size, radius ->
+            val cover = if (item.isLikes) {
+                HomeWidgetArt.likedCover(context, size, radius)
+            } else {
+                HomeWidgetArt.cover(
+                    context = context,
+                    artworks = item.artwork?.let(::listOf) ?: item.mosaicArtworks,
+                    size = size,
+                    radius = radius,
+                    palette = WidgetArtRenderer.showcasePalette(session, null),
                 )
             }
+            Image(
+                provider = ImageProvider(cover),
+                contentDescription = "${context.getString(R.string.widget_play)} $name",
+                modifier = GlanceModifier.size(size).clickable(playAction),
+                contentScale = ContentScale.Fit,
+            )
         }
     }
 
     @Composable
-    private fun AddOrExploreTile(context: Context, tokens: WidgetThemeTokens, modifier: GlanceModifier) {
-        val badgeBg = if (tokens.isDark) 0xFF282830.toInt() else 0xFFE2E4EC.toInt()
-        val badgeFg = if (tokens.isDark) 0xFFFFFFFF.toInt() else 0xFF101014.toInt()
-        Row(
-            modifier = modifier
-                .cornerRadius(18.dp)
-                .background(ColorProvider(tokens.tileColor))
-                .clickable(WidgetLaunchRequests.action(context, WidgetDestination.Library))
-                .padding(horizontal = 9.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(
-                provider = ImageProvider(
-                    WidgetArtRenderer.renderIconBadge(context, R.drawable.ic_widget_library, 112, badgeBg, badgeFg, radiusPx = 28f)
-                ),
-                contentDescription = context.getString(R.string.widget_library),
-                modifier = GlanceModifier.size(44.dp),
-            )
-            Spacer(GlanceModifier.width(9.dp))
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                Text(
-                    text = context.getString(R.string.widget_explore),
-                    style = TextStyle(color = ColorProvider(tokens.primaryText), fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                )
-                Text(
-                    text = context.getString(R.string.widget_library),
-                    style = TextStyle(color = ColorProvider(tokens.secondaryText), fontSize = 11.sp),
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-
-    @Composable
-    private fun FooterActionPill(
-        label: String,
-        iconRes: Int,
-        tokens: WidgetThemeTokens,
-        onClick: androidx.glance.action.Action,
-        modifier: GlanceModifier,
-    ) {
-        Box(
-            modifier = modifier
-                .height(38.dp)
-                .cornerRadius(19.dp)
-                .background(ColorProvider(tokens.tileColor))
-                .clickable(onClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    private fun LibraryTile(context: Context, width: Dp, height: Dp, session: WidgetSessionState) {
+        val palette = WidgetArtRenderer.showcasePalette(session, null)
+        HomeTile(
+            context = context,
+            title = context.getString(R.string.widget_explore),
+            subtitle = context.getString(R.string.widget_library),
+            width = width,
+            height = height,
+            session = session,
+            onClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
+        ) { size, radius ->
+            Box(
+                modifier = GlanceModifier
+                    .size(size)
+                    .cornerRadius(radius)
+                    .background(ColorProvider(homeChipColor(session))),
+                contentAlignment = Alignment.Center,
+            ) {
                 Image(
-                    provider = ImageProvider(iconRes),
-                    contentDescription = label,
-                    modifier = GlanceModifier.size(15.dp),
-                    colorFilter = ColorFilter.tint(ColorProvider(tokens.primaryText)),
-                )
-                Spacer(GlanceModifier.width(6.dp))
-                Text(
-                    text = label,
-                    style = TextStyle(color = ColorProvider(tokens.primaryText), fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                    maxLines = 1,
+                    provider = ImageProvider(R.drawable.ic_widget_library),
+                    contentDescription = null,
+                    modifier = GlanceModifier.size(size * 0.36f),
+                    colorFilter = ColorFilter.tint(ColorProvider(palette.titleColor)),
                 )
             }
+        }
+    }
+
+    @Composable
+    private fun FooterPills(context: Context, width: Dp, session: WidgetSessionState) {
+        val pillWidth = (width - TileGap) / 2
+        val pill: @Composable (Int, Int, WidgetDestination) -> Unit = { label, icon, destination ->
+            HomePill(
+                context = context,
+                label = context.getString(label),
+                iconRes = icon,
+                width = pillWidth,
+                height = FooterHeight,
+                maxTextWidth = pillWidth - 24.dp,
+                session = session,
+                isPrimary = false,
+                onClick = WidgetLaunchRequests.action(context, destination),
+            )
+        }
+        Row {
+            pill(R.string.widget_search, R.drawable.ic_widget_search, WidgetDestination.Search)
+            Spacer(GlanceModifier.width(TileGap))
+            pill(R.string.widget_library, R.drawable.ic_widget_library, WidgetDestination.Library)
         }
     }
 }

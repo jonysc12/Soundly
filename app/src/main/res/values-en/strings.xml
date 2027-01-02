@@ -858,6 +858,9 @@
     <string name="music_video_switch_to_cover">Cover</string>
     <string name="music_video_close">Close video</string>
     <string name="video_mode_rotate">Rotate</string>
+    <string name="video_mode_fill_screen">Fill screen</string>
+    <string name="video_mode_show_whole">Show whole video</string>
+    <string name="video_mode_open_lyrics">Open lyrics</string>
     <string name="video_mode_exit_full_screen">Exit full screen</string>
     <string name="video_mode_seek_seconds">%1$d s</string>
     <string name="video_mode_volume">Volume</string>
@@ -2101,4 +2104,21 @@
     <string name="library_layout_grid">Show as grid</string>
     <string name="library_layout_list">Show as list</string>
     <string name="library_cloud_section_title">In the cloud</string>
+    <string name="outside_opening">Opening the music…</string>
+    <string name="outside_file_failed">That file can\'t be played.</string>
+    <string name="outside_nothing_found">I couldn\'t find that music.</string>
+    <string name="outside_link_unknown">That isn\'t a YouTube music link.</string>
+    <string name="outside_link_offline">YouTube links can\'t be opened offline or in local mode.</string>
+    <string name="outside_link_failed">The link couldn\'t be opened. It may be private or no longer exist.</string>
+    <string name="open_links_title">YouTube links</string>
+    <string name="open_links_desc">Choose to open and play them here</string>
+    <string name="elise_widget_talk">Talk to Elise</string>
+    <string name="elise_widget_off">I\'m turned off. Tap me to turn me on in Settings.</string>
+    <string name="elise_widget_off_short">Elise is off</string>
+    <string name="elise_widget_failed">I couldn\'t find music. Check the connection and try again.</string>
+    <string name="elise_widget_failed_short">Nothing found</string>
+    <string name="elise_widget_looking">Searching…</string>
+    <string name="assistant_app_desc">Play music, control what is playing and let Elise be the DJ</string>
+    <string name="widget_label_elise">Elise</string>
+    <string name="widget_desc_elise">Ask for music, talk to her or let her be the DJ. Fits any size</string>
 </resources>

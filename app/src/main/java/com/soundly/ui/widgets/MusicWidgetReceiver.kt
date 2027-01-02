@@ -58,6 +58,7 @@ object WidgetPresence {
             AlbumsCatalogWidgetReceiver::class.java,
             FavoritesCatalogWidgetReceiver::class.java,
             TopSongsCatalogWidgetReceiver::class.java,
+            EliseWidgetReceiver::class.java,
         )
 
     fun hasWidgetsCached(): Boolean = cachedHasPlayerWidgets == true

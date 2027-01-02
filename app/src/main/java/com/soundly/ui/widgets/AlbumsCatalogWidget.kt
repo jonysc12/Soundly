@@ -3,10 +3,9 @@ package com.soundly.ui.widgets
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
-import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
@@ -19,7 +18,6 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
-import androidx.glance.background
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -31,22 +29,15 @@ import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
-import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
-import androidx.glance.unit.ColorProvider
 import androidx.media3.common.util.UnstableApi
 import com.soundly.R
+import kotlin.math.roundToInt
 
-/**
- * Discover Albums poster showcase modeled verbatim after Home.png:
- * - Honors Light/Dark monochrome Soundly theme (SOUNDLY_CARD)
- * - Active session header (local / guest / YT Music home feed albums!)
- * - Crisp top-left disc icon badge + bottom-left title/artist + WidgetHaloPlayButton
- */
+private val PosterGap = 8.dp
+
+/** Álbumes con los pósters de "Lo mejor para ti". */
 @UnstableApi
 class AlbumsCatalogWidget : GlanceAppWidget() {
 
@@ -62,100 +53,44 @@ class AlbumsCatalogWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun AlbumsCatalogContent(context: Context, snapshot: WidgetCatalogSnapshot) {
+    internal fun AlbumsCatalogContent(context: Context, snapshot: WidgetCatalogSnapshot) {
         val size = LocalSize.current
-        val isSingle = size.width < 235.dp
-        val isQuad = size.height >= 245.dp && size.width >= 235.dp
+        val layout = HomeWidgetLayout(size)
         val session = snapshot.session
-        val tokens = WidgetArtRenderer.tokensFor(snapshot.dominantColor, WidgetBackdropStyle.SOUNDLY_CARD, null, session)
+        val albums = snapshot.albums
+        val openLibrary = WidgetLaunchRequests.action(context, WidgetDestination.Library)
 
-        WidgetCardFrame(
-            cacheTag = "albums3_${session.profileScope}",
-            cornerRadiusDp = 28.dp,
-            baseColor = snapshot.dominantColor,
-            artwork = null,
-            style = WidgetBackdropStyle.SOUNDLY_CARD,
-            isDark = session.isDark,
-            paddingDp = if (isSingle) 10.dp else 16.dp,
-        ) {
-            if (snapshot.albums.isEmpty()) {
-                Column(modifier = GlanceModifier.fillMaxSize()) {
-                    WidgetSessionHeader(
-                        context = context,
-                        title = context.getString(R.string.widget_albums_title),
-                        session = session,
-                        tokens = tokens,
-                        trailingActionIconRes = R.drawable.ic_widget_refresh,
-                        trailingActionCd = context.getString(R.string.widget_refresh_cd),
-                        trailingAction = actionRunCallback<RefreshCatalogAction>(),
-                        onTitleClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
-                    WidgetEmptyCatalog(
-                        context = context,
-                        message = context.getString(R.string.widget_albums_empty),
-                        tokens = tokens,
-                        actionLabel = context.getString(R.string.widget_open_app),
-                        onAction = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
-                }
-            } else if (isSingle) {
-                AlbumPosterCard(context, snapshot.albums.first(), tokens, 260, 260, GlanceModifier.fillMaxSize())
-            } else if (isQuad) {
-                val items = snapshot.albums.take(4)
-                Column(modifier = GlanceModifier.fillMaxSize()) {
-                    WidgetSessionHeader(
-                        context = context,
-                        title = context.getString(R.string.widget_albums_title),
-                        session = session,
-                        tokens = tokens,
-                        trailingActionIconRes = R.drawable.ic_widget_refresh,
-                        trailingActionCd = context.getString(R.string.widget_refresh_cd),
-                        trailingAction = actionRunCallback<RefreshCatalogAction>(),
-                        onTitleClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
-                    Spacer(GlanceModifier.height(10.dp))
-                    Row(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                        items.getOrNull(0)?.let {
-                            AlbumPosterCard(context, it, tokens, 200, 200, GlanceModifier.defaultWeight().fillMaxSize())
+        if (albums.isNotEmpty() && layout.isNarrow && size.height < 300.dp) {
+            HomeWidgetFrame(session, padding = 0.dp) {
+                AlbumPoster(context, albums.first(), size.width, size.height, HomeWidgetCorner, session)
+            }
+            return
+        }
+        HomeSectionFrame(context, context.getString(R.string.widget_albums_title), session, layout, openLibrary) {
+            if (albums.isEmpty()) {
+                HomeEmptyState(
+                    context = context,
+                    message = context.getString(R.string.widget_albums_empty),
+                    session = session,
+                    layout = layout,
+                    onAction = openLibrary,
+                )
+                return@HomeSectionFrame
+            }
+            val rows = if (layout.bodyHeight >= 240.dp && albums.size > 1) 2 else 1
+            val posterHeight = (layout.bodyHeight - PosterGap * (rows - 1)) / rows
+            val fittingColumns = ((layout.width + PosterGap) / (posterHeight * 0.86f + PosterGap)).roundToInt()
+            val widestColumns = ((layout.width + PosterGap) / (100.dp + PosterGap)).toInt()
+            val columns = fittingColumns.coerceAtMost(widestColumns).coerceIn(1, (albums.size + rows - 1) / rows)
+            Column {
+                albums.take(rows * columns).chunked(columns).forEachIndexed { index, row ->
+                    if (index > 0) Spacer(GlanceModifier.height(PosterGap))
+                    val posterWidth = (layout.width - PosterGap * (row.size - 1)) / row.size
+                    Row {
+                        row.forEachIndexed { column, album ->
+                            if (column > 0) Spacer(GlanceModifier.width(PosterGap))
+                            AlbumPoster(context, album, posterWidth, posterHeight, 16.dp, session)
                         }
-                        Spacer(GlanceModifier.width(8.dp))
-                        items.getOrNull(1)?.let {
-                            AlbumPosterCard(context, it, tokens, 200, 200, GlanceModifier.defaultWeight().fillMaxSize())
-                        } ?: Spacer(GlanceModifier.defaultWeight())
-                    }
-                    Spacer(GlanceModifier.height(8.dp))
-                    Row(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                        items.getOrNull(2)?.let {
-                            AlbumPosterCard(context, it, tokens, 200, 200, GlanceModifier.defaultWeight().fillMaxSize())
-                        } ?: Spacer(GlanceModifier.defaultWeight())
-                        Spacer(GlanceModifier.width(8.dp))
-                        items.getOrNull(3)?.let {
-                            AlbumPosterCard(context, it, tokens, 200, 200, GlanceModifier.defaultWeight().fillMaxSize())
-                        } ?: Spacer(GlanceModifier.defaultWeight())
-                    }
-                }
-            } else {
-                val items = snapshot.albums.take(2)
-                Column(modifier = GlanceModifier.fillMaxSize()) {
-                    WidgetSessionHeader(
-                        context = context,
-                        title = context.getString(R.string.widget_albums_title),
-                        session = session,
-                        tokens = tokens,
-                        trailingActionIconRes = R.drawable.ic_widget_refresh,
-                        trailingActionCd = context.getString(R.string.widget_refresh_cd),
-                        trailingAction = actionRunCallback<RefreshCatalogAction>(),
-                        onTitleClick = WidgetLaunchRequests.action(context, WidgetDestination.Library),
-                    )
-                    Spacer(GlanceModifier.height(10.dp))
-                    Row(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                        items.getOrNull(0)?.let {
-                            AlbumPosterCard(context, it, tokens, 240, 210, GlanceModifier.defaultWeight().fillMaxSize())
-                        }
-                        Spacer(GlanceModifier.width(10.dp))
-                        items.getOrNull(1)?.let {
-                            AlbumPosterCard(context, it, tokens, 240, 210, GlanceModifier.defaultWeight().fillMaxSize())
-                        } ?: Spacer(GlanceModifier.defaultWeight())
                     }
                 }
             }
@@ -163,15 +98,21 @@ class AlbumsCatalogWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun AlbumPosterCard(
+    private fun AlbumPoster(
         context: Context,
         album: WidgetAlbumItem,
-        tokens: WidgetThemeTokens,
-        cardW: Int,
-        cardH: Int,
-        modifier: GlanceModifier,
+        width: Dp,
+        height: Dp,
+        corner: Dp,
+        session: WidgetSessionState,
     ) {
-        val poster = WidgetArtRenderer.renderHeroCoverCard(album.artwork, cardW, cardH, 34f, context)
+        val fonts = session.fonts
+        val scale = minOf(width / 236.dp, height / 315.dp).coerceIn(0.5f, 1f)
+        val pad = (16f * scale).coerceIn(10f, 16f).dp
+        val textWidth = width - pad * 2
+        val titleSize = (20f * scale).coerceIn(13.5f, 20f)
+        val detailSize = (13f * scale).coerceIn(11.5f, 13f)
+        val titleLines = context.homeTitleLines(album.name, fonts, WidgetFontWeight.Bold, titleSize, textWidth)
         val openAlbum = if (album.isCloud && album.cloudId.isNotBlank()) {
             WidgetLaunchRequests.action(
                 context,
@@ -190,63 +131,49 @@ class AlbumsCatalogWidget : GlanceAppWidget() {
                 PlayAlbumAction.KEY_THUMB to album.thumbnailUrl,
             )
         )
-        // Always white ink over dark-scrimmed poster artwork.
-        val posterTokens = tokens.copy(
-            playCircleBg = Color.White,
-            playCircleFg = Color(0xFF0A0A0A),
-            playHaloColor = Color.White.copy(alpha = 0.24f),
-        )
+        // Sobre la portada el botón es siempre el claro, también con el tema claro.
+        val playPalette = buildWidgetShowcasePalette(isDark = true, accent = Color.White)
         Box(
-            modifier = modifier.cornerRadius(20.dp).clickable(openAlbum),
-            contentAlignment = Alignment.TopStart,
+            modifier = GlanceModifier.width(width).height(height).cornerRadius(corner).clickable(openAlbum),
         ) {
             Image(
-                provider = ImageProvider(poster),
-                contentDescription = album.name,
+                provider = ImageProvider(HomeWidgetArt.poster(context, album.artwork, width, height, corner)),
+                contentDescription = null,
                 modifier = GlanceModifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.FillBounds,
             )
-            Column(modifier = GlanceModifier.fillMaxSize().padding(10.dp)) {
-                // Exact Home.png top-left white disc badge
-                Box(
-                    modifier = GlanceModifier
-                        .size(22.dp)
-                        .cornerRadius(11.dp)
-                        .background(ColorProvider(Color.Black.copy(alpha = 0.30f))),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        provider = ImageProvider(R.drawable.ic_widget_album),
-                        contentDescription = null,
-                        modifier = GlanceModifier.size(16.dp),
-                        colorFilter = ColorFilter.tint(ColorProvider(Color.White.copy(alpha = 0.94f))),
+            Column(modifier = GlanceModifier.fillMaxSize().padding(pad)) {
+                Row(modifier = GlanceModifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    WidgetShowcasePlayButton(
+                        palette = playPalette,
+                        onClick = playAlbum,
+                        size = (38f * scale).coerceIn(28f, 38f).dp,
+                        contentDescription = "${context.getString(R.string.widget_play)} ${album.name}",
                     )
                 }
                 Spacer(GlanceModifier.defaultWeight())
-                Row(
-                    modifier = GlanceModifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Column(modifier = GlanceModifier.defaultWeight()) {
-                        Text(
-                            text = album.name,
-                            style = TextStyle(color = ColorProvider(Color.White), fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = album.artist,
-                            style = TextStyle(color = ColorProvider(Color.White.copy(alpha = 0.78f)), fontSize = 11.sp),
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(GlanceModifier.width(6.dp))
-                    WidgetHaloPlayButton(
+                if (height >= 150.dp) {
+                    HomeText(
                         context = context,
-                        tokens = posterTokens,
-                        onClick = playAlbum,
-                        sizeDp = 34.dp,
+                        text = context.getString(R.string.widget_badge_album),
+                        fonts = fonts,
+                        color = Color.White.copy(alpha = 0.76f),
+                        size = detailSize,
+                        maxWidth = textWidth,
+                        weight = WidgetFontWeight.SemiBold,
                     )
                 }
+                HomeText(
+                    context = context,
+                    text = album.name,
+                    fonts = fonts,
+                    color = Color.White,
+                    size = titleSize,
+                    maxWidth = textWidth,
+                    weight = WidgetFontWeight.Bold,
+                    maxLines = if (height >= 112.dp) titleLines else 1,
+                )
+                HomeText(context, album.artist, fonts, Color.White.copy(alpha = 0.78f), detailSize, textWidth)
             }
         }
     }

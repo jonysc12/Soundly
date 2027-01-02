@@ -960,6 +960,9 @@
     <string name="music_video_switch_to_cover">Sampul</string>
     <string name="music_video_close">Tutup video</string>
     <string name="video_mode_rotate">Putar</string>
+    <string name="video_mode_fill_screen">Penuhi layar</string>
+    <string name="video_mode_show_whole">Tampilkan video utuh</string>
+    <string name="video_mode_open_lyrics">Buka lirik</string>
     <string name="video_mode_exit_full_screen">Keluar dari layar penuh</string>
     <string name="video_mode_seek_seconds">%1$d dtk</string>
     <string name="video_mode_volume">Volume</string>

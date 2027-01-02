@@ -186,13 +186,6 @@ data class CastVideoStream(
     val height: Int = 0,
 )
 
-/** Un subtítulo con el momento en que se dice, en milisegundos del vídeo. */
-@Immutable
-data class TimedCaption(
-    val startMs: Long,
-    val text: String,
-)
-
 /** Una página extra de `FEmusic_home` y el token de la que sigue, si YouTube Music lo envió. */
 @Immutable
 data class HomeContinuationPage(

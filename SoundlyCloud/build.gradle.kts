@@ -89,4 +89,6 @@ dependencies {
     api("io.github.junkfood02.youtubedl-android:library:0.18.1")
 
     testImplementation(libs.junit)
+    // En las pruebas, el JSON de Android es un hueco: aquí se usa el de verdad.
+    testImplementation("org.json:json:20240303")
 }

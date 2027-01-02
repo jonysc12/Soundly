@@ -230,6 +230,24 @@ class SoundlyCatalog @Inject constructor(
         }.awaitAll().flatten().toSet()
     }
 
+    // ── Por su identificador: lo que trae un enlace ──────────────────────────
+
+    suspend fun songById(videoId: String): CloudSong? = guarded { cloudRepository.getSongDetails(videoId) }
+
+    suspend fun albumById(browseId: String): FoundAlbum? {
+        val detail = guarded { cloudRepository.getAlbumDetail(browseId, "", "") } ?: return null
+        return load(CloudAlbum(id = browseId, title = detail.title, artist = detail.artist, thumbnailUrl = detail.thumbnailUrl))
+    }
+
+    /** El nombre del canal y lo que se escucha de él; nulo si no es de un artista. */
+    suspend fun artistById(channelId: String): Pair<String, List<CloudSong>>? =
+        guarded { cloudRepository.getArtistDetail(CloudArtist(channelId, name = "", thumbnailUrl = "")) }
+            ?.let { artist -> artist.name to artist.songs.ifEmpty { artist.videos }.filter { it.id.isNotBlank() } }
+            ?.takeIf { it.second.isNotEmpty() }
+
+    suspend fun playlistTitle(playlistId: String): String? =
+        guarded { cloudRepository.getPlaylistInfo("https://www.youtube.com/playlist?list=$playlistId") }?.title?.takeIf { it.isNotBlank() }
+
     // ── Audio y portadas ─────────────────────────────────────────────────────
 
     /**

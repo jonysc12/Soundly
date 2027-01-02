@@ -14,7 +14,7 @@
   <br /><br />
 
   <a href="https://github.com/jonysc12/Soundly/releases/latest"><b>Descargar</b></a> ·
-  <a href="https://t.me/soundly_app"><b>Telegram</b></a> ·
+  <a href="https://t.me/Repo_Soundly"><b>Telegram</b></a> ·
   <a href="https://github.com/jonysc12/Soundly/issues"><b>Reportar un problema</b></a>
 
 </div>

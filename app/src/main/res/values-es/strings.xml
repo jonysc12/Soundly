@@ -1071,6 +1071,9 @@
     <string name="music_video_switch_to_cover">Portada</string>
     <string name="music_video_close">Cerrar video</string>
     <string name="video_mode_rotate">Rotar</string>
+    <string name="video_mode_fill_screen">Llenar pantalla</string>
+    <string name="video_mode_show_whole">Ver el video entero</string>
+    <string name="video_mode_open_lyrics">Abrir letra</string>
     <string name="video_mode_exit_full_screen">Salir de pantalla completa</string>
     <string name="video_mode_seek_seconds">%1$d s</string>
     <string name="video_mode_volume">Volumen</string>
@@ -2618,4 +2621,21 @@
         <item quantity="many">Guardé %2$s en tu Biblioteca con %1$d canciones.</item>
         <item quantity="other">Guardé %2$s en tu Biblioteca con %1$d canciones.</item>
     </plurals>
+    <string name="outside_opening">Abriendo la música…</string>
+    <string name="outside_file_failed">Ese archivo no se puede reproducir.</string>
+    <string name="outside_nothing_found">No encontré esa música.</string>
+    <string name="outside_link_unknown">Ese enlace no es de música de YouTube.</string>
+    <string name="outside_link_offline">Sin conexión o en modo local no puedo abrir enlaces de YouTube.</string>
+    <string name="outside_link_failed">No se pudo abrir el enlace. Puede que sea privado o ya no exista.</string>
+    <string name="open_links_title">Enlaces de YouTube</string>
+    <string name="open_links_desc">Elige que se abran y suenen aquí</string>
+    <string name="elise_widget_talk">Hablar con Elise</string>
+    <string name="elise_widget_off">Estoy apagada. Tócame para encenderme en Ajustes.</string>
+    <string name="elise_widget_off_short">Elise está apagada</string>
+    <string name="elise_widget_failed">No encontré música. Revisa la conexión y prueba otra vez.</string>
+    <string name="elise_widget_failed_short">No encontré nada</string>
+    <string name="elise_widget_looking">Buscando…</string>
+    <string name="assistant_app_desc">Pon música, controla lo que suena y deja que Elise dirija</string>
+    <string name="widget_label_elise">Elise</string>
+    <string name="widget_desc_elise">Pídele música, háblale o deja que dirija. Se adapta a cualquier tamaño</string>
 </resources>

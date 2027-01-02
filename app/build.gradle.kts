@@ -27,8 +27,8 @@ android {
         applicationId = "com.soundly"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "2.1"
+        versionCode = 4
+        versionName = "2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake {
@@ -285,6 +285,9 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
     implementation(libs.mlkit.genai.prompt)
     implementation(libs.mlkit.genai.tts)
+    // Lo que Gemini y otros asistentes pueden pedirle a la app desde Android 16.
+    implementation("androidx.appfunctions:appfunctions:1.0.0")
+    ksp("androidx.appfunctions:appfunctions-compiler:1.0.0")
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

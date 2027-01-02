@@ -20,6 +20,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -34,6 +37,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,6 +77,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -89,6 +95,7 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -100,12 +107,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -123,6 +134,9 @@ import com.soundly.player.LyricsUiState
 import com.soundly.player.PlaybackViewModel
 import com.soundly.player.PlayerUiState
 import com.soundly.player.StructuredLyricLine
+import com.soundly.player.video.VideoBars
+import com.soundly.player.video.VideoBarsDetector
+import com.soundly.player.video.YouTubeVideoSession
 import com.soundly.ui.componentes.Lyrics_fullscreen.LyricLineItem
 import com.soundly.ui.componentes.Lyrics_fullscreen.rememberLyricClock
 import com.soundly.ui.componentes.Lyrics_fullscreen.resolveActiveLine
@@ -135,11 +149,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.hilt.navigation.compose.hiltViewModel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -172,6 +190,15 @@ private val CHEVRON_SIZE = 30.dp
 
 private val VOLUME_LENGTH = 100.dp
 private val VOLUME_TOUCH = 40.dp
+private val VOLUME_ICON = 18.dp
+
+/** Aire entre la cámara del móvil y lo que se lee o se toca. */
+private val CAMERA_GAP = 12.dp
+
+private const val FILL_SETTLE = 0.35f
+private const val SAME_FORMAT = 0.03f
+private const val LIGHT_SAMPLE_MS = 380L
+private const val LOADING_COVER_DELAY_MS = 900L
 
 private val REGULAR_START_PAD = 12.dp
 private val REGULAR_END_PAD = 18.dp
@@ -196,14 +223,75 @@ private val HANDLE_BOTTOM = 10.dp
 @Immutable
 internal data class SeekFlash(val forward: Boolean, val seconds: Int, val atMs: Long)
 
+/** Las medidas de la pantalla. El vídeo llega a los bordes; lo demás se aparta de la cámara ([safe]). */
 @Stable
-internal class VideoFrame(val width: Dp, val height: Dp) {
+internal class VideoFrame(val width: Dp, val height: Dp, safe: VideoSafeArea = VideoSafeArea()) {
     val upright: Boolean = height > width
-    val paneWidth: Dp = if (upright) width else (width * 0.42f).coerceIn(280.dp, 440.dp)
+
+    // El mismo margen a los dos lados aunque la cámara esté en uno: si no, todo queda descentrado.
+    private val sides: Dp = maxOf(safe.left, safe.right).let { if (it > 0.dp) it + CAMERA_GAP else 0.dp }
+    val edgeStart: Dp = maxOf(if (upright) 20.dp else 48.dp, sides)
+    val edgeEnd: Dp = maxOf(if (upright) 20.dp else 54.dp, sides)
+    val topRow: Dp = maxOf(TOP_ROW, safe.top + CAMERA_GAP)
+    val seekBottom: Dp = maxOf(SEEK_BOTTOM, safe.bottom + CAMERA_GAP)
+    val lyricStart: Dp = maxOf(REGULAR_START_PAD, sides)
+    val lyricEnd: Dp = maxOf(REGULAR_END_PAD, sides)
+    val lyricBottom: Dp = maxOf(REGULAR_BOTTOM, safe.bottom + CAMERA_GAP)
+
+    val paneEnd: Dp = safe.right
+    val paneTop: Dp = safe.top
+    val paneWidth: Dp = if (upright) width else (width * 0.42f).coerceIn(280.dp, 440.dp) + paneEnd
     val videoSlide: Dp = if (upright) 0.dp else paneWidth * 0.4f
-    val lineWidth: Dp = if (upright) (width - 32.dp).coerceAtLeast(120.dp) else paneWidth
-    val edgeStart: Dp = if (upright) 20.dp else 48.dp
-    val edgeEnd: Dp = if (upright) 20.dp else 54.dp
+    val handleTop: Dp = maxOf(HANDLE_TOP, safe.top + CAMERA_GAP)
+
+    /** El icono del altavoz, más ancho que la barra, cae en línea con la carátula. */
+    val volumeStart: Dp = (edgeStart - (VOLUME_TOUCH - VOLUME_ICON) / 2).coerceAtLeast(0.dp)
+    val volumeZoneEnd: Dp = volumeStart + VOLUME_TOUCH + 8.dp
+}
+
+/** Cuánto llena el vídeo la pantalla: entero, o ampliado hasta los bordes. */
+@Stable
+internal class VideoFraming(private val scope: CoroutineScope) {
+    private val zoom = Animatable(0f)
+    private var pinched = 0f
+
+    /** El vídeo ya tiene el formato de la pantalla: no hay nada que elegir. */
+    var sameFormat by mutableStateOf(false)
+        private set
+    var filling by mutableStateOf(false)
+        private set
+
+    /** Cuánto más grande es el vídeo llenando que entero. */
+    private var span = 1f
+
+    val fill: Float get() = if (sameFormat) 1f else zoom.value
+
+    fun measure(videoAspect: Float, bars: VideoBars, viewAspect: Float) {
+        if (videoAspect <= 0f || viewAspect <= 0f) return
+        val shown = videoAspect * (1f - bars.left - bars.right) / (1f - bars.top - bars.bottom)
+        span = maxOf(shown / viewAspect, viewAspect / shown)
+        sameFormat = span < 1f + SAME_FORMAT
+    }
+
+    fun toggle() = settleAt(!filling)
+
+    fun startPinch() {
+        pinched = zoom.value
+    }
+
+    fun pinchBy(change: Float) {
+        if (sameFormat) return
+        pinched = (((1f + (span - 1f) * pinched) * change - 1f) / (span - 1f)).coerceIn(0f, 1f)
+        val to = pinched
+        scope.launch { zoom.snapTo(to) }
+    }
+
+    fun endPinch() = settleAt(if (filling) pinched > 1f - FILL_SETTLE else pinched > FILL_SETTLE)
+
+    private fun settleAt(fill: Boolean) {
+        filling = fill
+        scope.launch { zoom.animateTo(if (fill) 1f else 0f, spring(dampingRatio = 0.86f, stiffness = 260f)) }
+    }
 }
 
 @Stable
@@ -370,6 +458,16 @@ internal fun MusicVideoStage(
     val portrait = LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
     var standUpright by remember { mutableStateOf(false) }
     val turned = portrait && !standUpright
+    val density = LocalDensity.current
+    val cutout = WindowInsets.displayCutout
+    val camera = with(density) {
+        VideoSafeArea(
+            left = cutout.getLeft(density, LayoutDirection.Ltr).toDp(),
+            top = cutout.getTop(density).toDp(),
+            right = cutout.getRight(density, LayoutDirection.Ltr).toDp(),
+            bottom = cutout.getBottom(density).toDp(),
+        )
+    }
 
     Box(
         modifier = modifier
@@ -394,6 +492,7 @@ internal fun MusicVideoStage(
             onNext = onNext,
             onToggleRotate = { standUpright = !standUpright },
             showRotate = portrait,
+            safe = if (turned) camera.quarterTurned() else camera,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -422,6 +521,7 @@ private fun VideoStageContent(
     onNext: () -> Unit,
     onToggleRotate: () -> Unit,
     showRotate: Boolean,
+    safe: VideoSafeArea,
     vocalLevel: Float = 1f,
     isVocalProcessing: Boolean = false,
     vocalModelAvailable: Boolean = false,
@@ -430,6 +530,7 @@ private fun VideoStageContent(
 ) {
     val scope = rememberCoroutineScope()
     val state = remember(scope) { VideoModeState(scope) }
+    val framing = remember(scope) { VideoFraming(scope) }
     val volume = rememberMusicVolume()
 
     val lines = remember(lyrics) {
@@ -459,12 +560,25 @@ private fun VideoStageContent(
         }
     }
 
-    LaunchedEffect(blurFrame) {
-        val frame = blurFrame ?: return@LaunchedEffect
-        val leftSample = leftEdgeColor(frame)
-        val rightSample = rightEdgeColor(frame)
-        ambient.updateColors(leftSample, rightSample)
+    val glow = remember(song?.id) { VideoGlow() }
+    val glowShown by animateFloatAsState(
+        targetValue = if (glow.ready) 1f else 0f,
+        animationSpec = tween(600, easing = FastOutSlowInEasing),
+        label = "videoGlow",
+    )
+
+    // Encontrar el vídeo y casarlo puede llevar unos segundos, y puede no haberlo: mientras, la carátula.
+    var showCover by remember(song?.id) { mutableStateOf(false) }
+    val videoStarted = cover > 0.05f
+    LaunchedEffect(song?.id, videoStarted) {
+        if (!videoStarted) delay(LOADING_COVER_DELAY_MS)
+        showCover = !videoStarted
     }
+    val coverShown by animateFloatAsState(
+        targetValue = if (showCover) 1f else 0f,
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "videoCover",
+    )
 
     val controlsFade by animateFloatAsState(
         targetValue = if (state.controlsShown && !state.paneOpen) 1f else 0f,
@@ -496,17 +610,49 @@ private fun VideoStageContent(
                 )
             },
     ) {
-        val frame = remember(maxWidth, maxHeight) { VideoFrame(maxWidth, maxHeight) }
+        val frame = remember(maxWidth, maxHeight, safe) { VideoFrame(maxWidth, maxHeight, safe) }
         val density = LocalDensity.current
         val slidePx = with(density) { frame.videoSlide.toPx() }
         val paneWidthPx = with(density) { frame.paneWidth.toPx() }
         val paneShift = paneWidthPx / 2f
         val regularMounted = state.pane.value < 0.999f || state.paneDragging
 
+        val videoAspect by YouTubeVideoSession.videoAspect.collectAsStateWithLifecycle()
+        val videoBars by YouTubeVideoSession.videoBars.collectAsStateWithLifecycle()
+        val viewAspect = maxWidth / maxHeight
+        LaunchedEffect(videoAspect, videoBars, viewAspect) { framing.measure(videoAspect, videoBars, viewAspect) }
+        VideoLight(
+            frames = { blurFrame },
+            songKey = song?.id,
+            viewAspect = viewAspect,
+            glow = glow,
+            ambient = ambient,
+            visible = { framing.fill < 1f },
+        )
+
         // Contenedor principal con gestos integrados
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(framing) {
+                    // Va por delante de los demás gestos: en cuanto hay dos dedos, ellos no ven nada.
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var pinching = false
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.count { it.pressed } >= 2) {
+                                if (!pinching) {
+                                    pinching = true
+                                    framing.startPinch()
+                                }
+                                framing.pinchBy(event.calculateZoom())
+                            }
+                            if (pinching) event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                        if (pinching) framing.endPinch()
+                    }
+                }
                 .pointerInput(state, frame, song?.id) {
                     detectTapGestures(
                         onDoubleTap = { offset ->
@@ -521,7 +667,7 @@ private fun VideoStageContent(
                             }
                         },
                         onTap = { offset ->
-                            val isHandle = offset.x > size.width - paneWidthPx && offset.y < 70.dp.toPx()
+                            val isHandle = offset.x > size.width - paneWidthPx && offset.y < (frame.handleTop + 54.dp).toPx()
                             if (isHandle) {
                                 if (state.paneOpen) state.closePane() else state.openPane()
                             } else {
@@ -540,7 +686,7 @@ private fun VideoStageContent(
                         onDragStart = { offset ->
                             tracker.resetTracking()
                             pulled = 0f
-                            val isLeft = offset.x < 64.dp.toPx()
+                            val isLeft = offset.x < frame.volumeZoneEnd.toPx()
                             val isRight = offset.x > size.width - paneWidthPx
                             dragMode = when {
                                 isLeft -> 1
@@ -619,8 +765,11 @@ private fun VideoStageContent(
                         )
                     },
             ) {
-                // Carátula que se mantiene hasta que el primer fotograma del video se pinta
-                if (song?.artworkUri != null && cover < 0.92f) {
+                VideoGlowBackdrop(glow = glow, visible = { framing.fill < 1f })
+
+                // La carátula difuminada, hasta que el vídeo y su luz la relevan
+                val veil = 1f - if (framing.fill < 1f) minOf(cover, glowShown) else cover
+                if (song?.artworkUri != null && veil > 0.01f) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(song.artworkUri)
@@ -631,14 +780,31 @@ private fun VideoStageContent(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                alpha = 1f - cover
+                                alpha = veil
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                     val blur = 48.dp.toPx()
                                     renderEffect = BlurEffect(blur, blur, TileMode.Clamp)
                                 }
                             },
                     )
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f * (1f - cover))))
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f * veil)))
+                }
+                if (song?.artworkUri != null && coverShown > 0.01f) {
+                    AsyncImage(
+                        model = song.artworkUri,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .align(BiasAlignment(0f, -0.2f))
+                            .size(minOf(frame.width, frame.height) * 0.52f)
+                            .graphicsLayer {
+                                alpha = coverShown
+                                val scale = 0.94f + 0.06f * coverShown
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .clip(RoundedCornerShape(20.dp)),
+                    )
                 }
                 if (song != null) {
                     MusicVideoLayer(
@@ -653,8 +819,9 @@ private fun VideoStageContent(
                         onAvailability = {},
                         onCoverChanged = { cover = it },
                         landscapeTurn = false,
-                        captureBlur = state.pane.value > 0.02f,
+                        captureBlur = true,
                         onBlurFrame = { blurFrame = it },
+                        pictureFill = { framing.fill },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -714,6 +881,8 @@ private fun VideoStageContent(
                     isVocalProcessing = isVocalProcessing,
                     vocalModelAvailable = vocalModelAvailable,
                     onVocalLevelChange = onVocalLevelChange,
+                    topInset = frame.paneTop,
+                    endInset = frame.paneEnd,
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
             }
@@ -729,6 +898,7 @@ private fun VideoStageContent(
                 song = song,
                 frame = frame,
                 state = state,
+                framing = framing,
                 controls = controls,
                 onClose = onClose,
                 onToggleRotate = onToggleRotate,
@@ -746,7 +916,7 @@ private fun VideoStageContent(
             )
 
             // Barra de volumen interactiva a la izquierda
-            VideoVolumeBar(volume = volume, controls = controls)
+            VideoVolumeBar(volume = volume, frame = frame, controls = controls)
 
             // Barra de progreso y scrubber inferior con tiempos
             VideoSeekRow(
@@ -770,11 +940,11 @@ private fun BoxScope.VideoPaneHandle(
     state: VideoModeState,
 ) {
     val density = LocalDensity.current
-    val travel = with(density) { (frame.height - HANDLE_TOP - HANDLE_BOTTOM - HANDLE_HEIGHT).toPx() }
+    val travel = with(density) { (frame.height - frame.handleTop - HANDLE_BOTTOM - HANDLE_HEIGHT).toPx() }
     Box(
         modifier = Modifier
             .align(Alignment.TopEnd)
-            .padding(end = ((frame.paneWidth - HANDLE_WIDTH) / 2).coerceAtLeast(0.dp), top = HANDLE_TOP)
+            .padding(end = ((frame.paneWidth - HANDLE_WIDTH) / 2).coerceAtLeast(0.dp), top = frame.handleTop)
             .offset { IntOffset(0, (travel * (1f - state.pane.value)).roundToInt()) }
             .size(width = HANDLE_WIDTH, height = 32.dp)
             .clickable(
@@ -802,6 +972,7 @@ private fun BoxScope.VideoTopBar(
     song: Song?,
     frame: VideoFrame,
     state: VideoModeState,
+    framing: VideoFraming,
     controls: () -> Float,
     onClose: () -> Unit,
     onToggleRotate: () -> Unit,
@@ -813,7 +984,7 @@ private fun BoxScope.VideoTopBar(
         modifier = Modifier
             .align(Alignment.TopStart)
             .fillMaxWidth()
-            .padding(start = frame.edgeStart, end = frame.edgeEnd, top = TOP_ROW)
+            .padding(start = frame.edgeStart, end = frame.edgeEnd, top = frame.topRow)
             .graphicsLayer { alpha = c },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -869,6 +1040,7 @@ private fun BoxScope.VideoTopBar(
             if (showRotate) {
                 PressScaleButton(
                     icon = R.drawable.screen_rotation,
+                    description = stringResource(R.string.video_mode_rotate),
                     size = TOP_BUTTON_SIZE,
                     onClick = {
                         state.touched()
@@ -876,16 +1048,22 @@ private fun BoxScope.VideoTopBar(
                     },
                 )
             }
-            PressScaleButton(
-                icon = R.drawable.fullscreen_exit,
-                size = TOP_BUTTON_SIZE,
-                onClick = {
-                    state.touched()
-                    onClose()
-                },
-            )
+            if (!framing.sameFormat) {
+                PressScaleButton(
+                    icon = if (framing.filling) R.drawable.fullscreen_exit else R.drawable.fullscreen,
+                    description = stringResource(
+                        if (framing.filling) R.string.video_mode_show_whole else R.string.video_mode_fill_screen,
+                    ),
+                    size = TOP_BUTTON_SIZE,
+                    onClick = {
+                        state.touched()
+                        framing.toggle()
+                    },
+                )
+            }
             PressScaleButton(
                 icon = Icons.Rounded.Close,
+                description = stringResource(R.string.cd_close),
                 size = TOP_BUTTON_SIZE,
                 onClick = {
                     state.touched()
@@ -902,6 +1080,7 @@ private fun BoxScope.VideoTopBar(
 @Composable
 private fun PressScaleButton(
     icon: Any,
+    description: String,
     size: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -918,9 +1097,11 @@ private fun PressScaleButton(
     Box(
         modifier = modifier
             .size(size)
+            .semantics { contentDescription = description }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -983,6 +1164,7 @@ private fun BoxScope.VideoTransport(
         // Botón Anterior
         PressScaleButton(
             icon = R.drawable.ic_player_previous,
+            description = stringResource(R.string.cd_previous),
             size = SKIP_SIZE,
             containerColor = Color.Transparent,
             onClick = {
@@ -994,6 +1176,7 @@ private fun BoxScope.VideoTransport(
         // Botón Play / Pause grande con círculo de fondo
         PressScaleButton(
             icon = if (isPlaying) R.drawable.ic_player_pause else R.drawable.ic_player_play,
+            description = stringResource(if (isPlaying) R.string.cd_pause else R.string.cd_play),
             size = PLAY_SIZE,
             containerColor = Color.Black.copy(alpha = 0.38f),
             onClick = {
@@ -1005,6 +1188,7 @@ private fun BoxScope.VideoTransport(
         // Botón Siguiente
         PressScaleButton(
             icon = R.drawable.ic_player_next,
+            description = stringResource(R.string.cd_next),
             size = SKIP_SIZE,
             containerColor = Color.Transparent,
             onClick = {
@@ -1021,27 +1205,42 @@ private fun BoxScope.VideoTransport(
 @Composable
 private fun BoxScope.VideoVolumeBar(
     volume: MusicVolume,
+    frame: VideoFrame,
     controls: () -> Float,
 ) {
     val c = controls()
     if (c < 0.01f && !volume.isDragging) return
-    Box(
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .align(Alignment.CenterStart)
-            .padding(start = 24.dp)
-            .size(VOLUME_TOUCH, VOLUME_LENGTH + 24.dp)
-            .graphicsLayer { alpha = if (volume.isDragging) 1f else c }
-            .drawBehind {
-                val thickness = (if (volume.isDragging) 7.dp else 4.dp).toPx()
-                val length = VOLUME_LENGTH.toPx()
-                val left = (size.width - thickness) / 2f
-                val top = (size.height - length) / 2f
-                val radius = CornerRadius(thickness / 2f)
-                drawRoundRect(Color.White.copy(alpha = 0.3f), Offset(left, top), Size(thickness, length), radius)
-                val filled = length * volume.shown.coerceIn(0f, 1f)
-                drawRoundRect(Color.White, Offset(left, top + length - filled), Size(thickness, filled), radius)
-            },
-    )
+            .padding(start = frame.volumeStart)
+            .width(VOLUME_TOUCH)
+            .graphicsLayer { alpha = if (volume.isDragging) 1f else c },
+    ) {
+        // Del alto del icono: la barra, y no el conjunto, es lo que queda centrado.
+        Spacer(Modifier.height(VOLUME_ICON))
+        Spacer(
+            Modifier
+                .size(VOLUME_TOUCH, VOLUME_LENGTH + 20.dp)
+                .drawBehind {
+                    val thickness = (if (volume.isDragging) 7.dp else 4.dp).toPx()
+                    val length = VOLUME_LENGTH.toPx()
+                    val left = (size.width - thickness) / 2f
+                    val top = (size.height - length) / 2f
+                    val radius = CornerRadius(thickness / 2f)
+                    drawRoundRect(Color.White.copy(alpha = 0.3f), Offset(left, top), Size(thickness, length), radius)
+                    val filled = length * volume.shown.coerceIn(0f, 1f)
+                    drawRoundRect(Color.White, Offset(left, top + length - filled), Size(thickness, filled), radius)
+                },
+        )
+        Image(
+            painter = painterResource(R.drawable.ic_video_volume),
+            contentDescription = stringResource(R.string.video_mode_volume),
+            colorFilter = ColorFilter.tint(Color.White),
+            modifier = Modifier.size(VOLUME_ICON),
+        )
+    }
 }
 
 /**
@@ -1066,12 +1265,13 @@ private fun BoxScope.VideoSeekRow(
         modifier = Modifier
             .align(Alignment.BottomStart)
             .fillMaxWidth()
-            .padding(start = frame.edgeStart, end = frame.edgeEnd, bottom = SEEK_BOTTOM)
+            .padding(start = frame.edgeStart, end = frame.edgeEnd, bottom = frame.seekBottom)
             .graphicsLayer { alpha = c },
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             PressScaleButton(
                 icon = R.drawable.expand_less,
+                description = stringResource(R.string.video_mode_open_lyrics),
                 size = CHEVRON_SIZE,
                 containerColor = Color.White.copy(alpha = 0.22f),
                 onClick = {
@@ -1280,9 +1480,9 @@ private fun VideoRegularLyricLine(
                 .align(align)
                 .fillMaxWidth(if (align == Alignment.BottomCenter) 0.72f else 0.60f)
                 .padding(
-                    start = if (align == Alignment.BottomEnd) 24.dp else REGULAR_START_PAD,
-                    end = if (align == Alignment.BottomStart) 24.dp else REGULAR_END_PAD,
-                    bottom = REGULAR_BOTTOM,
+                    start = if (align == Alignment.BottomEnd) 24.dp else frame.lyricStart,
+                    end = if (align == Alignment.BottomStart) 24.dp else frame.lyricEnd,
+                    bottom = frame.lyricBottom,
                 )
                 .graphicsLayer {
                     translationY = -CONTROLS_LIFT.toPx() * controls * (1f - state.pane.value)
@@ -1319,6 +1519,8 @@ private fun LyricPane(
     isVocalProcessing: Boolean = false,
     vocalModelAvailable: Boolean = false,
     onVocalLevelChange: (Float) -> Unit = {},
+    topInset: Dp = 0.dp,
+    endInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val lyricsVm = if (LocalInspectionMode.current) null else hiltViewModel<LyricsViewModel>()
@@ -1366,7 +1568,8 @@ private fun LyricPane(
             .graphicsLayer {
                 val slide = with(density) { width.toPx() } * (1f - open)
                 translationX = slide
-            },
+            }
+            .padding(top = topInset, end = endInset),
     ) {
         if (useContinuousLine) {
             SoundlyContinuousLineStage(
@@ -1629,51 +1832,74 @@ internal class VideoAmbientState(
         maxOf(kotlin.math.abs(a.red - b.red), kotlin.math.abs(a.green - b.green), kotlin.math.abs(a.blue - b.blue))
 }
 
-private fun leftEdgeColor(bitmap: android.graphics.Bitmap): Color {
-    val w = bitmap.width
-    val h = bitmap.height
-    if (w <= 0 || h <= 0) return Color.Black
-    var rSum = 0L
-    var gSum = 0L
-    var bSum = 0L
-    var count = 0
-    val band = (w * 0.12f).toInt().coerceIn(1, w)
-    val stepY = (h / 12).coerceAtLeast(1)
-    for (y in 0 until h step stepY) {
-        for (x in 0 until band) {
-            val pixel = bitmap.getPixel(x, y)
-            rSum += android.graphics.Color.red(pixel)
-            gSum += android.graphics.Color.green(pixel)
-            bSum += android.graphics.Color.blue(pixel)
-            count++
+/**
+ * De cada muestra del vídeo saca sus franjas negras, la luz de alrededor y el
+ * color de sus bordes. Las cuentas van fuera del hilo de la pantalla.
+ */
+@Composable
+private fun VideoLight(
+    frames: () -> android.graphics.Bitmap?,
+    songKey: Any?,
+    viewAspect: Float,
+    glow: VideoGlow,
+    ambient: VideoAmbientState,
+    visible: () -> Boolean,
+) {
+    val currentFrames by rememberUpdatedState(frames)
+    val currentVisible by rememberUpdatedState(visible)
+    LaunchedEffect(songKey, viewAspect, glow, ambient) {
+        val detector = VideoBarsDetector()
+        var videoId: String? = null
+        var fade: Job? = null
+        snapshotFlow { currentFrames() }.filterNotNull().conflate().collect { bitmap ->
+            val id = YouTubeVideoSession.currentVideoId ?: return@collect
+            val aspect = YouTubeVideoSession.videoAspect.value
+            if (aspect <= 0f) return@collect
+            if (id != videoId) {
+                videoId = id
+                detector.reset()
+            }
+            val width = bitmap.width
+            val height = bitmap.height
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            var bars = VideoBars.None
+            val light = withContext(Dispatchers.Default) {
+                bars = detector.onSample(pixels, width, height)
+                glowPixels(pixels, width, height, bars, aspect, viewAspect)
+            }
+            YouTubeVideoSession.reportBars(id, bars)
+            ambient.updateColors(
+                left = edgeColor(pixels, width, height, bars, right = false),
+                right = edgeColor(pixels, width, height, bars, right = true),
+            )
+            fade?.cancel()
+            fade = launch { glow.show(light, animate = currentVisible()) }
+            delay(LIGHT_SAMPLE_MS)
         }
     }
-    if (count == 0) return Color.Black
-    return Color((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt())
 }
 
-private fun rightEdgeColor(bitmap: android.graphics.Bitmap): Color {
-    val w = bitmap.width
-    val h = bitmap.height
-    if (w <= 0 || h <= 0) return Color.Black
-    var rSum = 0L
-    var gSum = 0L
-    var bSum = 0L
-    var count = 0
-    val band = (w * 0.12f).toInt().coerceIn(1, w)
-    val startX = (w - band).coerceIn(0, w - 1)
-    val stepY = (h / 12).coerceAtLeast(1)
-    for (y in 0 until h step stepY) {
-        for (x in startX until w) {
-            val pixel = bitmap.getPixel(x, y)
-            rSum += android.graphics.Color.red(pixel)
-            gSum += android.graphics.Color.green(pixel)
-            bSum += android.graphics.Color.blue(pixel)
-            count++
+/** El color medio de uno de los lados de la imagen, sin contar sus franjas negras. */
+private fun edgeColor(pixels: IntArray, width: Int, height: Int, bars: VideoBars, right: Boolean): Color {
+    val first = (width * bars.left).roundToInt()
+    val last = (width * (1f - bars.right)).roundToInt()
+    val band = (width * 0.12f).toInt().coerceIn(1, width)
+    val columns = if (right) (last - band) until last else first until first + band
+    val rows = (height * bars.top).roundToInt() until (height * (1f - bars.bottom)).roundToInt()
+    var red = 0
+    var green = 0
+    var blue = 0
+    for (y in rows) {
+        for (x in columns) {
+            val pixel = pixels[y * width + x]
+            red += (pixel ushr 16) and 0xFF
+            green += (pixel ushr 8) and 0xFF
+            blue += pixel and 0xFF
         }
     }
-    if (count == 0) return Color.Black
-    return Color((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt())
+    val count = (rows.count() * columns.count()).coerceAtLeast(1)
+    return Color(red / count, green / count, blue / count)
 }
 
 private fun tone(color: Color, maxLightness: Float): Color {

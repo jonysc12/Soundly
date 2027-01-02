@@ -413,7 +413,7 @@ fun AboutMochiSheet(
                             onClick = {
                                 runCatching {
                                     context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/soundly_app"))
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/Repo_Soundly"))
                                     )
                                 }
                             }

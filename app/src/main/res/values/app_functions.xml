@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Las funciones para asistentes existen desde Android 16. -->
+    <bool name="has_app_functions">false</bool>
+</resources>

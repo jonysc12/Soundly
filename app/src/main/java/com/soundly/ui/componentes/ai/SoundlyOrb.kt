@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -90,14 +91,25 @@ internal fun SoundlyOrb(
     }
     Canvas(modifier.size(size)) {
         frame.longValue
-        // En pequeño la cinta va más ancha y sin estelas, para que se siga viendo.
-        val hole = when {
-            size.toPx() < 24.dp.toPx() -> 0.58f
-            size.toPx() < 64.dp.toPx() -> 0.68f
-            else -> 0.76f
-        }
-        with(sketch) { drawOrb(pose, hole, hasEchoes = size.toPx() >= 40.dp.toPx()) }
+        val side = size.toPx()
+        with(sketch) { drawOrb(pose, holeFor(side), hasEchoes = hasEchoes(side)) }
     }
+}
+
+/** En pequeño la cinta va más ancha y sin estelas, para que se siga viendo. */
+private fun DrawScope.holeFor(side: Float): Float = when {
+    side < 24.dp.toPx() -> 0.58f
+    side < 64.dp.toPx() -> 0.68f
+    else -> 0.76f
+}
+
+private fun DrawScope.hasEchoes(side: Float): Boolean = side >= 40.dp.toPx()
+
+/** El círculo quieto, a medio gesto de [mood]: así se ve en un widget, que no puede moverse. */
+internal fun DrawScope.drawStillOrb(side: Float, mood: OrbMood) {
+    val pose = OrbPose()
+    if (mood != OrbMood.REST) repeat(if (mood == OrbMood.THINKING) 7 else 5) { pose.advance(mood, 0.1f, speaksAlone = true) }
+    with(OrbSketch()) { drawOrb(pose, holeFor(side), hasEchoes(side), Size(side, side)) }
 }
 
 /** Cómo está doblado el aro. Lo mueve un muelle flojo al que cada palabra da un empujón. */
@@ -272,14 +284,14 @@ private class OrbSketch {
     private val path = Path()
     private var isPenDown = false
 
-    fun DrawScope.drawOrb(pose: OrbPose, hole: Float, hasEchoes: Boolean) {
+    fun DrawScope.drawOrb(pose: OrbPose, hole: Float, hasEchoes: Boolean, size: Size = this.size) {
         near.bend(pose.curl)
         far.bend(pose.tail)
         val r = size.minDimension / 2f * FIT
         // Al doblarse se vacía un lado: se recoloca para que siga pareciendo centrado.
         val shift = (far.reach - near.reach) * 0.32f * r
         withTransform({
-            translate(center.x, center.y)
+            translate(size.width / 2f, size.height / 2f)
             rotate(pose.turn * 180f / PI.toFloat(), Offset.Zero)
             translate(shift, 0f)
         }) {

@@ -180,6 +180,34 @@ class SoundlyChatAgent @Inject internal constructor(
         }
     }
 
+    // ── Pedido desde fuera ───────────────────────────────────────────────────
+
+    /**
+     * Cumple lo que pide el asistente del teléfono sin escribir en la conversación: prueba [attempts] en orden
+     * hasta que una acabe en [target]; nulo si ninguna. Ahí nadie puede contestar a una pregunta, así que si hay
+     * dudas vale lo más probable.
+     */
+    internal suspend fun fulfil(attempts: List<ChatCommand>, target: MusicTarget): Reply? = withContext(Dispatchers.Main.immediate) {
+        searches.withLock {
+            val asked = question
+            val suggested = hints
+            try {
+                attempts.firstNotNullOfOrNull { attempt ->
+                    question = null
+                    var reply = answer(attempt, text = "", isThoughtOut = true)
+                    (question as? ChatQuestion.Artist)?.takeIf { it.isOpen }?.let { doubt ->
+                        reply = answer(ChatCommand.SingleSong(doubt.title, doubt.target, doubt.options.firstOrNull()), text = "")
+                    }
+                    reply.card?.takeIf { !it.isInPlayer }?.let { proposal -> reply = deliver(proposal, target) }
+                    reply.takeIf { it.card?.isInPlayer == true || it.isAnnouncement }
+                }
+            } finally {
+                question = asked
+                hints = suggested
+            }
+        }
+    }
+
     // ── Pensar ───────────────────────────────────────────────────────────────
 
     /**

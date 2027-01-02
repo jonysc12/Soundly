@@ -960,6 +960,9 @@
     <string name="music_video_switch_to_cover">封面</string>
     <string name="music_video_close">关闭视频</string>
     <string name="video_mode_rotate">旋转</string>
+    <string name="video_mode_fill_screen">填满屏幕</string>
+    <string name="video_mode_show_whole">显示完整视频</string>
+    <string name="video_mode_open_lyrics">打开歌词</string>
     <string name="video_mode_exit_full_screen">退出全屏</string>
     <string name="video_mode_seek_seconds">%1$d 秒</string>
     <string name="video_mode_volume">音量</string>

@@ -13,7 +13,10 @@ import coil.request.SuccessResult
 import com.soundly.R
 import com.soundly.data.repository.AppMode
 import com.soundly.data.repository.ArtworkShape
+import com.soundly.data.repository.FontMode
+import com.soundly.data.repository.LyricsStyle
 import com.soundly.data.repository.MiniPlayerStyle
+import com.soundly.data.repository.PlayerType
 import com.soundly.data.repository.ProfileScopeResolver
 import com.soundly.data.repository.ThemeMode
 import com.soundly.data.repository.UserSettingsRepository
@@ -28,10 +31,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -55,6 +60,10 @@ internal data class WidgetSessionState(
     val miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.BLUR,
     val onlineFolderNavEnabled: Boolean = true,
     val loadedAtMs: Long = 0L,
+    val playerType: PlayerType = PlayerType.MODERN,
+    val lyricsStyle: LyricsStyle = LyricsStyle.STANDARD,
+    val fonts: WidgetFonts = WidgetFonts.System,
+    val vividColors: Boolean = true,
 ) {
     val isOnline: Boolean get() = kind != WidgetSessionKind.OFFLINE
     val isYouTubeSignedIn: Boolean get() = kind == WidgetSessionKind.YOUTUBE_ACCOUNT
@@ -148,6 +157,17 @@ internal object WidgetSessionLoader {
         val seedColor = runCatching { settings.m3SeedColorFlow.first() }.getOrDefault(0)
         val artworkShape = runCatching { settings.artworkShapeFlow.first() }.getOrDefault(ArtworkShape.DEFAULT)
         val miniStyle = runCatching { settings.miniPlayerStyleFlow.first() }.getOrDefault(MiniPlayerStyle.BLUR)
+        val playerType = runCatching { settings.playerTypeFlow.first() }.getOrDefault(PlayerType.MODERN)
+        val lyricsStyle = runCatching { settings.lyricsStyleFlow.first() }.getOrDefault(LyricsStyle.STANDARD)
+        val themeSnapshot = settings.themeState.value
+        val fontMode = runCatching { settings.fontModeFlow.first() }.getOrDefault(themeSnapshot.fontMode)
+        val customFontVersion = if (fontMode == FontMode.CUSTOM) {
+            themeSnapshot.customFontVersion.takeIf { it > 0L }
+                ?: runCatching { File(context.filesDir, "fonts/custom_font.ttf").lastModified() }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        val fonts = WidgetFonts.load(context, fontMode, customFontVersion)
 
         val avatarBmp = avatarModel?.let { decodeAvatar(context, it) }
 
@@ -164,6 +184,10 @@ internal object WidgetSessionLoader {
             miniPlayerStyle = miniStyle,
             onlineFolderNavEnabled = onlineFolders,
             loadedAtMs = System.currentTimeMillis(),
+            playerType = playerType,
+            lyricsStyle = lyricsStyle,
+            fonts = fonts,
+            vividColors = themeSnapshot.vividColors,
         )
     }
 
@@ -199,6 +223,22 @@ class WidgetSessionSync @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
 
+    private data class StylePrefs(
+        val themeMode: ThemeMode,
+        val dynamicColors: Boolean,
+        val seedColor: Int,
+        val artworkShape: ArtworkShape,
+        val miniStyle: MiniPlayerStyle,
+    )
+
+    private data class TypographyAndPlayerPrefs(
+        val fontMode: FontMode,
+        val customFontVersion: Long,
+        val vividColors: Boolean,
+        val playerType: PlayerType,
+        val lyricsStyle: LyricsStyle,
+    )
+
     private data class SyncSignature(
         val appMode: AppMode,
         val activeAccountId: String?,
@@ -213,6 +253,11 @@ class WidgetSessionSync @Inject constructor(
         val seedColor: Int,
         val artworkShape: ArtworkShape,
         val miniStyle: MiniPlayerStyle,
+        val fontMode: FontMode,
+        val customFontVersion: Long,
+        val vividColors: Boolean,
+        val playerType: PlayerType,
+        val lyricsStyle: LyricsStyle,
     )
 
     fun ensureStarted() {
@@ -238,10 +283,23 @@ class WidgetSessionSync @Inject constructor(
                 userSettingsRepository.artworkShapeFlow,
                 userSettingsRepository.miniPlayerStyleFlow,
             ) { theme, dyn, seed, shape, mini ->
-                listOf(theme, dyn, seed, shape, mini)
+                StylePrefs(theme, dyn, seed, shape, mini)
             }
 
-            combine(sessionFlow, profileFlow, styleFlow) { session, profiles, styles ->
+            val themeExtrasFlow = userSettingsRepository.themeState
+                .map { it.customFontVersion to it.vividColors }
+                .distinctUntilChanged()
+
+            val typographyAndPlayerFlow = combine(
+                userSettingsRepository.fontModeFlow,
+                themeExtrasFlow,
+                userSettingsRepository.playerTypeFlow,
+                userSettingsRepository.lyricsStyleFlow,
+            ) { fontMode, (fontVersion, vividColors), playerType, lyricsStyle ->
+                TypographyAndPlayerPrefs(fontMode, fontVersion, vividColors, playerType, lyricsStyle)
+            }
+
+            combine(sessionFlow, profileFlow, styleFlow, typographyAndPlayerFlow) { session, profiles, styles, extra ->
                 val (mode, activeId, acc) = session
                 val (local, guest) = profiles
                 SyncSignature(
@@ -253,11 +311,16 @@ class WidgetSessionSync @Inject constructor(
                     localAvatarUpdated = local.third,
                     guestName = guest.first,
                     guestAvatarUpdated = guest.third,
-                    themeMode = styles[0] as ThemeMode,
-                    dynamicColors = styles[1] as Boolean,
-                    seedColor = styles[2] as Int,
-                    artworkShape = styles[3] as ArtworkShape,
-                    miniStyle = styles[4] as MiniPlayerStyle,
+                    themeMode = styles.themeMode,
+                    dynamicColors = styles.dynamicColors,
+                    seedColor = styles.seedColor,
+                    artworkShape = styles.artworkShape,
+                    miniStyle = styles.miniStyle,
+                    fontMode = extra.fontMode,
+                    customFontVersion = extra.customFontVersion,
+                    vividColors = extra.vividColors,
+                    playerType = extra.playerType,
+                    lyricsStyle = extra.lyricsStyle,
                 )
             }
                 .distinctUntilChanged()

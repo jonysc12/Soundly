@@ -2,10 +2,12 @@ package com.soundly.ui.widgets
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.min
 import androidx.datastore.preferences.core.Preferences
-import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
@@ -16,11 +18,7 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
-import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.lazy.LazyColumn
-import androidx.glance.appwidget.lazy.itemsIndexed
 import androidx.glance.appwidget.provideContent
-import androidx.glance.background
 import androidx.glance.currentState
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -28,30 +26,22 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
-import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
-import androidx.glance.text.TextStyle
-import androidx.glance.unit.ColorProvider
 import androidx.media3.common.util.UnstableApi
 import com.soundly.R
 import com.soundly.data.repository.MusicRepository
 import dagger.hilt.android.EntryPointAccessors
 
-/**
- * Liked Songs Hub modeled after Soundly's Home.png & Artist.png:
- * - Monochrome Light/Dark SOUNDLY_CARD (no jarring full-card purple wash!)
- * - Blue-violet gradient heart squircle tile ONLY on the Liked Songs icon
- * - Artist.png-style pill Shuffle button + active session label
- * - Supports both local & cloud favorite playback
- */
+/** Violeta de la portada de "Me gusta". */
+private val LikedAccent = Color(0xFF6A4DFF)
+
+/** "Me gusta" con su portada, el botón blanco y el aleatorio de la app, y las últimas canciones. */
 @UnstableApi
 class FavoritesCatalogWidget : GlanceAppWidget() {
 
@@ -70,141 +60,57 @@ class FavoritesCatalogWidget : GlanceAppWidget() {
     }
 
     @Composable
-    private fun FavoritesHubContent(
+    internal fun FavoritesHubContent(
         context: Context,
         snapshot: WidgetCatalogSnapshot,
         currentSongId: Long?,
         isPlaying: Boolean,
     ) {
         val size = LocalSize.current
-        val isCompact = size.width < 235.dp
-        val isTall = size.height >= 245.dp
+        val layout = HomeWidgetLayout(size)
         val session = snapshot.session
-        // Subtle blue-violet corner glow on a crisp Light/Dark monochrome Soundly card.
-        val tokens = WidgetArtRenderer.tokensFor(0xFF7B61FF.toInt(), WidgetBackdropStyle.SOUNDLY_CARD, null, session)
-        val likedTile = WidgetArtRenderer.renderLikedTileArt(context, 144, 34f)
-        val openLikes = WidgetLaunchRequests.action(
-            context,
-            WidgetDestination.Playlist(MusicRepository.LIKED_SONGS_PLAYLIST_ID),
-        )
-        val avatarBmp = WidgetArtRenderer.renderProfileAvatar(
-            context = context,
-            avatar = session.avatarBitmap,
-            displayName = session.displayName,
-            sizePx = 56,
-            isDark = session.isDark,
-        )
-
-        WidgetCardFrame(
-            cacheTag = "fav3_${session.profileScope}",
-            cornerRadiusDp = 28.dp,
-            baseColor = 0xFF7B61FF.toInt(),
-            artwork = null,
-            style = WidgetBackdropStyle.SOUNDLY_CARD,
-            isDark = session.isDark,
-            paddingDp = 16.dp,
-        ) {
-            if (isCompact) {
-                Column(
-                    modifier = GlanceModifier.fillMaxSize().clickable(openLikes),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Image(
-                        provider = ImageProvider(likedTile),
-                        contentDescription = context.getString(R.string.widget_favorites_title),
-                        modifier = GlanceModifier.size(62.dp),
-                    )
-                    Spacer(GlanceModifier.height(8.dp))
-                    Text(
-                        text = context.getString(R.string.widget_favorites_title),
-                        style = TextStyle(color = ColorProvider(tokens.primaryText), fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center),
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = "${context.getString(R.string.widget_song_count, snapshot.favoriteCount)} · ${session.modeLabel}",
-                        style = TextStyle(color = ColorProvider(tokens.mutedText), fontSize = 10.sp),
-                        maxLines = 1,
-                    )
-                    Spacer(GlanceModifier.height(10.dp))
-                    ShufflePillButton(context, tokens)
-                }
+        val list: @Composable (Dp, Dp) -> Unit = { width, height ->
+            if (snapshot.favoriteSongs.isEmpty()) {
+                EmptyHint(context, session, width)
             } else {
-                val songs = snapshot.favoriteSongs
-                Column(modifier = GlanceModifier.fillMaxSize()) {
-                    Row(
-                        modifier = GlanceModifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Image(
-                            provider = ImageProvider(likedTile),
-                            contentDescription = context.getString(R.string.widget_favorites_title),
-                            modifier = GlanceModifier.size(48.dp).clickable(openLikes),
-                        )
-                        Spacer(GlanceModifier.width(12.dp))
-                        Column(modifier = GlanceModifier.defaultWeight().clickable(openLikes)) {
-                            Text(
-                                text = context.getString(R.string.widget_favorites_title),
-                                style = TextStyle(color = ColorProvider(tokens.primaryText), fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Image(
-                                    provider = ImageProvider(avatarBmp),
-                                    contentDescription = session.displayName,
-                                    modifier = GlanceModifier.size(14.dp).clickable(
-                                        WidgetLaunchRequests.action(context, WidgetDestination.AccountCenter)
-                                    ),
-                                    contentScale = ContentScale.Crop,
-                                )
-                                Spacer(GlanceModifier.width(5.dp))
-                                Text(
-                                    text = "${context.getString(R.string.widget_song_count, snapshot.favoriteCount)} · ${session.modeLabel}",
-                                    style = TextStyle(color = ColorProvider(tokens.mutedText), fontSize = 11.sp),
-                                    maxLines = 1,
-                                )
-                            }
+                HomeTrackList(
+                    context = context,
+                    songs = snapshot.favoriteSongs,
+                    width = width,
+                    height = height,
+                    session = session,
+                    currentSongId = currentSongId,
+                    isPlaying = isPlaying,
+                    showRank = false,
+                    onClick = { playCatalogSong(it, PlayCatalogSongAction.SOURCE_FAVORITES) },
+                )
+            }
+        }
+        // Por debajo de este ancho la lista no cabe al lado de la portada.
+        val isSlim = layout.width < 290.dp
+        HomeWidgetFrame(session, layout.margin) {
+            when {
+                isSlim && size.height < 300.dp ->
+                    LikedPanel(context, snapshot, layout.width, layout.height, centered = true)
+                isSlim || size.height >= 250.dp -> {
+                    val headerHeight = if (isSlim) min(layout.width * 1.15f, layout.height * 0.55f) else 108.dp
+                    Column(modifier = GlanceModifier.fillMaxSize()) {
+                        if (isSlim) {
+                            LikedPanel(context, snapshot, layout.width, headerHeight, centered = true)
+                        } else {
+                            LikedHeader(context, snapshot, layout.width, headerHeight)
                         }
-                        ShufflePillButton(context, tokens)
+                        Spacer(GlanceModifier.height(12.dp))
+                        list(layout.width, layout.height - headerHeight - 12.dp)
                     }
-                    Spacer(GlanceModifier.height(10.dp))
-                    if (songs.isEmpty()) {
-                        Box(
-                            modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = context.getString(R.string.widget_favorites_empty),
-                                style = TextStyle(color = ColorProvider(tokens.secondaryText), fontSize = 12.sp, textAlign = TextAlign.Center),
-                                maxLines = 2,
-                            )
-                        }
-                    } else {
-                        LazyColumn(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
-                            itemsIndexed(songs.take(if (isTall) 6 else 3)) { _, song ->
-                                val thumb = WidgetArtRenderer.renderRoundedArtwork(song.artwork, 104, 20f, context)
-                                WidgetSoundlyTrackRow(
-                                    title = song.title,
-                                    artist = song.artist,
-                                    artworkBmp = thumb,
-                                    tokens = tokens,
-                                    onClick = actionRunCallback<PlayCatalogSongAction>(
-                                        actionParametersOf(
-                                            PlayCatalogSongAction.KEY_SONG_ID to song.id,
-                                            PlayCatalogSongAction.KEY_SOURCE to PlayCatalogSongAction.SOURCE_FAVORITES,
-                                            PlayCatalogSongAction.KEY_IS_CLOUD to song.isCloud,
-                                            PlayCatalogSongAction.KEY_CLOUD_ID to song.cloudId,
-                                            PlayCatalogSongAction.KEY_VIDEO_URL to song.videoUrl,
-                                            PlayCatalogSongAction.KEY_TITLE to song.title,
-                                            PlayCatalogSongAction.KEY_ARTIST to song.artist,
-                                            PlayCatalogSongAction.KEY_THUMB to song.thumbnailUrl,
-                                        )
-                                    ),
-                                    thumbSize = 38.dp,
-                                    isCurrent = song.id == currentSongId,
-                                    isPlaying = isPlaying,
-                                )
-                            }
+                }
+                else -> {
+                    val panelWidth = (layout.width * 0.38f).coerceIn(112.dp, 168.dp)
+                    Row(modifier = GlanceModifier.fillMaxSize()) {
+                        LikedPanel(context, snapshot, panelWidth, layout.height, centered = false)
+                        Spacer(GlanceModifier.width(16.dp))
+                        Box(modifier = GlanceModifier.defaultWeight().fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                            list(layout.width - panelWidth - 16.dp, layout.height)
                         }
                     }
                 }
@@ -212,32 +118,146 @@ class FavoritesCatalogWidget : GlanceAppWidget() {
         }
     }
 
-    /** Exact Artist.png-style pill Shuffle button (translucent tinted capsule). */
+    /** Portada arriba, nombre y botones debajo. */
     @Composable
-    private fun ShufflePillButton(context: Context, tokens: WidgetThemeTokens) {
-        Box(
-            modifier = GlanceModifier
-                .height(34.dp)
-                .cornerRadius(17.dp)
-                .background(ColorProvider(tokens.badgeFill))
-                .clickable(actionRunCallback<ShuffleFavoritesAction>())
-                .padding(horizontal = 13.dp),
-            contentAlignment = Alignment.Center,
+    private fun LikedPanel(
+        context: Context,
+        snapshot: WidgetCatalogSnapshot,
+        width: Dp,
+        height: Dp,
+        centered: Boolean,
+    ) {
+        val fonts = snapshot.session.fonts
+        val titleSize = if (height >= 140.dp) 16f else 14f
+        val buttonHeight = if (height >= 140.dp) 38.dp else 32.dp
+        val titleHeight = context.homeTextHeight(fonts, WidgetFontWeight.Bold, titleSize)
+        val countHeight = context.homeTextHeight(fonts, WidgetFontWeight.Regular, 12.5f)
+        val withoutCount = height - titleHeight - buttonHeight - 14.dp
+        val showCount = withoutCount - countHeight >= 44.dp
+        val cover = min(if (showCount) withoutCount - countHeight else withoutCount, width).coerceAtLeast(28.dp)
+        Column(
+            modifier = GlanceModifier.width(width).height(height),
+            horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_shuffle),
-                    contentDescription = context.getString(R.string.cd_shuffle),
-                    modifier = GlanceModifier.size(14.dp),
-                    colorFilter = ColorFilter.tint(ColorProvider(tokens.badgeContent)),
-                )
-                Spacer(GlanceModifier.width(5.dp))
-                Text(
-                    text = context.getString(R.string.widget_shuffle_short),
-                    style = TextStyle(color = ColorProvider(tokens.badgeContent), fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                )
+            LikedCover(context, cover)
+            Spacer(GlanceModifier.defaultWeight())
+            LikedTexts(context, snapshot, width, titleSize, 12.5f, showCount)
+            Spacer(GlanceModifier.height(8.dp))
+            LikedButtons(context, snapshot.session, width, buttonHeight)
+        }
+    }
+
+    /** Portada a la izquierda y el resto a su lado, para los tamaños altos. */
+    @Composable
+    private fun LikedHeader(context: Context, snapshot: WidgetCatalogSnapshot, width: Dp, height: Dp) {
+        val sideWidth = width - height - 16.dp
+        Row(modifier = GlanceModifier.width(width).height(height)) {
+            LikedCover(context, height)
+            Spacer(GlanceModifier.width(16.dp))
+            Column(modifier = GlanceModifier.width(sideWidth).height(height)) {
+                Spacer(GlanceModifier.defaultWeight())
+                LikedTexts(context, snapshot, sideWidth, 21f, 14f, showCount = true)
+                Spacer(GlanceModifier.defaultWeight())
+                LikedButtons(context, snapshot.session, sideWidth, 42.dp)
             }
         }
     }
+
+    @Composable
+    private fun LikedCover(context: Context, size: Dp) {
+        Image(
+            provider = ImageProvider(HomeWidgetArt.likedCover(context, size, size * 0.22f)),
+            contentDescription = context.getString(R.string.liked_songs_title),
+            modifier = GlanceModifier.size(size).clickable(openLikes(context)),
+            contentScale = ContentScale.Fit,
+        )
+    }
+
+    @Composable
+    private fun LikedTexts(
+        context: Context,
+        snapshot: WidgetCatalogSnapshot,
+        width: Dp,
+        titleSize: Float,
+        countSize: Float,
+        showCount: Boolean,
+    ) {
+        val fonts = snapshot.session.fonts
+        val palette = WidgetArtRenderer.showcasePalette(snapshot.session, null)
+        HomeText(
+            context = context,
+            text = context.getString(R.string.liked_songs_title),
+            fonts = fonts,
+            color = palette.titleColor,
+            size = titleSize,
+            maxWidth = width,
+            weight = WidgetFontWeight.Bold,
+        )
+        if (showCount) {
+            HomeText(
+                context = context,
+                text = context.getString(R.string.widget_song_count, snapshot.favoriteCount),
+                fonts = fonts,
+                color = palette.subtitleColor,
+                size = countSize,
+                maxWidth = width,
+            )
+        }
+    }
+
+    @Composable
+    private fun LikedButtons(context: Context, session: WidgetSessionState, width: Dp, height: Dp) {
+        val palette = WidgetArtRenderer.showcasePalette(session, null)
+        val playWidth = min(width - height - 8.dp, 128.dp)
+        val shuffleFill = LikedAccent.copy(alpha = if (session.isDark) 0.24f else 0.14f).compositeOver(palette.homeBackground)
+        val shuffleInk = if (session.isDark) ensureContrastByLightening(LikedAccent, wcagLuminance(shuffleFill)) else LikedAccent
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HomePill(
+                context = context,
+                label = context.getString(R.string.widget_play),
+                iconRes = R.drawable.ic_play_rounded,
+                width = playWidth,
+                height = height,
+                maxTextWidth = playWidth - 20.dp,
+                session = session,
+                isPrimary = true,
+                onClick = actionRunCallback<PlayPlaylistAction>(
+                    actionParametersOf(
+                        PlayPlaylistAction.KEY_PLAYLIST_ID to MusicRepository.LIKED_SONGS_PLAYLIST_ID,
+                        PlayPlaylistAction.KEY_PLAYLIST_NAME to context.getString(R.string.liked_songs_title),
+                        PlayPlaylistAction.KEY_SHUFFLE to false,
+                    )
+                ),
+            )
+            Spacer(GlanceModifier.width(8.dp))
+            WidgetIconButton(
+                iconRes = R.drawable.ic_shuffle,
+                contentDescription = context.getString(R.string.cd_shuffle),
+                tint = shuffleInk,
+                onClick = actionRunCallback<ShuffleFavoritesAction>(),
+                buttonSize = height,
+                iconSize = height * 0.46f,
+                backgroundColor = shuffleFill,
+            )
+        }
+    }
+
+    @Composable
+    private fun EmptyHint(context: Context, session: WidgetSessionState, width: Dp) {
+        Box(modifier = GlanceModifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            HomeText(
+                context = context,
+                text = context.getString(R.string.widget_favorites_empty),
+                fonts = session.fonts,
+                color = WidgetArtRenderer.showcasePalette(session, null).subtitleColor,
+                size = 13.5f,
+                maxWidth = width,
+                maxLines = 3,
+                align = TextAlign.Center,
+            )
+        }
+    }
+
+    private fun openLikes(context: Context) =
+        WidgetLaunchRequests.action(context, WidgetDestination.Playlist(MusicRepository.LIKED_SONGS_PLAYLIST_ID))
 }

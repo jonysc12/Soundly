@@ -908,6 +908,9 @@
     <string name="music_video_switch_to_cover">カバー</string>
     <string name="music_video_close">動画を閉じる</string>
     <string name="video_mode_rotate">回転</string>
+    <string name="video_mode_fill_screen">画面いっぱいに表示</string>
+    <string name="video_mode_show_whole">動画全体を表示</string>
+    <string name="video_mode_open_lyrics">歌詞を開く</string>
     <string name="video_mode_exit_full_screen">全画面を終了</string>
     <string name="video_mode_seek_seconds">%1$d 秒</string>
     <string name="video_mode_volume">音量</string>

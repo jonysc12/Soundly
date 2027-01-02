@@ -4,12 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.drawable.toBitmap
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.media3.common.util.UnstableApi
-import androidx.palette.graphics.Palette
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -82,8 +82,10 @@ internal data class WidgetCatalogSnapshot(
 internal object WidgetCatalogLoader {
     private const val TAG = "WidgetCatalogLoader"
     private const val CACHE_TTL_MS = 12_000L
-    private const val THUMB_PX = 128
-    private const val HERO_PX = 240
+    private const val THUMB_PX = 216
+    private const val HERO_PX = 360
+    private const val RECENTS = 8
+    private const val PLAYLISTS = 6
 
     private val mutex = Mutex()
     private val revisionCounter = AtomicInteger(1)
@@ -94,7 +96,7 @@ internal object WidgetCatalogLoader {
     suspend fun load(context: Context, forceRefresh: Boolean = false): WidgetCatalogSnapshot =
         withContext(Dispatchers.IO) {
             val session = WidgetSessionLoader.load(context, forceRefresh = forceRefresh)
-            val key = "${session.profileScope}|${session.kind}|${session.isDark}|${session.onlineFolderNavEnabled}"
+            val key = "${session.profileScope}|${session.kind}|${session.isDark}|${session.onlineFolderNavEnabled}|${session.seedColor}|${session.fonts.id}|${session.playerType}|${session.lyricsStyle}"
             val existing = cachedSnapshot
             if (!forceRefresh && existing != null && existing.cacheKey == key &&
                 System.currentTimeMillis() - existing.loadedAtMs < CACHE_TTL_MS
@@ -136,7 +138,7 @@ internal object WidgetCatalogLoader {
         val includeRemoteLikes = session.isYouTubeSignedIn
         val allowLocalCatalogFallback = session.kind == WidgetSessionKind.OFFLINE || session.onlineFolderNavEnabled
 
-        val recentLocal = runCatching { repo.observeRecentSongs(profileId, 6).first() }.getOrDefault(emptyList())
+        val recentLocal = runCatching { repo.observeRecentSongs(profileId, RECENTS).first() }.getOrDefault(emptyList())
         val topLocal = runCatching { repo.observeTopSongs(profileId, 6).first() }.getOrDefault(emptyList())
         val favoritesRaw = runCatching {
             repo.observeResolvedFavoriteSongs(profileId, includeActiveRemoteLikes = includeRemoteLikes).first()
@@ -214,8 +216,8 @@ internal object WidgetCatalogLoader {
         val recentItems: List<WidgetSongItem> = buildList {
             when (session.kind) {
                 WidgetSessionKind.OFFLINE -> {
-                    val chosen = recentLocal.ifEmpty { localSongsFallback.take(6) }
-                    chosen.take(6).forEachIndexed { idx, song ->
+                    val chosen = recentLocal.ifEmpty { localSongsFallback.take(RECENTS) }
+                    chosen.take(RECENTS).forEachIndexed { idx, song ->
                         add(mapLocalSong(song, if (idx == 0) HERO_PX else THUMB_PX))
                     }
                 }
@@ -229,7 +231,7 @@ internal object WidgetCatalogLoader {
                         if (seenTitles.add("${song.title.lowercase()}|${song.artist.lowercase()}")) mergedCount.add(song)
                     }
                     cloudHistory.forEach { item ->
-                        if (mergedCount.size < 6 && seenTitles.add("${item.title.lowercase()}|${item.subtitle.lowercase()}")) {
+                        if (mergedCount.size < RECENTS && seenTitles.add("${item.title.lowercase()}|${item.subtitle.lowercase()}")) {
                             mergedCount.add(item)
                         }
                     }
@@ -237,13 +239,13 @@ internal object WidgetCatalogLoader {
                         homeSections.flatMap { it.items }
                             .filter { it.type == ResultType.SONG || it.type == ResultType.VIDEO }
                             .distinctBy { it.id }
-                            .take(6)
+                            .take(RECENTS)
                             .forEach { mergedCount.add(it) }
                     }
                     if (mergedCount.isEmpty()) {
-                        localSongsFallback.take(6).forEach { mergedCount.add(it) }
+                        localSongsFallback.take(RECENTS).forEach { mergedCount.add(it) }
                     }
-                    mergedCount.take(6).forEachIndexed { idx, entry ->
+                    mergedCount.take(RECENTS).forEachIndexed { idx, entry ->
                         val px = if (idx == 0) HERO_PX else THUMB_PX
                         when (entry) {
                             is Song -> add(mapLocalSong(entry, px))
@@ -261,7 +263,7 @@ internal object WidgetCatalogLoader {
                             .distinctBy { it.id }
                             .ifEmpty { localSongsFallback }
                     }
-                    guestSource.take(6).forEachIndexed { idx, entry ->
+                    guestSource.take(RECENTS).forEachIndexed { idx, entry ->
                         val px = if (idx == 0) HERO_PX else THUMB_PX
                         when (entry) {
                             is Song -> add(mapLocalSong(entry, px))
@@ -316,7 +318,7 @@ internal object WidgetCatalogLoader {
             }
         }
 
-        val prioritizedPlaylists = prioritizePlaylists(playlistsRaw).take(4)
+        val prioritizedPlaylists = prioritizePlaylists(playlistsRaw).take(PLAYLISTS)
         val playlistItems = prioritizedPlaylists.map { pl ->
             val isCloudPl = pl.id.startsWith("VL") || pl.id == "LM"
             val isLikes = pl.isLikesPlaylist || pl.id == MusicRepository.LIKED_SONGS_PLAYLIST_ID || pl.id.removePrefix("VL") == "LM"
@@ -325,7 +327,7 @@ internal object WidgetCatalogLoader {
                 val plSongs = runCatching { repo.observeSongsInPlaylist(profileId, pl.id).first() }
                     .getOrDefault(emptyList())
                     .take(4)
-                plSongs.mapNotNull { decodeUri(resolveSongArtUri(repo, it), 96) }
+                plSongs.mapNotNull { decodeUri(resolveSongArtUri(repo, it), THUMB_PX / 2) }
             } else {
                 emptyList()
             }
@@ -391,9 +393,9 @@ internal object WidgetCatalogLoader {
             }
         }
 
-        val dominant = recentItems.firstOrNull()?.accentColor
-            ?: albumItems.firstOrNull()?.artwork?.let(::extractAccent)
-            ?: if (session.seedColor != 0) session.seedColor else 0xFF18181F.toInt()
+        val dominant = recentItems.firstOrNull()?.accentColor?.takeIf { it != 0 && it != 0xFF282834.toInt() }
+            ?: albumItems.firstOrNull()?.artwork?.let(::extractAccent)?.takeIf { it != 0 }
+            ?: session.seedColor
 
         return WidgetCatalogSnapshot(
             session = session,
@@ -469,12 +471,8 @@ internal object WidgetCatalogLoader {
         }
     }
 
-    private fun extractAccent(bitmap: Bitmap): Int {
-        return runCatching {
-            val palette = Palette.from(bitmap).resizeBitmapArea(32 * 32).maximumColorCount(8).generate()
-            palette.getDarkVibrantColor(palette.getVibrantColor(palette.getDominantColor(0xFF1E1E28.toInt())))
-        }.getOrDefault(0xFF1E1E28.toInt())
-    }
+    private fun extractAccent(bitmap: Bitmap): Int =
+        WidgetArtRenderer.extractCoverAccent(bitmap)?.toArgb() ?: 0
 
     suspend fun refreshAllCatalogWidgets(context: Context, forceReload: Boolean = true) {
         val manager = GlanceAppWidgetManager(context)
@@ -484,6 +482,7 @@ internal object WidgetCatalogLoader {
             AlbumsCatalogWidget(),
             FavoritesCatalogWidget(),
             TopSongsCatalogWidget(),
+            EliseWidget(),
         )
         val activeWidgets = targets.mapNotNull { widget ->
             val ids = runCatching { manager.getGlanceIds(widget::class.java) }.getOrDefault(emptyList())

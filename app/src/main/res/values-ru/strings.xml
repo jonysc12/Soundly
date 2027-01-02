@@ -960,6 +960,9 @@
     <string name="music_video_switch_to_cover">Обложка</string>
     <string name="music_video_close">Закрыть видео</string>
     <string name="video_mode_rotate">Повернуть</string>
+    <string name="video_mode_fill_screen">На весь экран</string>
+    <string name="video_mode_show_whole">Показать видео целиком</string>
+    <string name="video_mode_open_lyrics">Открыть текст</string>
     <string name="video_mode_exit_full_screen">Выйти из полноэкранного режима</string>
     <string name="video_mode_seek_seconds">%1$d с</string>
     <string name="video_mode_volume">Громкость</string>
